@@ -1,0 +1,58 @@
+{
+  "checkpoint": "/home/nkuai/data/workarea/FusionControl/projects/exl_50u/dina_control/results/DINA_RAY/EXL_50U_DINA_RL_ray_trainer_20260926_1302/checkpoints/tune/trial-0/checkpoint_000006",
+  "shot": 14795,
+  "rows": [
+    {
+      "offset": "CS=0",
+      "port": 5560,
+      "steps": 200,
+      "failed": false,
+      "finished": true,
+      "return_percent": 7980.229401652324,
+      "ip_800_900": 387.57897344068755,
+      "err_ip": 0.20085531214965688,
+      "err_rmin": 0.0476092365247686,
+      "err_rmax": 0.044426391044006,
+      "err_kappa": 0.05018431553251124
+    },
+    {
+      "offset": "CS=-100",
+      "port": 5561,
+      "steps": 200,
+      "failed": false,
+      "finished": true,
+      "return_percent": 7077.3136770723995,
+      "ip_800_900": 411.8600921876224,
+      "err_ip": 0.15544514070085352,
+      "err_rmin": 0.07822541146443221,
+      "err_rmax": 0.052725924071535014,
+      "err_kappa": 0.020957558283978307
+    },
+    {
+      "offset": "CS=-200",
+      "port": 5562,
+      "steps": 200,
+      "failed": false,
+      "finished": true,
+      "return_percent": 6575.19578521413,
+      "ip_800_900": 432.20128762953317,
+      "err_ip": 0.11926404197180523,
+      "err_rmin": 0.1420888419237341,
+      "err_rmax": 0.07772475563200323,
+      "err_kappa": 0.018164762045275295
+    },
+    {
+      "offset": "CS=-300",
+      "port": 5563,
+      "steps": 76,
+      "failed": true,
+      "finished": false,
+      "return_percent": 1148.3459234728177,
+      "ip_800_900": NaN,
+      "err_ip": 0.11516873060410059,
+      "err_rmin": 0.2734377491994165,
+      "err_rmax": 0.11621926693260226,
+      "err_kappa": 0.1354793690930291
+    }
+  ]
+}

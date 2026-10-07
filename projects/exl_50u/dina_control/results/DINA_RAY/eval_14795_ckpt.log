@@ -1,0 +1,8 @@
+[30m2026-09-26 06:13:55[0m | [32mINFO    [0m | [36mfusion_control.controller.base_controller[0m:[36m135[0m - [32mController 'DINA_Eval' initialized successfully[0m
+[30m2026-09-26 06:13:56[0m | [32mINFO    [0m | [36mfusion_control.controller.rl.ray_controller[0m:[36m287[0m - [32m加载旧 API Policy 成功: /home/nkuai/data/workarea/FusionControl/projects/exl_50u/dina_control/results/DINA_RAY/EXL_50U_DINA_RL_ray_trainer_20260925_0635/checkpoints/tune/trial-0/checkpoint_000000/policies/default_policy[0m
+[30m2026-09-26 06:13:56[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m772[0m - [32mPredictor closed[0m
+[30m2026-09-26 06:13:56[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m402[0m - [32mConnected to 127.0.0.1:5591[0m
+[30m2026-09-26 06:13:56[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m620[0m - [32mServer initialized successfully[0m
+eval_return=12580.759004 steps=200 shot=14795 port=5591 finished=1 failed=0[30m2026-09-26 06:18:37[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m772[0m - [32mPredictor closed[0m
+
+[30m2026-09-26 06:18:37[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m772[0m - [32mPredictor closed[0m

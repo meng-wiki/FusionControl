@@ -1,0 +1,5 @@
+[30m2026-09-26 12:33:11[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m772[0m - [32mPredictor closed[0m
+[30m2026-09-26 12:33:11[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m402[0m - [32mConnected to 127.0.0.1:5591[0m
+[30m2026-09-26 12:33:11[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m620[0m - [32mServer initialized successfully[0m
+eval_return=13.991242 steps=118 shot=14795 port=5591 finished=0 failed=1
+[30m2026-09-26 12:35:02[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m772[0m - [32mPredictor closed[0m

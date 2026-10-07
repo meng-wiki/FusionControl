@@ -1,0 +1,368 @@
+# -*- coding: utf-8 -*-
+"""Ray RLlib defaults for EXL-50U DINA plant control."""
+from __future__ import annotations
+
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import ml_collections
+
+from .references import EVAL_SHOT, TARGET_KEYS, TRAIN_SHOTS, ka500_target
+from .rewards import TERMINAL_PENALTY, reward_function_config
+
+# CS, PF1-2, PF3-4, PF5-6, PF7-8, PF9-10. Each PF pair shares one action.
+ACTION_MIN = [-1499, -230, -172, -172, -348, -348]
+ACTION_MAX = [100, 230, 172, 172, 348, 348]
+PLANT_ACTION_DIM = 11
+REWARD_SCALE = 0.01
+
+
+def zero_volt_action(action_min=None, action_max=None) -> list[float]:
+    """Normalized action whose voltages are all 0 V.
+
+    Action 0 is the voltage-box midpoint. CS is asymmetric, so 0 V is
+    about 0.875, not 0. Symmetric PF coils stay at 0.
+    """
+    lo = ACTION_MIN if action_min is None else action_min
+    hi = ACTION_MAX if action_max is None else action_max
+    return [
+        (0.0 - float(low)) / (float(high) - float(low)) * 2.0 - 1.0
+        for low, high in zip(lo, hi)
+    ]
+# 30 rollout + 1 spare (driver reset) + 1 evaluation.
+NATIVE_PLANT_COUNT = 32
+# Native runs keep this batch so 48 plants do not change the PPO update.
+FIXED_TRAIN_BATCH = 6000
+TARGET_ENV_STEPS = 1_002_000
+_PLANT_SERVER = (
+    Path(__file__).resolve().parents[4]
+    / "DINA" / "python" / "exl-50U" / "plant_server.py"
+)
+
+
+def _resolve_plant_mode(start_docker: bool | None) -> str:
+    """native starts host plant_server processes. docker uses containers."""
+    if start_docker is False:
+        return "off"
+    mode = os.environ.get("DINA_PLANT_MODE", "").strip().lower()
+    if mode in ("docker", "native", "off"):
+        return mode
+    if start_docker is True:
+        return "docker"
+    if os.environ.get("DINA_SKIP_DOCKER", "").lower() in ("1", "true", "yes"):
+        return "off"
+    return "native"
+
+
+def _stop_plant_servers() -> None:
+    me = os.getpid()
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == me:
+            continue
+        try:
+            cmd = (entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode(
+                errors="ignore")
+        except OSError:
+            continue
+        if "plant_server.py" not in cmd:
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    time.sleep(1.0)
+
+
+def _wait_port(port: int, timeout: float = 30.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1.0):
+                return True
+        except OSError:
+            time.sleep(0.2)
+    return False
+
+
+def resolved_plant_count(default: int = NATIVE_PLANT_COUNT) -> int:
+    """DINA_NUM_PLANTS overrides the host plant count. Minimum is 2."""
+    raw = os.environ.get("DINA_NUM_PLANTS", "").strip()
+    if not raw:
+        return int(default)
+    return max(int(raw), 2)
+
+
+def resolved_train_batch_size(plant_mode: str, num_env_runners: int,
+                              num_envs: int, fragment: int) -> int:
+    """Native sampling stays at 6000 steps. Other modes follow the workers."""
+    if plant_mode == "native":
+        return FIXED_TRAIN_BATCH
+    return (max(int(num_env_runners), 1)
+            * max(int(num_envs), 1)
+            * max(int(fragment), 1))
+
+
+def native_start(base_port: int, num_plants: int = NATIVE_PLANT_COUNT) -> tuple[int, int]:
+    """Launch host DINA plants. Returns (num_plants, evaluation_port)."""
+    if not _PLANT_SERVER.is_file():
+        raise FileNotFoundError(f"找不到 plant_server: {_PLANT_SERVER}")
+    _stop_plant_servers()
+    log_dir = Path("/tmp/dina_plants")
+    log_dir.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env["OMP_NUM_THREADS"] = "1"
+    env["MKL_NUM_THREADS"] = "1"
+    env["OPENBLAS_NUM_THREADS"] = "1"
+    python = os.environ.get("DINA_PLANT_PYTHON", sys.executable)
+    for i in range(num_plants):
+        port = base_port + i
+        log_path = log_dir / f"plant_{port}.log"
+        logf = open(log_path, "w", encoding="utf-8")
+        subprocess.Popen(
+            [python, str(_PLANT_SERVER), "--host", "127.0.0.1",
+             "--port", str(port), "--checkpoint-ms", "700"],
+            env=env,
+            stdout=logf,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    missing = [base_port + i for i in range(num_plants) if not _wait_port(base_port + i)]
+    if missing:
+        raise RuntimeError(f"plant 未监听: {missing}，日志在 {log_dir}")
+    evaluation_port = base_port + num_plants - 1
+    print(f"DINA 本机 plant 已启动 {num_plants} 个，"
+          f"端口 {base_port}–{evaluation_port}，评估端口 {evaluation_port}")
+    return num_plants, evaluation_port
+
+
+def docker_start(cpus_per_container, reserve_percentage, base_port, sleep_time=10):
+    total_cores = os.cpu_count() or 32
+    reserved_cores = max(int(total_cores * reserve_percentage / 100), 1)
+    available_cores = total_cores - reserved_cores
+    num_containers = max(available_cores // max(int(cpus_per_container), 1), 2)
+    num_workers = num_containers - 1
+    evaluation_port = base_port + num_workers
+
+    target_dir = os.path.dirname(os.path.abspath(__file__))
+    plant_dir = os.path.abspath(os.path.join(target_dir, "..", "envs", "DINAmodel"))
+    print(f"关闭已有 dina plant: {plant_dir}")
+    os.system(f"cd {plant_dir} && python3 scripts/start_plants.py stop")
+    time.sleep(max(sleep_time, 2))
+    generate_command = (
+        f"cd {plant_dir} && python3 scripts/start_plants.py start "
+        f"-n {num_containers} -p {base_port} -c {cpus_per_container} -m 4G"
+    )
+    os.system(generate_command)
+    time.sleep(sleep_time + 5)
+    print("DINA plant 已启动")
+    return num_containers, evaluation_port
+
+
+def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
+    plant_mode = _resolve_plant_mode(start_docker)
+
+    config = ml_collections.ConfigDict()
+    config.name = "DINA_RAY"
+    config.path = os.path.dirname(os.path.abspath(__file__))
+    config.target_keys = list(TARGET_KEYS)
+    config.train_shots = list(TRAIN_SHOTS)
+    config.eval_shot = EVAL_SHOT
+    config.observation_keys = list(TARGET_KEYS) + [f"{k}_ref" for k in TARGET_KEYS]
+    config.observation_dim = 8
+    config.action_min = list(ACTION_MIN)
+    config.action_max = list(ACTION_MAX)
+    config.action_dim = len(ACTION_MAX)
+
+    system = config.system = ml_collections.ConfigDict()
+    system.save_path = os.path.join(config.path, "results", config.name)
+    system.plot_results = True
+    system.save_results = True
+    system.dt = 0.001
+    system.observation_operators = [
+        {"name": "extract2numpy", "params": {"keys": list(TARGET_KEYS)}},
+    ]
+    system.action_operators = [
+        {"name": "rescale", "params": {
+            "min_value": list(ACTION_MIN),
+            "max_value": list(ACTION_MAX),
+            "forward_mode": False,
+        }},
+    ]
+    _action_ops = [
+        {"name": "rescale", "params": {
+            "min_value": list(ACTION_MIN),
+            "max_value": list(ACTION_MAX),
+            "forward_mode": False,
+        }},
+    ]
+
+    simulator = config.simulator = ml_collections.ConfigDict()
+    simulator.name = "DINA_Simulator"
+    simulator.observation_names = list(TARGET_KEYS)
+    simulator.observation_dim = config.observation_dim
+    simulator.action_dim = config.action_dim
+    simulator.action_low = [-1.0] * config.action_dim
+    simulator.action_high = [1.0] * config.action_dim
+    simulator.max_steps = 200
+    simulator.train_shots = list(TRAIN_SHOTS)
+    simulator.apply_obs_noise = True
+    simulator.target = None
+    simulator.action_operators = _action_ops
+    simulator.reward_scale = REWARD_SCALE
+    simulator.terminal_penalty = TERMINAL_PENALTY
+    simulator.zero_volt_action = zero_volt_action()
+    plateau = ka500_target(900.0)
+    simulator.reward_function = reward_function_config(plateau)
+
+    socket_config = simulator.socket_config = ml_collections.ConfigDict()
+    socket_config.enabled = True
+    socket_config.base_port = 5560
+    socket_config.port_key = "port"
+    socket_config.lock_dir = None
+    socket_config.cpus_per_container = 1
+    socket_config.reserve_percentage = 10
+
+    if plant_mode == "docker":
+        num_containers, evaluation_port = docker_start(
+            socket_config.cpus_per_container,
+            socket_config.reserve_percentage,
+            socket_config.base_port,
+            sleep_time=8,
+        )
+    elif plant_mode == "native":
+        num_containers, evaluation_port = native_start(
+            socket_config.base_port, resolved_plant_count())
+    else:
+        num_containers, evaluation_port = 2, socket_config.base_port + 1
+    socket_config.evaluation_port = evaluation_port
+
+    predictor = config.predictor = ml_collections.ConfigDict()
+    predictor.time_step = system.dt
+    predictor.port = evaluation_port - 1
+    predictor.host = "127.0.0.1"
+    predictor.action_dim = PLANT_ACTION_DIM
+    predictor.observation_dim = config.observation_dim
+    predictor.shot = int(TRAIN_SHOTS[0])
+    predictor.timeout = 600.0
+
+    trainer = config.trainer = ml_collections.ConfigDict()
+    trainer.backend = "ray"
+    trainer.algorithm = "PPO"
+    trainer.local_mode = False
+    trainer.save_dir = os.path.join(system.save_path)
+
+    resources = trainer.resources = ml_collections.ConfigDict()
+    resources.num_gpus = 0
+    framework = trainer.framework = ml_collections.ConfigDict()
+    framework.framework = "torch"
+
+    api_stack = trainer.api_stack = ml_collections.ConfigDict()
+    api_stack.enable_rl_module_and_learner = False
+    api_stack.enable_env_runner_and_connector_v2 = False
+
+    env_runners = trainer.env_runners = ml_collections.ConfigDict()
+    env_runners.num_env_runners = max(num_containers - 2, 1)
+    env_runners.num_envs_per_env_runner = 1
+    env_runners.num_cpus_per_env_runner = 1
+    env_runners.rollout_fragment_length = 200
+    env_runners.sample_timeout_s = 3600.0
+    env_runners.create_env_on_local_worker = False
+    env_runners.create_local_env_runner = False
+
+    training = trainer.training = ml_collections.ConfigDict()
+    lr_env = os.environ.get("DINA_LR", "").strip()
+    training.lr = float(lr_env) if lr_env else 3e-4
+    training.train_batch_size = resolved_train_batch_size(
+        plant_mode,
+        env_runners.num_env_runners,
+        env_runners.num_envs_per_env_runner,
+        env_runners.rollout_fragment_length,
+    )
+    training.minibatch_size = 200
+    training.num_epochs = 10
+    training.gamma = 0.99
+    training.lambda_ = 0.95
+    training.kl_target = 0.01
+    training.kl_coeff = 0.2
+    training.vf_loss_coeff = 0.25
+    training.clip_param = 0.2
+    # Ray 先对价值误差取平方再截断。百分制回报下 1000 会把梯度截成 0。
+    # 奖励已乘 0.01，价值大约在 100 以内，1e4 不再截掉正常样本。
+    training.vf_clip_param = 1.0e4
+    training.entropy_coeff = 0.0
+    # 0.5 时每一轮的梯度范数都被裁满，策略更新被价值损失挤掉。10 只挡住极端步。
+    training.grad_clip = 10.0
+    trainer.num_iters = max(TARGET_ENV_STEPS // int(training.train_batch_size), 1)
+    num_iters_env = os.environ.get("DINA_NUM_ITERS", "").strip()
+    if num_iters_env:
+        trainer.num_iters = max(int(num_iters_env), 1)
+
+    model = training.model = ml_collections.ConfigDict()
+    model.fcnet_hiddens = [64, 64]
+    model.fcnet_activation = "tanh"
+    model.vf_share_layers = False
+    # 旧 API 的 FullyConnectedNetwork 读这个键，把 log_std 从网络输出里拆成独立参数。
+    # 默认初始值是 0（标准差 1）。建好算法后由 DinaTrainCallback 改成 log(0.2) 并夹住。
+    model.free_log_std = True
+
+    run = trainer.run = ml_collections.ConfigDict()
+    run.stop_iters = trainer.num_iters
+    initial_checkpoint = os.environ.get("DINA_INITIAL_CHECKPOINT", "").strip()
+    if initial_checkpoint:
+        run.initial_checkpoint = initial_checkpoint
+    # 只在随机初始化时把均值偏置到 0 V。续跑会盖掉已经学到的均值。
+    simulator.init_policy_mean = not bool(initial_checkpoint)
+    run.storage_path = system.save_path
+    run.metric = "env_runners/episode_return_mean"
+    run.mode = "max"
+
+    checkpoint = trainer.checkpoint = ml_collections.ConfigDict()
+    checkpoint.checkpoint_frequency = 10
+    checkpoint.checkpoint_at_end = True
+    # 回调在该键 >= 1 时结束这一段。Tune 的轮次上限仍然生效。
+    run.extra_stop = {"dina_stop": 1}
+
+    # Ray 旧 API 每拿到一回合就会再发出一次 sample。下一轮评估把那次结果
+    # 当成过期迭代丢掉，控制台里的验证回报就是 nan。验证改由回调每 10 轮
+    # 在评估端口上同步跑完 14795，不再走这条异步评估。
+    evaluation = trainer.evaluation = ml_collections.ConfigDict()
+    evaluation.evaluation_interval = None
+    evaluation.evaluation_duration = 1
+    evaluation.evaluation_num_env_runners = 0
+    evaluation.evaluation_sample_timeout_s = 1800.0
+    evaluation.evaluation_config = {
+        "env_config": {
+            "is_evaluation": True,
+            "apply_obs_noise": False,
+            "reward_scale": REWARD_SCALE,
+            "terminal_penalty": TERMINAL_PENALTY,
+            "shot": EVAL_SHOT,
+            "fixed_shot": EVAL_SHOT,
+            "train_shots": [EVAL_SHOT],
+            "max_steps": 200,
+        }
+    }
+
+    from .train_callback import DinaTrainCallback
+
+    callbacks = trainer.callbacks = ml_collections.ConfigDict()
+    callbacks.callbacks_class = DinaTrainCallback
+
+    controller = config.controller = ml_collections.ConfigDict()
+    controller.model_path = ""
+    controller.observation_dim = config.observation_dim
+    controller.action_dim = config.action_dim
+    controller.action_low = -1.0
+    controller.action_high = 1.0
+    controller.algorithm = config.trainer.algorithm
+    controller.device = "cpu"
+    controller.deterministic = True
+    return config

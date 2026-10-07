@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""TCP plant server for DINA warm-start RL (INIT / RESET / STEP / EXIT).
+
+Each accepted connection is handled in a forked child because libdina.so keeps
+Fortran globals. The client must reconnect for a second RESET.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import socket
+import sys
+import traceback
+from pathlib import Path
+
+import numpy as np
+
+THIS_DIR = Path(__file__).resolve().parent
+PYTHON_DIR = THIS_DIR.parent
+DINA_ROOT = PYTHON_DIR.parent
+CORE_DIR = PYTHON_DIR / "core"
+
+SUPPORTED_SHOTS = (14488, 14793, 14794, 14795, 14079)
+DEFAULT_SHOT = 14795
+DEFAULT_CHECKPOINT_MS = 700
+N_DRIVE = 11
+N_PF = 13
+TEMPLATE_FILES = (
+    "dina_data.dat",
+    "scr_data.dat",
+    "volt.dat",
+    "pf_turns.dat",
+    "control_init_1.dat",
+)
+
+
+def _plant_root() -> Path | None:
+    raw = os.environ.get("DINA_PLANT_ROOT", "").strip()
+    return Path(raw) if raw else None
+
+
+def shot_paths(shot: int, checkpoint_ms: int = DEFAULT_CHECKPOINT_MS) -> dict[str, Path]:
+    """Resolve template / checkpoint / library paths for one shot."""
+    root = _plant_root()
+    if root is not None:
+        return {
+            "template": root / "shots" / str(shot) / "template",
+            "ckpt": root / "shots" / str(shot) / f"checkpoint_{checkpoint_ms}ms",
+            "lib": root / "python" / "core" / "libdina.so",
+            "green": root / "python" / "data" / "exl-50U" / "green",
+            "imp": root / "machines" / "imp",
+            "config": root / "python" / "exl-50U" / "config" / f"{shot}.yaml",
+        }
+    runs = PYTHON_DIR / "runs" / "exl-50U"
+    run_dir = runs / f"run_{shot}_full"
+    cfg_path = THIS_DIR / "config" / f"{shot}.yaml"
+    if cfg_path.is_file():
+        try:
+            import yaml
+            data = yaml.safe_load(cfg_path.read_text()) or {}
+            sub = (data.get("output") or {}).get("run_subdir")
+            if sub:
+                run_dir = runs / str(sub)
+        except Exception:
+            pass
+    if not run_dir.is_dir():
+        alt = runs / f"run_{shot}"
+        if alt.is_dir():
+            run_dir = alt
+    return {
+        "template": run_dir,
+        "ckpt": run_dir / f"checkpoint_{checkpoint_ms}ms",
+        "lib": CORE_DIR / "libdina.so",
+        "green": PYTHON_DIR / "data" / "exl-50U" / "green",
+        "imp": DINA_ROOT / "machines" / "imp",
+        "config": THIS_DIR / "config" / f"{shot}.yaml",
+    }
+
+
+def link_green_files(run_dir: Path, green_dir: Path) -> None:
+    if not green_dir.is_dir():
+        raise FileNotFoundError(f"Green 目录不存在: {green_dir}")
+    flats = sorted(green_dir.glob("*.flat")) + sorted(green_dir.glob("*.fl"))
+    if not flats:
+        raise FileNotFoundError(f"{green_dir} 下没有 *.flat")
+    for src in flats:
+        dst = run_dir / src.name
+        if dst.is_symlink() or dst.exists():
+            dst.unlink()
+        dst.symlink_to(src.resolve())
+    idx_file = run_dir / "flux_flat.fl"
+    if not idx_file.exists():
+        names = [
+            "glcoeff_mat.flat", "pmj_mat.flat", "pfc_mat.flat", "pfres_mat.flat",
+            "rcam_mat.flat", "pfind_mat.flat", "vesarr_mat.flat", "fluxarr_mat.flat",
+            "pslgreen_mat.flat", "pfgreen_mat.flat", "vesgreen_mat.flat",
+            "bprgreen_mat.flat", "pfprobe_mat.flat", "vesprobe_mat.flat",
+            "gridrange.flat", "xu_mat.flat", "yu_mat.flat",
+        ]
+        idx_file.write_text("\n".join(names) + "\n")
+
+
+def link_imp_data(run_dir: Path, imp_src: Path) -> None:
+    if not imp_src.is_dir():
+        raise FileNotFoundError(f"原子数据目录不存在: {imp_src}")
+    imp_dst = run_dir / "imp"
+    if os.path.lexists(imp_dst):
+        if imp_dst.is_symlink() or not imp_dst.is_dir():
+            imp_dst.unlink()
+        else:
+            shutil.rmtree(imp_dst)
+    imp_dst.symlink_to(imp_src.resolve())
+
+
+def prepare_run_dir(shot: int, checkpoint_ms: int) -> Path:
+    paths = shot_paths(shot, checkpoint_ms)
+    template = paths["template"]
+    ckpt = paths["ckpt"]
+    if not template.is_dir():
+        raise FileNotFoundError(f"炮 {shot} 模板目录不存在: {template}")
+    equil = ckpt / "equil.txt"
+    if not equil.is_file():
+        raise FileNotFoundError(
+            f"炮 {shot} 缺少 {checkpoint_ms} ms 存点: {equil}\n"
+            f"先跑: ./run_checkpoint.sh {shot} {checkpoint_ms}"
+        )
+    work = Path(os.environ.get("DINA_RUN_DIR", f"/tmp/dina_run_{os.getpid()}"))
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    for name in TEMPLATE_FILES:
+        src = template / name
+        if src.is_file():
+            shutil.copy2(src, work / name)
+    shutil.copy2(equil, work / "equil.txt")
+    pid_src = ckpt / "vs_pid_state.json"
+    if pid_src.is_file():
+        shutil.copy2(pid_src, work / "vs_pid_state.json")
+    link_green_files(work, paths["green"])
+    link_imp_data(work, paths["imp"])
+    return work
+
+
+def _new_dina(lib_path, suppress_output: bool = True):
+    from dina_core import DinaCore
+    return DinaCore(str(lib_path), suppress_output=suppress_output)
+
+
+def load_vs_pid_controller(shot: int, checkpoint_ms: int):
+    sys.path.insert(0, str(CORE_DIR if _plant_root() is None
+                           else _plant_root() / "python" / "core"))
+    from controller import ZeroController, VSPIDController, load_vs_pid_state
+
+    base = ZeroController(num_pf_coils=N_PF)
+    cfg_path = shot_paths(shot, checkpoint_ms)["config"]
+    controller = None
+    if cfg_path.is_file():
+        try:
+            from run_config import load_config
+            cfg = load_config(cfg_path)
+            controller = VSPIDController.from_config(
+                base, cfg.vertical_control.vs_pid)
+        except Exception as exc:
+            print(f"[plant] vs_pid yaml 回落到默认: {exc}", flush=True)
+    if controller is None:
+        controller = VSPIDController(base_controller=base, num_pf_coils=N_PF)
+    pid_path = Path.cwd() / "vs_pid_state.json"
+    if pid_path.is_file():
+        load_vs_pid_state(controller, pid_path)
+        print(f"[plant] VS PID 状态 ← {pid_path}", flush=True)
+    else:
+        print("[plant][WARN] 无 vs_pid_state.json，VS PID 从零状态开始", flush=True)
+    return controller
+
+
+def state_to_obs(state: dict, vs_v: float = 0.0, failure: bool = False,
+                 error: str | None = None) -> dict:
+    pf = np.asarray(state.get("pf_currents_A", np.zeros(12)), dtype=float).ravel()
+    if pf.size < 12:
+        pf = np.pad(pf, (0, 12 - pf.size))
+    obs = {
+        "Ip": float(state.get("ip_A", 0.0)),
+        "Rmin": float(state.get("xleft_m", 0.0)),
+        "Rmax": float(state.get("xright_m", 0.0)),
+        "kappa": float(state.get("elong", 0.0)),
+        "R": float(state.get("rmag_m", 0.0)),
+        "Z": float(state.get("zmag_m", 0.0)),
+        "time_ms": float(state.get("time_ms", 0.0)),
+        "I_PF": [float(x) for x in pf[:12]],
+        "VS_V": float(vs_v),
+        "failure": bool(failure),
+    }
+    if error:
+        obs["error"] = error
+    return obs
+
+
+class PlantSession:
+    def __init__(self, checkpoint_ms: int, suppress_output: bool = True):
+        self.checkpoint_ms = checkpoint_ms
+        self.suppress_output = suppress_output
+        self.dina = None
+        self.controller = None
+        self.state: dict | None = None
+        self.shot: int | None = None
+        self.reset_done = False
+        self.last_vs = 0.0
+
+    def reset(self, shot: int) -> dict:
+        if self.reset_done:
+            raise RuntimeError(
+                "同一连接不能二次 RESET；客户端需重连后再 RESET")
+        if shot not in SUPPORTED_SHOTS:
+            raise ValueError(f"不支持的炮号 {shot}，可选 {SUPPORTED_SHOTS}")
+        work = prepare_run_dir(shot, self.checkpoint_ms)
+        os.chdir(work)
+        sys.path.insert(0, str(CORE_DIR if _plant_root() is None
+                               else _plant_root() / "python" / "core"))
+        paths = shot_paths(shot, self.checkpoint_ms)
+        self.dina = _new_dina(paths["lib"], suppress_output=self.suppress_output)
+        self.dina.set_ramp_resume(1)
+        self.dina.init()
+        self.controller = load_vs_pid_controller(shot, self.checkpoint_ms)
+        self.shot = shot
+        self.reset_done = True
+        return self._advance(np.zeros(N_DRIVE, dtype=float))
+
+    def step(self, voltages11: np.ndarray) -> dict:
+        if not self.reset_done or self.dina is None:
+            raise RuntimeError("STEP 之前必须先 RESET")
+        return self._advance(np.asarray(voltages11, dtype=float).ravel())
+
+    def _advance(self, voltages11: np.ndarray) -> dict:
+        if voltages11.size != N_DRIVE:
+            raise ValueError(f"动作必须是 {N_DRIVE} 路电压，得到 {voltages11.size}")
+        pf_v = np.zeros(N_PF, dtype=np.float64)
+        target = {"z_ref_m": 0.0}
+        pid_state = self.state if self.state is not None else {
+            "time_ms": float(self.checkpoint_ms),
+            "zmag_m": 0.0,
+        }
+        pf_v = self.controller.get_voltages(pid_state, target)
+        pf_v[:N_DRIVE] = voltages11[:N_DRIVE]
+        self.last_vs = float(pf_v[11]) if len(pf_v) > 11 else 0.0
+        try:
+            self.state = self.dina.step(
+                tpl_target=0.0,
+                tt_dw=0.0,
+                pf_voltages=pf_v,
+                curr_drive_mask=np.zeros(N_PF, dtype=np.float64),
+            )
+        except Exception as exc:
+            last = self.state or {}
+            return state_to_obs(last, self.last_vs, failure=True, error=str(exc))
+        return state_to_obs(self.state, self.last_vs, failure=False)
+
+
+def _read_line(conn: socket.socket) -> str:
+    buf = b""
+    while True:
+        chunk = conn.recv(1)
+        if chunk == b"":
+            raise ConnectionError("client closed")
+        if chunk == b"\n":
+            break
+        buf += chunk
+    return buf.decode("utf-8", errors="replace").rstrip("\r")
+
+
+def _send_line(conn: socket.socket, text: str) -> None:
+    conn.sendall((text + "\n").encode("utf-8"))
+
+
+def handle_session(conn: socket.socket, checkpoint_ms: int, suppress_output: bool) -> None:
+    session = PlantSession(checkpoint_ms, suppress_output=suppress_output)
+    while True:
+        cmd = _read_line(conn).strip().upper()
+        if cmd == "INIT":
+            _read_line(conn)  # JSON payload, ignored except for handshake
+            _send_line(conn, "INIT_OK")
+        elif cmd == "RESET":
+            raw = _read_line(conn)
+            try:
+                params = json.loads(raw) if raw else {}
+            except json.JSONDecodeError:
+                params = {}
+            shot = int(params.get("shot", DEFAULT_SHOT))
+            try:
+                obs = session.reset(shot)
+                _send_line(conn, json.dumps(obs))
+            except Exception as exc:
+                traceback.print_exc()
+                _send_line(conn, json.dumps({
+                    "Ip": 0.0, "Rmin": 0.0, "Rmax": 0.0, "kappa": 0.0,
+                    "R": 0.0, "Z": 0.0, "time_ms": 0.0, "I_PF": [0.0] * 12,
+                    "VS_V": 0.0, "failure": True, "error": str(exc),
+                }))
+        elif cmd == "STEP":
+            raw = _read_line(conn)
+            action = np.fromstring(raw, sep=" ", dtype=float)
+            try:
+                obs = session.step(action)
+                _send_line(conn, json.dumps(obs))
+            except Exception as exc:
+                traceback.print_exc()
+                _send_line(conn, json.dumps({
+                    "Ip": 0.0, "Rmin": 0.0, "Rmax": 0.0, "kappa": 0.0,
+                    "R": 0.0, "Z": 0.0, "time_ms": 0.0, "I_PF": [0.0] * 12,
+                    "VS_V": 0.0, "failure": True, "error": str(exc),
+                }))
+        elif cmd == "EXIT":
+            _send_line(conn, "EXIT_OK")
+            return
+        else:
+            _send_line(conn, json.dumps({"failure": True, "error": f"unknown {cmd}"}))
+
+
+def _reap_children(*_args) -> None:
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if pid == 0:
+            return
+
+
+def serve(host: str, port: int, checkpoint_ms: int, suppress_output: bool) -> None:
+    signal.signal(signal.SIGCHLD, _reap_children)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((host, port))
+    sock.listen(16)
+    print(f"[plant] listening {host}:{port} checkpoint={checkpoint_ms} ms", flush=True)
+    while True:
+        conn, addr = sock.accept()
+        print(f"[plant] accept {addr}", flush=True)
+        pid = os.fork()
+        if pid == 0:
+            sock.close()
+            try:
+                handle_session(conn, checkpoint_ms, suppress_output)
+            except ConnectionError:
+                pass
+            except Exception:
+                traceback.print_exc()
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                os._exit(0)
+        conn.close()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--port", type=int,
+                    default=int(os.environ.get("DINA_PORT", "5558")))
+    ap.add_argument("--checkpoint-ms", type=int,
+                    default=int(os.environ.get("DINA_CHECKPOINT_MS",
+                                               str(DEFAULT_CHECKPOINT_MS))))
+    ap.add_argument("--debug", action="store_true")
+    args = ap.parse_args()
+    serve(args.host, args.port, args.checkpoint_ms, suppress_output=not args.debug)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

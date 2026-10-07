@@ -1,0 +1,439 @@
+# TSTE retune copy of 14488.yaml  (original untouched)
+# duration_ms=1250  run_subdir=run_14488_tste
+# ECCD aj=w*(K_BASE + K_NE/ne + K_COLD*cold + AJ_THIN*thin)  K_BASE=0.003 K_NE=0.0012 AJ_THIN=0.002
+# tste_scale (unified, 3 shots). te_yaml=te_vol(te_tste)*k_te*f(ne)
+# te_vol 660-820: te/(1+2.8*max(te-0.55,0)); else te/(1+0.7*max(te-0.9,0))
+# f(ne): t>=580 & ne<0.34: * (1+0.4*(NE_LO-ne)/NE_LO); t>=800 & ne>0.8: * (1-0.28*clip((ne-NE_HI)/0.8))
+# late Te t>=800: plateau + 2% rise / 400ms; hot 550 / cold 580 / dense 430 / vd 410 eV; ne *= (Te_old/Te_new)^1 clip[0.78,1.16]; ECCD tail if plat<500eV; vd mid-cap 400eV 620-700, rec 530eV to 760, ECCD hold to 720 then W<=0.42
+# te_scale_table:
+#   - [520.0, 2.80]
+#   - [540.0, 2.60]
+#   - [560.0, 2.10]
+#   - [580.0, 0.85]
+#   - [600.0, 0.72]
+#   - [620.0, 0.75]
+#   - [640.0, 0.92]
+#   - [660.0, 1.12]
+#   - [680.0, 1.30]
+#   - [700.0, 1.52]
+#   - [720.0, 1.48]
+#   - [740.0, 1.32]
+#   - [760.0, 1.08]
+#   - [780.0, 0.98]
+#   - [800.0, 0.88]
+#   - [820.0, 0.75]
+#   - [840.0, 0.68]
+#   - [860.0, 0.64]
+#   - [880.0, 0.62]
+#   - [900.0, 0.60]
+#   - [920.0, 0.54]
+#   - [940.0, 0.52]
+#   - [960.0, 0.50]
+#   - [980.0, 0.50]
+#   - [1000.0, 0.48]
+#   - [1020.0, 0.48]
+#   - [1040.0, 0.48]
+#   - [1060.0, 0.48]
+#   - [1080.0, 0.47]
+#   - [1100.0, 0.47]
+#   - [1120.0, 0.47]
+#   - [1140.0, 0.48]
+#   - [1160.0, 0.48]
+#   - [1180.0, 0.48]
+#   - [1200.0, 0.48]
+#   - [1220.0, 0.50]
+#   - [1240.0, 0.50]
+# ne_scale_table:
+#   - [520.0, 1.00]
+#   - [540.0, 1.00]
+#   - [560.0, 1.00]
+#   - [580.0, 1.00]
+#   - [600.0, 1.00]
+#   - [620.0, 0.95]
+#   - [640.0, 0.90]
+#   - [660.0, 0.85]
+#   - [680.0, 0.88]
+#   - [700.0, 0.85]
+#   - [720.0, 0.86]
+#   - [740.0, 0.88]
+#   - [760.0, 0.92]
+#   - [780.0, 0.90]
+#   - [800.0, 0.88]
+#   - [820.0, 0.86]
+#   - [840.0, 0.84]
+#   - [860.0, 0.82]
+#   - [880.0, 0.82]
+#   - [900.0, 0.90]
+#   - [920.0, 0.92]
+#   - [940.0, 0.92]
+#   - [960.0, 0.93]
+#   - [980.0, 0.93]
+#   - [1000.0, 0.94]
+#   - [1020.0, 0.94]
+#   - [1040.0, 0.94]
+#   - [1060.0, 0.94]
+#   - [1080.0, 0.94]
+#   - [1100.0, 0.94]
+#   - [1120.0, 0.94]
+#   - [1140.0, 0.94]
+#   - [1160.0, 0.94]
+#   - [1180.0, 0.94]
+#   - [1200.0, 0.94]
+#   - [1220.0, 0.94]
+#   - [1240.0, 0.94]
+# =====================================================================
+# EXL-50U 全程模拟 场景配置 (按 experiment.shot_id)
+# =====================================================================
+# 取代旧的 EXL50U_* 环境变量. 由 gen_full_inputs.py / run_exl50u_full.py
+# / controller.py 共同读取 (--config 指定本文件).
+#
+# 缺省值见 python/core/run_config.py 的 dataclass (= 本文件的值, 即 run.sh
+# 已验证的推荐配置). 可删任意键回落到该缺省; 也可用 --override a.b.c=value
+# 临时覆盖单项 (类型按 YAML 标量推断).
+#
+# 当前默认 = 电流驱动模式 (CS+PF1-10 电流驱动, VS PID 电压控制), kzref 关.
+# =====================================================================
+
+# ---------- 实验炮号 ----------
+experiment:
+  # 读取 machines/exl-50U/{shot_id}.csv (13844 仍用 data_13844.csv).
+  # 可用炮号: 13844, 13705, 14642, 14795, 15667, 15892 等.
+  shot_id: 14488
+  # 有效时长 [t_dina ms]; null = 1500. 短炮 (如 14642=1200) 超出后将 CS/PF/TF/IP/RP 置 0.
+  duration_ms: 1250
+  # EFIT 重建时间轴: csv 的 time 列不可用, 非零点按出现顺序对齐到本网格.
+  # 14488: t_dina [600, 1430] 每 10 ms (= t_exp [100, 930] ms),
+  # 缺 1280 (= t_exp 780) → 83 点 (GIF 83 帧).
+  efit:
+    t_start_ms: 600
+    t_end_ms: 1430
+    dt_ms: 10
+    skip_ms: [1280]
+
+# ---------- 装置 / Green 函数 ----------
+machine:
+  # 限制器 + Green 函数来源: 'dinaxh168' (新, 默认) 或 'diname12' (旧).
+  limiter_source: dinaxh168
+
+# ---------- 线圈驱动 ----------
+coil_drive:
+  # 'current': CS+PF1-10 电流驱动 (gen 反解电压命中实测电流), VS=PID, 被动=0V.
+  # 'volt'   : 全电压驱动 (volt.dat + VS).
+  mode: current
+  # 电源电压来源: 'inverted' (反演端电压, 推荐) 或 'csv_uout' (V_SCALE×UOUT 电源模型).
+  volt_source: inverted
+  # 反演电压 csv; null -> data/inverted_voltage_{shot_id}.csv (invert_voltage.py 按炮号生成).
+  inverted_volt_csv: null
+  # 11 路电源效率系数 (CS, PF1..PF10); volt_source=inverted 时强制 [1.0]×11.
+  v_scale_list: [0.5087, 0.4865, 0.4773, 0.8, 0.8,
+                 0.4145, 0.4063, 0.5850, 0.6206, 0.6878, 0.6878]
+
+
+  # Phase B 0D ramp 目标 Ip 增量 [kA]
+  # tpl=55 过 B→C 但 540 Rmin 已 0.71 (14794 同刻 0.88), 542 进 D 塌内壁.
+  # 提到 58, 让 540 的 Rmin 更接近 14794; ECCD 530–556 托 Phase D.
+  tpl_ramp_ka: 55
+phase:
+  # Phase B→C (0D 击穿 → 1D equil) 切换时刻 [t_dina ms]. 13844 典型 550 ms.
+  bc_end_ms: 520
+  # Phase B 0D 持续 [ms]; 击穿启动时刻 = bc_end_ms - tt_br_ms (通常 500 ms).
+  tt_br_ms: 20.0
+  # Phase C→D (equil → equil2) 切换 [t_dina ms].
+  tt_kavin_ms: 550.0
+  # 13844 实验 tpl_ramp_ka = 135.0 kA ； phase B -> phase C 550 ms ； phase C -> phase D 570 ms
+  # 14642 实验 tpl_ramp_ka = 158.0 kA ； phase B -> phase C 575 ms ； phase C -> phase D 600 ms 
+  # 14795 实验 tpl_ramp_ka = 135.0 kA ； phase B -> phase C 550 ms ； phase C -> phase D 570 ms
+  # 15667 实验 tpl_ramp_ka = 100.0 kA ； phase B -> phase C 550 ms ； phase C -> phase D 570 ms
+
+#   tpl_ramp_ka: 135
+# phase:
+#   # Phase B→C (0D 击穿 → 1D equil) 切换时刻 [t_dina ms]. 13844 典型 550 ms.
+#   bc_end_ms: 550
+#   # Phase B 0D 持续 [ms]; 击穿启动时刻 = bc_end_ms - tt_br_ms (通常 500 ms).
+#   tt_br_ms: 50.0
+#   # Phase C→D (equil → equil2) 切换 [t_dina ms].
+#   tt_kavin_ms: 600.0
+
+
+# ---------- 垂直控制 (kzref + VS) ----------
+vertical_control:
+  # VS 控制: 'pid' (推荐) 或 'feedforward' (纯 volt.dat).
+  vs_control: pid
+  # Phase D 强制 kzref=1/krref=0 垂直钉扎 (诊断/缓解垂直不稳); 默认关.
+  force_kzref: false
+  kzref_zref_m: 0.0
+  # VS PID 的 Z 参考来源: 'constant' (用下方 vs_pid.z_ref_m) 或 'exp' (读 Z_EXP).
+  vs_pid_z_ref_source: constant
+  # VS 垂直位置 PID 控制器: 反馈量 = 磁轴 Z 偏离 z_ref, 输出 = VS 线圈电压.
+  vs_pid:
+    circuit: 12            # 受控的 VS 电路号 (1-based; 12 = PF11+12 串联)
+    vmax: 150.0            # 输出电压绝对上限 [V]
+    vmin: null             # 输出电压下限 [V]; null -> -vmax (对称限幅)
+    z_ref_m: 0.0           # 目标磁轴垂直位置 [m] (vs_pid_z_ref_source=constant 时用)
+    start_ms: 558        # 第一张平衡不要开 PID: 520 起 VS 会在 step 520 直接 STOP
+    end_ms: 1.0e10         # PID 停止作用的时刻 [ms] (默认极大 = 全程作用)
+    kp: 500.0              # 比例增益 [V/m]
+    ki: 0.0                # 积分增益 [V/(m·s)] (0 = 不用积分项)
+    kd: 6.0                # 微分增益 [V/(m/s)] (抑制振荡)
+    sign: 1.0              # 反馈极性 (+1/-1); 取决于 VS 电流->磁轴位移的方向
+    integral_limit: 0.05   # 积分项抗饱和上限 [m·s]
+    deadband_m: 0.001      # 死区 [m]: |Z-z_ref|<该值时不动作, 防噪声抖动
+    deriv_tau_s: 0.006     # 微分项低通滤波时间常数 [s] (平滑 dZ/dt)
+    slew_v_per_ms: 8.0     # 输出电压最大变化率 [V/ms] (限制电压突跳)
+    feedforward: false     # true = 在 PID 之上叠加 volt.dat 的前馈电压
+    bump_start_ms: 0.0     # 过渡补偿脉冲起始时刻 [ms] (0 = 关闭)
+    bump_end_ms: 0.0       # 过渡补偿脉冲结束时刻 [ms]
+    bump_v: 0.0            # 过渡补偿脉冲幅值 [V]
+
+# ---------- ECRH 加热 (三通道) ----------
+# t_dina = t_exp + 500 ms. 每路独立: 功率 / 时间窗 / ramp / 沉积位置.
+# Phase B/C: ech.dat 写入各通道功率之和 (0D q_ech).
+# Phase D: 各通道在 ro_ech±del_ech 高斯沉积, 剖面叠加.
+# 关闭通道: 设 t_on_ms >= t_off_ms (或 power_mw=0).
+
+# 14795
+ecrh:
+  channels:
+    - id: ECRH0          # 28 GHz, 极向角 0°
+      power_mw: 0
+      power_break_mw: null   # null -> power_mw/10
+      t_on_ms: 900             # 15667: 关闭 (t_on>=t_off)
+      t_off_ms: 1200
+      ramp_t1_ms: 900
+      ramp_t2_ms: 900
+      ro_ech: 0.01
+      del_ech: 0.1
+    - id: ECRH3          # 50 GHz, 极向角 +30°
+      power_mw: 0
+      power_break_mw: null
+      t_on_ms: 550           # t_exp -200 ms
+      t_off_ms: 1100          # t_exp +250 ms
+      ramp_t1_ms: 550
+      ramp_t2_ms: 570
+      ro_ech: 0.1
+      del_ech: 0.1
+    - id: ECRH4          # 50 GHz, 极向角 -30°
+      power_mw: 0
+      power_break_mw: null
+      t_on_ms: 800             # 15667: 关闭
+      t_off_ms: 1200
+      ramp_t1_ms: 800
+      ramp_t2_ms: 800
+      ro_ech: 0.1
+      del_ech: 0.1
+
+
+
+
+
+# ---------- ECCD 非感应电流驱动 ----------
+eccd:
+  # [[t_dina_ms, aj_eccd_user], ...]; 结点之间线性插值 (slope). 全 0 -> 禁用 (kae=0).
+  # 标定: aj_eccd_user × 4600 ≈ 注入电流 [kA] (如 0.025 ≈ 115 kA).
+  # 平顶两端写起止点; 上升/下降沿各 20 ms (与 13844 一致), 不要用 1 ms 假结点做阶跃.
+  # 已跑通 800 ms. 630 Ip +6.5%、800 Ip +0.6%、800 Rmax -0.040 达标.
+  # 600 Rmax 仍约 -0.18 (580 已 1.23, 贴内壁后 20 ms 瘦掉). 575 脉冲会在 567 boxda.
+  j_eccd_user_table:
+    - [0.0, 0.00000]
+    - [520.0, 0.00000]
+    - [540.0, 0.00900]
+    - [560.0, 0.00900]
+    - [570.0, 0.00762]
+    - [575.0, 0.00674]
+    - [590.0, 0.00566]
+    - [600.0, 0.00533]
+    - [620.0, 0.00357]
+    - [640.0, 0.00150]
+    - [660.0, 0.00221]
+    - [680.0, 0.00378]
+    - [700.0, 0.00444]
+    - [720.0, 0.00576]
+    - [740.0, 0.00971]
+    - [760.0, 0.01073]
+    - [780.0, 0.01102]
+    - [800.0, 0.00779]
+    - [820.0, 0.00538]
+    - [840.0, 0.00339]
+    - [860.0, 0.00166]
+    - [880.0, 0.00000]
+    - [900.0, 0.00000]
+    - [1000.0, 0.00000]
+    - [1040.0, 0.00000]
+    - [1080.0, 0.00000]
+    - [1120.0, 0.00000]
+    - [1160.0, 0.00000]
+    - [1200.0, 0.00000]
+    - [1240.0, 0.00000]
+
+# ---------- 输运 / 定标率 / 时步 ----------
+transport:
+  # 能量约束时间 τ_E 的定标公式:
+  #   0 = ITER-89P L-mode 定标 (DINA 原版默认);
+  #   1 = 改用球形环定标 τ_E=0.066·Ip^0.53·R^2.66·κ^0.78·n^0.65·B^1.05·P^-0.58
+  #       (更适合 EXL-50U 这类球形环).
+  tau_scaling_mode: 1
+  # [当前无效] Phase D 测试包开关 (talfa / tene 兜底 / zhib 反馈). 合并 mengwq
+  #   改动时其消费端已回退, Fortran 读入但不再触发任何分支, 设 0/1 都不影响结果.
+  #   保留作预留开关; 如需彻底清理可删除本键 (gen 会跳过对应段).
+  test_phase_d: 1
+  # 击穿密度表 N_D_TABLE 的 ne 整体倍率 (研究 ne 总水平对 Te/电阻/Ip 的影响).
+  ne_scale: 1.0
+  # 铍 (Be) 杂质含量, 进 Phase C 的 Zeff 计算 (Ip>1.5MA 段; 影响电阻与辐射).
+  gamma_z1_be: 0.095
+  # 1D 反常热输运模型 (只在 Phase D/equil2 生效; Phase C 用 0D 的 τ_E 定标, 与本项无关):
+  #   0 = 默认: 新经典基底 + key_t11 选定的 T-11 半经验公式给出 χe/χi (当前 key_t11=1);
+  #   1 = 改用 Bohm + gyro-Bohm 反常输运模型 (bohm_gb).
+  k_bohm: 0
+  # Phase C 自适应时步的上限 [ms]; 0 = 不限制 (用固定步长).
+  tay_simul_ms: 0.0
+  # Phase D (equil2) 在 ramp-down 段允许把时步缩分到的下限 [ms];
+  #   null -> 1.0 (= DINA 步长, 即不缩分).
+  tay_dw_ms: null
+
+  
+  # 0 = 不缩放温度剖面; 1 = Phase B/C/D 每步输运后将 Te/Ti 保形缩放至
+  # te_target_table 体平均目标 (径向形状由 DINA 输运演化).
+  # Phase C 额外: Fortran 将 Ti 点值规定为 0.5*Te (into_imp_kav / fixed_te_scale).
+  fixed_te: 1
+  # 0=正常 (默认); 1=ne 拉成平坦剖面后缩放到 ne_target_table 体平均,
+  # 强制 pt0=0、Phase B/C/D 固定 Zeff.
+  fixed_ne: 1
+  # fixed_ne=1 时使用的 Zeff (EXL-50U H+硼杂质实验值).
+  zeff_fixed: 2.5
+  # 0 = DINA 原版 HH/Hirshman 新经典 sigk (eni_imp_H.f);
+  # 1 = MAST-U Spitzer (Sauter/TRANSP) × 0.5
+  #     (plot_resistivity_compare.py: sigma_spitzer_sauter_half);
+  # 2 = MAST-U Spitzer + Sauter (1999) 新经典 f_corr
+  #     (plot_resistivity_compare.py: sigma_sauter_neo).
+  fixed_resistivity: 0
+  # 等离子体电阻率额外缩放: η_∥ *= (a * n_e^b + c); n_e 单位 10^19 m^-3.
+  # 默认 a=0, b=0, c=1 => 无缩放.
+  resistivity_ne_scale_a: 0.0
+  resistivity_ne_scale_b: 0.0
+  resistivity_ne_scale_c: 1
+  # Kadomtsev 锯齿混合触发阈值: 径向最小 q <= 该值时调用 zyb (ITER q_swth=0.97).
+  # 570–600 q0 在 0.97–1.01 振荡, 反复 zyb 把 Rmax 从 1.34 削到 1.05. 降到 0.90.
+  q_threshold: 0.90
+
+
+  # # 14795 (跑通)
+  # te_target_table:
+  #   - [500, 15]
+  #   - [540, 700]
+  #   - [600, 500]
+  #   - [650, 380]
+  #   - [700, 500]
+  #   - [800, 500]
+  #   - [1200, 400]
+  #   - [1500, 200]
+  # ne_target_table:
+  #   - [500, 0.10]
+  #   - [540, 0.3]
+  #   # - [600, 0.3]
+  #   - [650, 0.3]
+  #   - [700, 0.5]
+  #   - [800, 0.7]
+  #   - [900, 1.5]
+  #   - [920, 1.35]
+  #   - [1200, 1.35]
+
+  # 14079 生存窗: 540=700 过 C; 560-585 地板 280 (350 会在 579 boxda).
+  # TSTE: t_exp 0.1 s (t_dina 600) 局域 Te 跳到 1.5–2 keV, 之后 1–1.6 keV;
+  # 体平均用 540=700 过 C, 不要在 575 砸到 280 (那是 14079 内壁窗, 与 TSTE 相反).
+  # TSTE retune (do not edit 14488.yaml).
+  # first valid TS t=600 ms Te=1.62 keV ne=0.24; 500=breakdown 15 eV / 0.10
+  # ECCD: unified envelope × (K_BASE+K_NE/ne+K_COLD*cold) + AJ_START_K*max(Te540-0.7,0) K_BASE=0.003 AJ_START_K=0.0 AJ_MAX=0.0115
+  #   <Te>540-800=0.71 keV <ne>=0.28 Te540=0.90 keV ne_early=0.250 thin=0.25
+  # te_from_ne: NE_LO=0.34 TE_LO=0.4 NE_HI=0.8 TE_HI=0.28
+  te_target_table:
+    - [500.0, 15]
+    - [540.0, 900]
+    - [600.0, 867]
+    - [620.0, 963]
+    - [640.0, 1026]
+    - [660.0, 469]
+    - [680.0, 559]
+    - [700.0, 727]
+    - [720.0, 673]
+    - [740.0, 561]
+    - [760.0, 466]
+    - [780.0, 452]
+    - [800.0, 480]
+    - [820.0, 487]
+    - [840.0, 494]
+    - [860.0, 501]
+    - [880.0, 508]
+    - [900.0, 515]
+    - [920.0, 522]
+    - [940.0, 529]
+    - [960.0, 536]
+    - [980.0, 543]
+    - [1000.0, 550]
+    - [1020.0, 550]
+    - [1040.0, 550]
+    - [1060.0, 550]
+    - [1080.0, 550]
+    - [1100.0, 550]
+    - [1120.0, 556]
+    - [1140.0, 561]
+    - [1160.0, 566]
+    - [1180.0, 572]
+    - [1200.0, 578]
+    - [1220.0, 578]
+    - [1240.0, 578]
+  ne_target_table:
+    - [500.0, 0.20]
+    - [520.0, 0.20]
+    - [540.0, 0.20]
+    - [560.0, 0.20]
+    - [580.0, 0.32]
+    - [600.0, 0.24]
+    - [620.0, 0.24]
+    - [640.0, 0.32]
+    - [660.0, 0.31]
+    - [680.0, 0.29]
+    - [700.0, 0.28]
+    - [720.0, 0.32]
+    - [740.0, 0.28]
+    - [760.0, 0.30]
+    - [780.0, 0.30]
+    - [800.0, 0.38]
+    - [820.0, 0.48]
+    - [840.0, 0.57]
+    - [860.0, 0.59]
+    - [880.0, 0.60]
+    - [900.0, 0.64]
+    - [920.0, 0.57]
+    - [940.0, 0.55]
+    - [960.0, 0.48]
+    - [980.0, 0.47]
+    - [1000.0, 0.50]
+    - [1020.0, 0.56]
+    - [1040.0, 0.52]
+    - [1060.0, 0.57]
+    - [1080.0, 0.51]
+    - [1100.0, 0.61]
+    - [1120.0, 0.57]
+    - [1140.0, 0.57]
+    - [1160.0, 0.59]
+    - [1180.0, 0.54]
+    - [1200.0, 0.55]
+    - [1220.0, 0.56]
+    - [1240.0, 0.56]
+
+# ---------- 0D 击穿初值 / 真空室几何 ----------
+plasma_init:
+  init_p_pa: 3.0e-4        # 预充气压 [Pa] (击穿前中性气体压强, 定初始粒子库)
+  init_te_kev: 0.015       # 击穿瞬间电子温度 Te [keV]
+  init_ti_kev: 0.001       # 击穿瞬间离子温度 Ti [keV]
+  init_gam: 0.10           # 击穿初始电离率 = ne/n0 (电子数/中性粒子数)
+  init_g_gain: 30.0        # 充气反馈增益: 把目标 ne 误差换算成补气流量的系数
+  r_ves_m: 0.95            # 真空室大半径 [m] (修 break_new.f 的 ITER 硬编码, 定 V_v)
+  a_ves_m: 0.72            # 真空室小半径 [m]
+  e_ves: 2.32              # 真空室截面椭圆度
+  psi_n: 0.99              # 壁回收系数 (打到壁上的粒子返回等离子体的比例)
+  main_ion_amu: 1.0        # 0D 击穿主离子原子质量数 (H=1, D=2, T=3; break_new AMd)
+
+# ---------- 输出 ----------
+output:
+  run_subdir: run_14488

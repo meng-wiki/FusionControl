@@ -1,0 +1,633 @@
+# -*- coding: utf-8 -*-
+"""PPO callback: keep exploration, log errors, and stop a stalled segment."""
+from __future__ import annotations
+
+import json
+import math
+import os
+import shutil
+from pathlib import Path
+
+import numpy as np
+
+from ray.rllib.callbacks.callbacks import RLlibCallback
+
+from .monitor import EVAL_INTERVAL, SCORE_PER_REWARD, format_monitor_line
+
+LOG_STD_INIT = math.log(0.2)
+LOG_STD_MAX = math.log(0.35)
+LOG_STD_MIN = math.log(0.05)
+LOG_STD_RESET = math.log(0.15)
+KL_COEFF_MIN = 0.01
+ERR_KEYS = ("err_ip", "err_rmin", "err_rmax", "err_kappa")
+
+
+class DinaTrainCallback(RLlibCallback):
+    """Clamp log_std, record channel errors, and request a segment stop."""
+
+    def __init__(self):
+        super().__init__()
+        self.eval_scores: list[float] = []
+        self.early_history: list[tuple[int, float]] = []
+        self.best_eval = float("-inf")
+
+    def on_algorithm_init(self, *, algorithm, **kwargs):
+        try:
+            _set_mean_bias(algorithm)
+        except Exception as exc:
+            print(f"mean bias init failed: {exc}", flush=True)
+        try:
+            _set_log_std(algorithm, fill_if_wide=True)
+        except Exception as exc:
+            print(f"log_std init failed: {exc}", flush=True)
+
+    def on_checkpoint_loaded(self, *, algorithm, **kwargs):
+        # Restore overwrites the fresh init. Reset std and the KL floor after that.
+        try:
+            _set_log_std(algorithm, fill_if_wide=False, reset_to=warm_start_log_std())
+        except Exception as exc:
+            print(f"warm-start log_std reset failed: {exc}", flush=True)
+        try:
+            _floor_kl(algorithm)
+        except Exception as exc:
+            print(f"kl floor after restore failed: {exc}", flush=True)
+        try:
+            _apply_env_lr(algorithm)
+        except Exception as exc:
+            print(f"learning-rate override failed: {exc}", flush=True)
+        try:
+            _apply_policy_hparams(algorithm, log=True)
+        except Exception as exc:
+            print(f"policy hparam override failed: {exc}", flush=True)
+
+    def on_episode_step(self, *, episode, **kwargs):
+        try:
+            absorb_rel_err(episode)
+        except Exception as exc:
+            print(f"rel_err step failed: {exc}", flush=True)
+
+    def on_episode_end(self, *, episode, **kwargs):
+        try:
+            commit_rel_err(episode)
+        except Exception as exc:
+            print(f"rel_err commit failed: {exc}", flush=True)
+
+    def on_train_result(self, *, algorithm, result, **kwargs):
+        iteration = segment_iteration(result)
+        try:
+            _set_log_std(algorithm, fill_if_wide=False)
+        except Exception as exc:
+            print(f"log_std clamp failed: {exc}", flush=True)
+        try:
+            _floor_kl(algorithm)
+        except Exception as exc:
+            print(f"kl floor failed: {exc}", flush=True)
+        try:
+            _apply_policy_hparams(algorithm)
+        except Exception as exc:
+            print(f"policy hparam override failed: {exc}", flush=True)
+        eval_return = None
+        try:
+            eval_return = _monitor_and_store(self, algorithm, result, iteration)
+        except Exception as exc:
+            print(f"monitor line failed: {exc}", flush=True)
+        try:
+            reason = _apply_stop(self, algorithm, result, iteration, eval_return)
+        except Exception as exc:
+            print(f"stop check failed: {exc}", flush=True)
+            result["dina_stop"] = 0
+            reason = ""
+        if reason:
+            print(f"dina_stop=1 reason={reason}", flush=True)
+
+
+def segment_iteration(result: dict) -> int:
+    """Number of iterations in this segment, not the restored lifetime count.
+
+    A warm start reloads Algorithm._iteration. Tune still counts
+    iterations_since_restore from 1. Progress plots and the stop rules use
+    that segment counter, written back into training_iteration.
+    """
+    segment = result.get("iterations_since_restore")
+    if segment not in (None, ""):
+        iteration = int(segment)
+        result["training_iteration"] = iteration
+        return iteration
+    return int(result.get("training_iteration") or 0)
+
+
+def warm_start_log_std() -> float | None:
+    """log std applied when a checkpoint is loaded. DINA_RESET_STD overrides it."""
+    raw = os.environ.get("DINA_RESET_STD", "").strip()
+    if raw.lower() in ("off", "none", "skip"):
+        return None
+    if raw == "":
+        return LOG_STD_RESET
+    value = float(raw)
+    if value <= 0.0:
+        return None
+    return math.log(value)
+
+
+def min_iters() -> int:
+    raw = os.environ.get("DINA_MIN_ITERS", "").strip()
+    if not raw:
+        return 40
+    return max(int(raw), 1)
+
+
+def apply_mean_bias_(bias, target) -> None:
+    """Set the action-mean bias. Used only for a fresh policy."""
+    import torch
+
+    values = torch.as_tensor(list(target), dtype=bias.dtype, device=bias.device)
+    with torch.no_grad():
+        bias.copy_(values)
+
+
+def _set_mean_bias(algorithm) -> None:
+    env_config = _env_config(algorithm)
+    if not env_config.get("init_policy_mean"):
+        return
+    target = env_config.get("zero_volt_action")
+    if not target:
+        return
+    bias = _logits_bias(algorithm)
+    if bias is None:
+        print("mean bias skipped: logits bias not found", flush=True)
+        return
+    apply_mean_bias_(bias, target)
+    _sync_weights(algorithm)
+
+
+def _logits_bias(algorithm):
+    policy = algorithm.get_policy()
+    model = getattr(policy, "model", None)
+    logits = getattr(model, "_logits", None)
+    if logits is None:
+        return None
+    linear = logits._model[0]
+    return getattr(linear, "bias", None)
+
+
+def apply_log_std_(param, fill_if_wide: bool, reset_to: float | None = None) -> None:
+    """Clamp log_std to [log(0.05), log(0.35)]. Optionally fill or reset it."""
+    import torch
+
+    with torch.no_grad():
+        if reset_to is not None:
+            param.fill_(float(reset_to))
+        elif fill_if_wide and float(param.detach().max()) > LOG_STD_MAX:
+            param.fill_(LOG_STD_INIT)
+        param.clamp_(min=LOG_STD_MIN, max=LOG_STD_MAX)
+
+
+def _set_log_std(algorithm, fill_if_wide: bool, reset_to: float | None = None) -> None:
+    param = _log_std_parameter(algorithm)
+    if param is None:
+        return
+    apply_log_std_(param, fill_if_wide, reset_to=reset_to)
+    _sync_weights(algorithm)
+
+
+def apply_kl_coeff_floor_(policy, minimum: float = KL_COEFF_MIN) -> float:
+    """Keep the KL penalty from decaying to zero."""
+    current = float(getattr(policy, "kl_coeff", minimum))
+    if current < minimum:
+        current = float(minimum)
+        policy.kl_coeff = current
+    return current
+
+
+def _floor_kl(algorithm) -> None:
+    policy = algorithm.get_policy()
+    if policy is None:
+        return
+    apply_kl_coeff_floor_(policy)
+
+
+def apply_policy_hparams_(policy, grad_clip=None, vf_loss_coeff=None) -> bool:
+    """Write this run's clip and value-loss weight onto a restored policy.
+
+    Checkpoint restore replaces policy.config with the old run's config, which
+    puts grad_clip back to 0.5. The algorithm config is the one for this run.
+    """
+    changed = False
+    updates = {"grad_clip": grad_clip, "vf_loss_coeff": vf_loss_coeff}
+    for key, value in updates.items():
+        if value is None:
+            continue
+        current = policy.config.get(key)
+        try:
+            same = float(current) == float(value)
+        except (TypeError, ValueError):
+            same = current == value
+        if not same:
+            policy.config[key] = value
+            changed = True
+    return changed
+
+
+def policy_hparams_from_config(config) -> dict:
+    """Read grad_clip and vf_loss_coeff from an algorithm config."""
+    found = {}
+    for key in ("grad_clip", "vf_loss_coeff"):
+        value = _lookup_config(config, key)
+        if value is not None:
+            found[key] = value
+    return found
+
+
+def _lookup_config(config, key):
+    if config is None:
+        return None
+    try:
+        if key in config:
+            return config[key]
+    except Exception:
+        pass
+    value = getattr(config, key, None)
+    if value is not None:
+        return value
+    getter = getattr(config, "get", None)
+    if callable(getter):
+        try:
+            return getter(key, None)
+        except Exception:
+            return None
+    return None
+
+
+def _apply_policy_hparams(algorithm, log: bool = False) -> None:
+    policy = algorithm.get_policy()
+    if policy is None or not hasattr(policy, "config"):
+        return
+    updates = policy_hparams_from_config(algorithm.config)
+    changed = apply_policy_hparams_(policy, **updates)
+    if changed or log:
+        print(
+            f"policy_hparams grad_clip={policy.config.get('grad_clip')} "
+            f"vf_loss_coeff={policy.config.get('vf_loss_coeff')}",
+            flush=True,
+        )
+
+
+def apply_learning_rate_(policy, lr: float) -> None:
+    """Write lr onto the policy and its optimizer groups."""
+    policy.cur_lr = float(lr)
+    for opt in getattr(policy, "_optimizers", []) or []:
+        for group in opt.param_groups:
+            group["lr"] = float(lr)
+
+
+def _apply_env_lr(algorithm) -> None:
+    raw = os.environ.get("DINA_LR", "").strip()
+    if not raw:
+        return
+    policy = algorithm.get_policy()
+    if policy is None:
+        return
+    apply_learning_rate_(policy, float(raw))
+
+
+def _sync_weights(algorithm) -> None:
+    group = getattr(algorithm, "env_runner_group", None)
+    if group is not None and hasattr(group, "sync_weights"):
+        group.sync_weights(timeout_seconds=120.0)
+
+
+def _log_std_parameter(algorithm):
+    policy = algorithm.get_policy()
+    model = getattr(policy, "model", None)
+    if model is None:
+        return None
+    layer = getattr(model, "_append_free_log_std", None)
+    if layer is not None and hasattr(layer, "log_std"):
+        return layer.log_std
+    for name, param in model.named_parameters():
+        if name.endswith("log_std"):
+            return param
+    return None
+
+
+def absorb_rel_err(episode) -> None:
+    """Add this step's absolute relative error into the episode accumulator."""
+    if not hasattr(episode, "last_info_for") or not hasattr(episode, "user_data"):
+        return
+    info = episode.last_info_for()
+    if not isinstance(info, dict):
+        return
+    rel = info.get("rel_err")
+    if rel is None:
+        return
+    values = [abs(float(value)) for value in list(rel)[:4]]
+    if len(values) < 4 or not all(math.isfinite(value) for value in values):
+        return
+    acc = episode.user_data.setdefault("rel_abs_sum", [0.0, 0.0, 0.0, 0.0])
+    count = int(episode.user_data.get("rel_abs_n", 0))
+    for index, value in enumerate(values):
+        acc[index] += value
+    episode.user_data["rel_abs_n"] = count + 1
+
+
+def commit_rel_err(episode) -> None:
+    """Write the episode-mean absolute relative error into custom metrics."""
+    if not hasattr(episode, "user_data") or not hasattr(episode, "custom_metrics"):
+        return
+    count = int(episode.user_data.get("rel_abs_n", 0))
+    if count <= 0:
+        return
+    acc = episode.user_data.get("rel_abs_sum") or []
+    if len(acc) < 4:
+        return
+    for key, total in zip(ERR_KEYS, acc):
+        episode.custom_metrics[key] = float(total) / count
+
+
+def decide_dina_stop(iteration: int, eval_scores: list[float],
+                     early_history: list[tuple[int, float]], stop_file: bool,
+                     min_iters_required: int = 40) -> str:
+    """Return why this segment should stop, or "" to keep training."""
+    if stop_file:
+        return "STOP 文件"
+    if _early_disruption_streak(early_history):
+        return "连续 10 轮早期破裂比例高于 0.3"
+    if (iteration >= int(min_iters_required) and len(eval_scores) >= 5
+            and _eval_plateau(eval_scores)):
+        return "最近 4 次验证没有超过历史最好的 1%"
+    return ""
+
+
+def _early_disruption_streak(history: list[tuple[int, float]]) -> bool:
+    if len(history) < 10:
+        return False
+    last = history[-10:]
+    iters = [item[0] for item in last]
+    if iters[-1] <= 30 or iters[-1] - iters[0] != 9:
+        return False
+    return all(value > 0.3 for _, value in last)
+
+
+def _eval_plateau(scores: list[float]) -> bool:
+    prior = max(scores[:-4])
+    recent = max(scores[-4:])
+    return recent <= prior * 1.01
+
+
+def _apply_stop(callback, algorithm, result: dict, iteration: int,
+                eval_return) -> str:
+    frac = early_fraction_from_result(result)
+    if math.isfinite(frac):
+        callback.early_history.append((int(iteration), float(frac)))
+    if eval_return is not None and math.isfinite(float(eval_return)):
+        callback.eval_scores.append(float(eval_return) * SCORE_PER_REWARD)
+    reason = decide_dina_stop(
+        iteration, callback.eval_scores, callback.early_history,
+        _stop_requested(algorithm), min_iters())
+    result["dina_stop"] = 1 if reason else 0
+    return reason
+
+
+def early_fraction_from_result(result: dict) -> float:
+    lengths = _lengths_from_result(result)
+    if not lengths:
+        return float("nan")
+    return sum(1 for value in lengths if value < 80) / len(lengths)
+
+
+def _lengths_from_result(result: dict) -> list[float]:
+    runners = result.get("env_runners") if isinstance(result.get("env_runners"), dict) else {}
+    hist = runners.get("hist_stats") if isinstance(runners.get("hist_stats"), dict) else {}
+    lengths = hist.get("episode_lengths")
+    if lengths is None:
+        lengths = result.get("env_runners/hist_stats/episode_lengths")
+    if isinstance(lengths, str):
+        import ast
+        try:
+            lengths = ast.literal_eval(lengths)
+        except (ValueError, SyntaxError):
+            return []
+    if lengths is None:
+        return []
+    try:
+        return [float(value) for value in lengths]
+    except TypeError:
+        return []
+
+
+def _monitor_and_store(callback, algorithm, result: dict, iteration: int):
+    eval_return = None
+    eval_steps = float("nan")
+    eval_errors = None
+    ip_plateau = float("nan")
+    if iteration > 0 and iteration % EVAL_INTERVAL == 0:
+        eval_return, eval_steps, eval_errors, ip_plateau = _maybe_evaluate(algorithm)
+        _maybe_save_best(callback, algorithm, iteration, eval_return, eval_errors, ip_plateau)
+    _store_eval(result, float("nan") if eval_return is None else eval_return, eval_steps)
+    _store_errors(result, eval_errors, ip_plateau)
+    line = format_monitor_line(
+        iteration,
+        _metric(result, "env_runners/episode_return_mean"),
+        _metric(result, "env_runners/episode_len_mean"),
+        _metric(result, "info/learner/default_policy/learner_stats/entropy"),
+        _metric(result, "info/learner/default_policy/learner_stats/vf_explained_var"),
+        _metric(result, "num_env_steps_sampled_throughput_per_sec"),
+        eval_return,
+    )
+    print(line, flush=True)
+    path = _monitor_log_path(algorithm)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+    return eval_return
+
+
+def _maybe_evaluate(algorithm) -> tuple[float, float, list[float] | None, float]:
+    port = _evaluation_port(algorithm)
+    if port is None:
+        return float("nan"), float("nan"), None, float("nan")
+    from .eval_episode import run_validation_episode
+
+    outcome = run_validation_episode(port, _policy_action(algorithm.get_policy()))
+    value = float(outcome["return"])
+    steps = float(outcome["steps"])
+    errors = [float(item) for item in outcome.get("rel_err_mean") or []]
+    ip_plateau = float(outcome.get("ip_800_900", float("nan")))
+    shown = value * SCORE_PER_REWARD
+    err_text = " ".join(
+        f"{key}={errors[index]:.4f}" for index, key in enumerate(ERR_KEYS)
+        if index < len(errors)
+    )
+    print(
+        f"eval_return={shown:.6f} steps={int(steps)} "
+        f"shot={outcome['shot']} port={outcome['port']} {err_text} "
+        f"ip_800_900={ip_plateau:.3f}",
+        flush=True,
+    )
+    return value, steps, errors, ip_plateau
+
+
+def _maybe_save_best(callback, algorithm, iteration: int, eval_return,
+                     errors, ip_plateau: float) -> None:
+    if eval_return is None or not math.isfinite(float(eval_return)):
+        return
+    shown = float(eval_return) * SCORE_PER_REWARD
+    if shown <= callback.best_eval:
+        return
+    callback.best_eval = shown
+    _save_best_eval(algorithm, iteration, shown, errors, ip_plateau)
+
+
+def _save_best_eval(algorithm, iteration: int, score: float, errors,
+                    ip_plateau: float) -> None:
+    save_dir = _save_dir(algorithm)
+    if save_dir is None:
+        return
+    staging = save_dir / "_best_eval_staging"
+    dest = save_dir / "best_eval"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+    algorithm.save_checkpoint(str(staging))
+    if dest.exists():
+        shutil.rmtree(dest)
+    staging.rename(dest)
+    payload = {
+        "iteration": int(iteration),
+        "eval_return_percent": float(score),
+        "rel_err_mean": list(errors or []),
+        "ip_800_900": None if not math.isfinite(ip_plateau) else float(ip_plateau),
+    }
+    (save_dir / "best_eval_meta.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"best_eval updated iter={iteration} score={score:.4f}", flush=True)
+
+
+def _store_eval(result: dict, value: float, steps: float) -> None:
+    evaluation = result.setdefault("evaluation", {})
+    if not isinstance(evaluation, dict):
+        evaluation = {}
+        result["evaluation"] = evaluation
+    runners = evaluation.setdefault("env_runners", {})
+    runners["episode_return_mean"] = value
+    runners["episode_len_mean"] = steps
+
+
+def _store_errors(result: dict, eval_errors, ip_plateau: float) -> None:
+    dina = result.setdefault("dina", {})
+    if not isinstance(dina, dict):
+        dina = {}
+        result["dina"] = dina
+    for key in ERR_KEYS:
+        dina[key] = _mean_metric(result, key)
+    for index, key in enumerate(ERR_KEYS):
+        if eval_errors is None or index >= len(eval_errors):
+            dina[f"eval_{key}"] = float("nan")
+        else:
+            dina[f"eval_{key}"] = float(eval_errors[index])
+    dina["eval_ip_800_900"] = float(ip_plateau)
+
+
+def _mean_metric(result: dict, name: str) -> float:
+    sources = []
+    runners = result.get("env_runners")
+    if isinstance(runners, dict):
+        sources.append(runners.get("custom_metrics") or {})
+    sources.append(result.get("custom_metrics") or {})
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        for key in (f"{name}_mean", name):
+            if key in source and source[key] is not None:
+                try:
+                    return float(source[key])
+                except (TypeError, ValueError):
+                    continue
+    return float("nan")
+
+
+def _policy_action(policy):
+    def fn(obs):
+        action = policy.compute_single_action(np.asarray(obs, dtype=np.float32), explore=False)
+        if isinstance(action, tuple):
+            action = action[0]
+        return np.asarray(action, dtype=np.float32).ravel()
+    return fn
+
+
+def _env_config(algorithm) -> dict:
+    config = algorithm.config
+    env_config = getattr(config, "env_config", None) or {}
+    if not isinstance(env_config, dict):
+        env_config = dict(env_config)
+    return env_config
+
+
+def _evaluation_port(algorithm) -> int | None:
+    env_config = _env_config(algorithm)
+    socket = env_config.get("socket_config") or {}
+    port = socket.get("evaluation_port")
+    if port is None:
+        return None
+    return int(port)
+
+
+def _save_dir(algorithm) -> Path | None:
+    # Ray's local trial directory lives under /tmp and is deleted at shutdown.
+    # DINA_RUN_DIR is the timestamped experiment directory on disk.
+    raw = os.environ.get("DINA_RUN_DIR", "").strip()
+    if raw and Path(raw).is_dir():
+        return Path(raw)
+    logdir = getattr(algorithm, "logdir", None)
+    if not logdir:
+        return None
+    trial = Path(logdir)
+    if trial.name.startswith("trial"):
+        return trial.parent.parent.parent
+    return trial
+
+
+def _stop_requested(algorithm) -> bool:
+    candidates = []
+    save_dir = _save_dir(algorithm)
+    if save_dir is not None:
+        candidates.append(save_dir / "STOP")
+    logdir = getattr(algorithm, "logdir", None)
+    if logdir:
+        candidates.append(Path(logdir) / "STOP")
+    return any(path.is_file() for path in candidates)
+
+
+def _monitor_log_path(algorithm) -> Path:
+    save_dir = _save_dir(algorithm)
+    if save_dir is not None:
+        return save_dir / "figures" / "monitor.log"
+    return Path("figures") / "monitor.log"
+
+
+def _metric(result: dict, path: str, default=float("nan")):
+    if path in result:
+        return _as_float(result[path], default)
+    current = result
+    for part in path.split("/"):
+        if not isinstance(current, dict) or part not in current:
+            return default
+        current = current[part]
+    return _as_float(current, default)
+
+
+def _as_float(value, default):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+__all__ = [
+    "DinaTrainCallback", "LOG_STD_INIT", "LOG_STD_MAX", "LOG_STD_MIN",
+    "LOG_STD_RESET", "KL_COEFF_MIN",
+    "apply_log_std_", "apply_mean_bias_", "apply_kl_coeff_floor_",
+    "apply_learning_rate_", "apply_policy_hparams_", "policy_hparams_from_config",
+    "warm_start_log_std", "decide_dina_stop",
+    "segment_iteration", "absorb_rel_err", "commit_rel_err",
+]

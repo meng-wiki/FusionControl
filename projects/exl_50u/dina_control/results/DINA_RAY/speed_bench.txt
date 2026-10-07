@@ -1,0 +1,22 @@
+# native plant count
+# wall rate includes reset. mean_step_s is the equilibrium step itself.
+# steady-state ceiling is about n / mean_step_s.
+n=32 steps=256 wall_s=27.41 steps_per_s=9.34 mean_step_s=1.642 failed_episodes=0
+n=48 steps=384 wall_s=29.08 steps_per_s=13.21 mean_step_s=2.057 failed_episodes=0
+n=64 steps=512 wall_s=34.88 steps_per_s=14.68 mean_step_s=2.731 failed_episodes=0
+restored n=32
+steady_state_steps_per_s n=32:19.5 n=48:23.3 n=64:23.4
+
+# -O3 voltage replay
+# same 8 zero-actions. Ip must match within 100 A on every step.
+# -ffast-math was not used. Docker was not used.
+o2 port=5591 steps=8 mean_dt=1.065 ip=[350618.6113218741, 347959.13666318584, 354012.4677927776, 358742.08009467064, 365335.22931595345, 372053.57391641923, 377358.1638273563, 382453.36200875335]
+o3 port=5700 steps=8 mean_dt=1.090 ip=[350618.6113218741, 347959.13666318584, 354012.4677927776, 358742.08009467064, 365335.22931595345, 372053.57391641923, 377358.1638273563, 382453.36200875335]
+keep -O2: Ip matched, not faster enough
+
+# decision
+# Next quality training stays at 32 native plants. 48 is the only count
+# that raises the steady-state ceiling (about +20%). 64 does not, because
+# each step slows from 1.64 s to 2.73 s. -O3 -march=native matched Ip on
+# every step and was slower (1.090 s vs 1.065 s), so python/core/libdina.so
+# is still the original -O2 file.

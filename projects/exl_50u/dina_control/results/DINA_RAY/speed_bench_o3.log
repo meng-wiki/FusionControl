@@ -1,0 +1,143 @@
+[30m2026-09-26 06:28:43[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m772[0m - [32mPredictor closed[0m
+[30m2026-09-26 06:28:43[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m402[0m - [32mConnected to 127.0.0.1:5591[0m
+[30m2026-09-26 06:28:43[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m620[0m - [32mServer initialized successfully[0m
+o2 port=5591 steps=8 mean_dt=1.065 ip=[350618.6113218741, 347959.13666318584, 354012.4677927776, 358742.08009467064, 365335.22931595345, 372053.57391641923, 377358.1638273563, 382453.36200875335]
+[30m2026-09-26 06:28:55[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m772[0m - [32mPredictor closed[0m
+building -O3 -march=native
+============================================
+  构建 DINA 完整物理共享库 (libdina.so)
+============================================
+[34m[INFO][0m  DINA 根目录: /home/nkuai/data/workarea/DINA
+[34m[INFO][0m  编译器: gfortran
+[34m[INFO][0m  构建目录: /tmp/dina_build_full_1219382
+
+[34m[INFO][0m  [步骤 0] 检查前置条件...
+[32m[OK][0m    dina_99.a 存在 (6.7M)
+[32m[OK][0m    所有源文件就绪
+[34m[INFO][0m  [步骤 1] 准备构建目录...
+[34m[INFO][0m  [步骤 2] 从 dina_99.a 提取目标文件...
+[32m[OK][0m    提取 84 个目标文件
+[34m[INFO][0m    已移除冲突目标文件
+[34m[INFO][0m  [步骤 3] 编译 n_matlab_kav.f (equil - 0D transport)...
+[32m[OK][0m    n_matlab_kav.o 编译成功
+[34m[INFO][0m  [步骤 3a] 编译 n_matlab_kav2.f (equil2 - 1D transport)...
+[32m[OK][0m    n_matlab_kav2.o 编译成功
+[34m[INFO][0m  [步骤 3a] 编译 n_matlab_kav3.f (equil3 - restart)...
+[32m[OK][0m    n_matlab_kav3.o 编译成功
+[34m[INFO][0m  [步骤 3b] 编译修改过的 atsv_kav.f (stop→return)...
+[32m[OK][0m    atsv_kav.o 编译成功
+[34m[INFO][0m  [步骤 3c] 编译 bispla.f bispl.f (stop→return)...
+[32m[OK][0m    bispla.o bispl.o 编译成功
+[34m[INFO][0m  [步骤 3d] 编译 break_new.f (0D能量模型修复)...
+[32m[OK][0m    break_new.o 编译成功
+[34m[INFO][0m  [步骤 3d] 编译 dop_imp_new.f (Phase C tau_E scaling selector)...
+[32m[OK][0m    dop_imp_new.o 编译成功
+[34m[INFO][0m  [步骤 3d] 编译 dop_pet.f (pre-equil2 tau_E scaling selector)...
+[32m[OK][0m    dop_pet.o 编译成功
+[34m[INFO][0m  [步骤 3d] 编译 eni_imp_H.f (杂质输运)...
+[32m[OK][0m    eni_imp_H.o 编译成功
+[34m[INFO][0m  [步骤 3d1] 编译 eni_ae.f (Phase C enit_kav)...
+[32m[OK][0m    eni_ae.o 编译成功
+[34m[INFO][0m  [步骤 3d2] 编译 ddunew0.f (ECCD)...
+[32m[OK][0m    ddunew0.o 编译成功
+[34m[INFO][0m  [步骤 3d2a] 编译 zu0_w.f (Phase0 ENERGY/TP 诊断)...
+[32m[OK][0m    zu0_w.o 编译成功
+[34m[INFO][0m  [步骤 3d3] 编译 fixed_te_scale.f (fixed_te Te/Ti 体平均目标缩放)...
+[32m[OK][0m    fixed_te_scale.o 编译成功
+[34m[INFO][0m  [步骤 3d4] 编译 fixed_ne_apply.f (H+ ne 目标 pd0 缩放, pt0=0, 固定 Zeff)...
+[32m[OK][0m    fixed_ne_apply.o 编译成功
+[34m[INFO][0m  [步骤 3d5] 编译 fixed_resistivity_sigk.f (MAST-U Spitzer sigk modes 1/2)...
+[32m[OK][0m    fixed_resistivity_sigk.o 编译成功
+[34m[INFO][0m  [步骤 3e] 编译 ndop_4.f (boxdl 边界保护)...
+[32m[OK][0m    ndop_4.o 编译成功
+[34m[INFO][0m  [步骤 3e2] 编译 ndop1_new2_400.f (fixed_ne dens_prog_dt)...
+[32m[OK][0m    ndop1_new2_400.o 编译成功
+[34m[INFO][0m  [步骤 3e3] 编译 sh1_N2.f (fixed_ne den_read_t)...
+[32m[OK][0m    sh1_N2.o 编译成功
+[34m[INFO][0m  [步骤 3e4] 编译 victor_imp_new1_H.f (fixed_ne vic_dens_dt)...
+[32m[OK][0m    victor_imp_new1_H.o 编译成功
+[34m[INFO][0m  [步骤 3f] 编译 neq0_sep_lim_32.f (fit_pp_pff 边界保护)...
+[32m[OK][0m    neq0_sep_lim_32.o 编译成功
+[34m[INFO][0m  [步骤 3f2] 编译 neqm.f (ptoke0 修复)...
+[32m[OK][0m    neqm.o 编译成功
+[34m[INFO][0m  [步骤 3g] 编译 gen.f (i_en 暴露到 /c_ien_gen/)...
+[32m[OK][0m    gen.o 编译成功
+[34m[INFO][0m  [步骤 3g] 编译 progonu.f (PROGP stop→clamp 修复)...
+[32m[OK][0m    progonu.o 编译成功
+[34m[INFO][0m  [步骤 3h] 编译 add.f (ppx_pffx_tab + BC转换修复)...
+[32m[OK][0m    add.o 编译成功
+[34m[INFO][0m  [步骤 3i] 编译 min_distance_pfw_1cm.f (EXL-50U 紧凑装置网格保护)...
+[32m[OK][0m    min_distance_pfw_1cm.o 编译成功
+[34m[INFO][0m  [步骤 3j] 编译 sh.f (原生 write_equil 打开: Phase D 存点 equil.txt)...
+[32m[OK][0m    sh.o 编译成功
+[34m[INFO][0m  [步骤 4] 编译 a_dina_standalone.f (dina2 + equil/equil2/equil3 相位切换)...
+[32m[OK][0m    a_dina_standalone.o 编译成功
+[34m[INFO][0m  [步骤 5] 编译 dina_standalone_init.f (独立初始化)...
+[32m[OK][0m    dina_standalone_init.o 编译成功
+[34m[INFO][0m  [步骤 6] 编译 dina_wrapper.f90 (C-binding 封装)...
+[32m[OK][0m    dina_wrapper.o 编译成功
+[34m[INFO][0m  [步骤 6b] 编译桩函数 (dina_stubs.f)...
+[32m[OK][0m    dina_stubs.o 编译成功
+[34m[INFO][0m  [步骤 6c] 编译 dina_postproc.f90 (后处理数据导出)...
+[32m[OK][0m    dina_postproc.o 编译成功
+[34m[INFO][0m  [步骤 6c3] 编译 dina_ptoke1_diag.f (ptoke1 入口诊断)...
+[32m[OK][0m    dina_ptoke1_diag.o 编译成功
+[34m[INFO][0m  [步骤 6d] 编译 KMC 控制器...
+[32m[OK][0m      kav_contr.o 编译成功
+[32m[OK][0m      dina_controller_wrapper.o 编译成功
+[33m[WARN][0m    kmc.a 未找到: /home/nkuai/data/workarea/DINA/src/controllers/kmc/kmc.a (KMC 控制器不可用)
+[34m[INFO][0m  [步骤 6e] 编译 stop_guard.c...
+[32m[OK][0m    stop_guard.o 编译完成
+[34m[INFO][0m  [步骤 7] 链接 libdina.so...
+[34m[INFO][0m    链接 94 个目标文件...
+[32m[OK][0m    libdina.so 链接成功 (2.5M)
+[34m[INFO][0m  [步骤 8] 验证导出符号...
+[32m[OK][0m      ✓ dina_init
+[32m[OK][0m      ✓ dina_step
+[32m[OK][0m      ✓ dina2_
+[32m[OK][0m      ✓ equil_
+[32m[OK][0m      ✓ equil_c_
+[32m[OK][0m      ✓ equil2_
+[32m[OK][0m      ✓ equil2_c_
+[32m[OK][0m      ✓ equil3_
+[32m[OK][0m      ✓ equil3_c_
+[32m[OK][0m      ✓ flat_ext_
+[32m[OK][0m      ✓ read_equil_
+[32m[OK][0m      ✓ put_dina_signals_
+[32m[OK][0m      ✓ get_contr_signals_
+[33m[WARN][0m    ✗ prof_dina_input_ 未找到
+[32m[OK][0m      ✓ dina_get_grid_dims
+[32m[OK][0m      ✓ dina_get_psi2d
+[32m[OK][0m      ✓ dina_get_boundary
+[32m[OK][0m      ✓ dina_get_profiles
+[32m[OK][0m      ✓ dina_get_phase0_gold_counts
+[32m[OK][0m      ✓ dina_get_phase0_gold
+[32m[OK][0m      ✓ dina_set_gs_timing
+[32m[OK][0m      ✓ dina_get_gs_timing
+[32m[OK][0m      ✓ kmc_init
+[32m[OK][0m      ✓ kmc_step_standalone
+[32m[OK][0m      ✓ kmc_set_vchopper
+[32m[OK][0m      ✓ kav_contr_
+[33m[WARN][0m  部分符号缺失，库可能不完整
+[34m[INFO][0m  [步骤 9] 安装到 /home/nkuai/data/workarea/DINA/python/core...
+[32m[OK][0m    libdina.so 已复制到 /home/nkuai/data/workarea/DINA/python/core/
+[33m[WARN][0m  有 25 个非标准未解析符号（可能需要运行时链接）
+[32m[OK][0m    清理临时构建目录
+
+============================================
+[32m[OK][0m    构建完成!
+  库文件: /home/nkuai/data/workarea/DINA/python/core/libdina.so
+  大小:   2.8M
+
+  用法:
+    cd /home/nkuai/data/workarea/DINA/python/core
+    python workflow.py --steps 10
+============================================
+[30m2026-09-26 06:29:24[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m772[0m - [32mPredictor closed[0m
+[30m2026-09-26 06:29:24[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m402[0m - [32mConnected to 127.0.0.1:5700[0m
+[30m2026-09-26 06:29:24[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m620[0m - [32mServer initialized successfully[0m
+[30m2026-09-26 06:29:35[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m772[0m - [32mPredictor closed[0m
+[30m2026-09-26 06:29:35[0m | [32mINFO    [0m | [36mfusion_control.predictor.docker_socket_predictor[0m:[36m772[0m - [32mPredictor closed[0m
+o3 port=5700 steps=8 mean_dt=1.090 ip=[350618.6113218741, 347959.13666318584, 354012.4677927776, 358742.08009467064, 365335.22931595345, 372053.57391641923, 377358.1638273563, 382453.36200875335]
+keep -O2: Ip matched, not faster enough
+wrote /home/nkuai/data/workarea/FusionControl/projects/exl_50u/dina_control/results/DINA_RAY/speed_bench.txt

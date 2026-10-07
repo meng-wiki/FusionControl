@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+import sys
+import types
+import unittest
+
+
+class _ConfigDict(dict):
+    def __getattr__(self, key):
+        try:
+            return self[key]
+        except KeyError as exc:
+            raise AttributeError(key) from exc
+
+    def __setattr__(self, key, value):
+        if key.startswith("_"):
+            object.__setattr__(self, key, value)
+        else:
+            self[key] = value
+
+    def to_dict(self):
+        out = {}
+        for key, value in self.items():
+            out[key] = value.to_dict() if isinstance(value, _ConfigDict) else value
+        return out
+
+
+def _install_ml_collections():
+    if "ml_collections" in sys.modules:
+        return
+    mod = types.ModuleType("ml_collections")
+    mod.ConfigDict = _ConfigDict
+    sys.modules["ml_collections"] = mod
+
+
+class TestDinaRayConfig(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _install_ml_collections()
+        from projects.exl_50u.dina_control.default_ray import (  # noqa: WPS433
+            ACTION_MAX, ACTION_MIN, get_config,
+        )
+        from projects.exl_50u.dina_control.references import (
+            EVAL_SHOT, TEST_SHOT, TRAIN_SHOTS,
+        )
+        cls._get_config = staticmethod(get_config)
+        cls.ACTION_MIN = ACTION_MIN
+        cls.ACTION_MAX = ACTION_MAX
+        cls.TRAIN_SHOTS = TRAIN_SHOTS
+        cls.EVAL_SHOT = EVAL_SHOT
+        cls.TEST_SHOT = TEST_SHOT
+
+    def test_windows_and_limits(self):
+        cfg = self._get_config(start_docker=False)
+        self.assertEqual(list(cfg.train_shots), list(self.TRAIN_SHOTS))
+        self.assertEqual(cfg.eval_shot, self.EVAL_SHOT)
+        self.assertEqual(cfg.observation_dim, 8)
+        self.assertEqual(cfg.action_dim, 6)
+        self.assertEqual(cfg.predictor.action_dim, 11)
+        self.assertEqual(cfg.simulator.max_steps, 200)
+        self.assertTrue(cfg.simulator.apply_obs_noise)
+        self.assertEqual(cfg.trainer.evaluation.evaluation_config["env_config"]["shot"],
+                         self.EVAL_SHOT)
+        self.assertFalse(
+            cfg.trainer.evaluation.evaluation_config["env_config"]["apply_obs_noise"])
+        self.assertEqual(len(self.ACTION_MIN), 6)
+        self.assertEqual(self.ACTION_MIN[0], -1499)
+        self.assertEqual(self.ACTION_MAX[0], 100)
+        self.assertEqual(self.ACTION_MIN[1], -230)
+        self.assertEqual(self.ACTION_MAX[4], 348)
+        self.assertEqual(self.TEST_SHOT, 14079)
+
+    def test_action_noise_and_eval_are_not_the_old_run(self):
+        cfg = self._get_config(start_docker=False)
+        self.assertEqual(cfg.trainer.training.entropy_coeff, 0.0)
+        self.assertTrue(cfg.trainer.training.model.free_log_std)
+        self.assertEqual(cfg.trainer.training.vf_clip_param, 1.0e4)
+        self.assertEqual(cfg.trainer.training.grad_clip, 10.0)
+        self.assertEqual(cfg.trainer.training.vf_loss_coeff, 0.25)
+        self.assertEqual(cfg.trainer.training.lr, 3e-4)
+        self.assertEqual(cfg.simulator.reward_scale, 0.01)
+        self.assertEqual(cfg.simulator.terminal_penalty, -1000.0)
+        self.assertEqual(cfg.trainer.checkpoint.checkpoint_frequency, 10)
+        self.assertEqual(cfg.trainer.run.extra_stop["dina_stop"], 1)
+        self.assertTrue(cfg.simulator.init_policy_mean)
+        self.assertAlmostEqual(cfg.simulator.zero_volt_action[0], 0.8749218261413383, places=4)
+        self.assertEqual(cfg.simulator.zero_volt_action[1], 0.0)
+        self.assertEqual(
+            cfg.trainer.evaluation.evaluation_config["env_config"]["reward_scale"],
+            0.01)
+        self.assertIsNone(cfg.trainer.evaluation.evaluation_interval)
+        self.assertEqual(cfg.trainer.evaluation.evaluation_num_env_runners, 0)
+        self.assertFalse(
+            cfg.trainer.evaluation.evaluation_config["env_config"]["apply_obs_noise"])
+        self.assertNotIn("initial_checkpoint", cfg.trainer.run)
+        from projects.exl_50u.dina_control.train_callback import (  # noqa: WPS433
+            DinaTrainCallback, EVAL_INTERVAL,
+        )
+        self.assertIs(cfg.trainer.callbacks.callbacks_class, DinaTrainCallback)
+        self.assertEqual(EVAL_INTERVAL, 10)
+
+    def test_native_batch_stays_fixed_and_lr_follows_env(self):
+        import os
+        from projects.exl_50u.dina_control.default_ray import (
+            resolved_plant_count, resolved_train_batch_size,
+        )
+        self.assertEqual(resolved_train_batch_size("native", 46, 1, 200), 6000)
+        self.assertEqual(resolved_train_batch_size("off", 1, 1, 200), 200)
+        os.environ["DINA_LR"] = "0.0002"
+        os.environ["DINA_NUM_PLANTS"] = "48"
+        try:
+            cfg = self._get_config(start_docker=False)
+            self.assertAlmostEqual(cfg.trainer.training.lr, 2e-4)
+            self.assertEqual(resolved_plant_count(), 48)
+        finally:
+            del os.environ["DINA_LR"]
+            del os.environ["DINA_NUM_PLANTS"]
