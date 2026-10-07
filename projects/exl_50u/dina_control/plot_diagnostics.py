@@ -34,9 +34,23 @@ def write_diagnostics(artifact: dict, host: str, port: int) -> list[str]:
     written = plot_training_curves(save_dir)
     model_path = resolve_policy_path(save_dir, artifact)
     if model_path:
+        meta = _run_meta(save_dir)
         written.extend(plot_policy_rollouts(
-            model_path, host, int(port), Path(save_dir) / "figures"))
+            model_path, host, int(port), Path(save_dir) / "figures",
+            observation_dim=int(meta.get("observation_dim", 8)),
+            obs_version=str(meta.get("obs_version", "v1")),
+            obs_blocks=meta.get("obs_blocks"),
+            diag_steps=int(meta.get("diag_steps", 0) or 0),
+        ))
     return written
+
+
+def _run_meta(save_dir) -> dict:
+    path = Path(save_dir) / "run_meta.json"
+    if not path.is_file():
+        return {}
+    import json
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def plot_training_curves(save_dir: str | Path) -> list[str]:
@@ -87,19 +101,23 @@ def plot_training_curves(save_dir: str | Path) -> list[str]:
 
 
 def plot_policy_rollouts(model_path: str, host: str, port: int,
-                         out_dir: str | Path) -> list[str]:
+                         out_dir: str | Path, observation_dim: int = 8,
+                         obs_version: str = "v1", obs_blocks=None,
+                         diag_steps: int = 0) -> list[str]:
     """Roll the saved policy out on 14795 and 14079 and write waveform figures."""
     from fusion_control.controller.rl.ray_controller import RayController
-    from projects.exl_50u.envs.DINAmodel.dina_predictor import DinaWarmStartPredictor
 
     from .default_ray import ACTION_MAX, ACTION_MIN
     from .dina_simulator import DinaSimulator
+    from .engine_factory import make_engine
+    from .obs_v2 import DEFAULT_BLOCKS
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    blocks = list(obs_blocks or DEFAULT_BLOCKS)
     controller = RayController(name="DINA_Diagnostics", config={
         "model_path": model_path,
-        "observation_dim": 8,
+        "observation_dim": int(observation_dim),
         "action_dim": 6,
         "action_low": -1.0,
         "action_high": 1.0,
@@ -111,24 +129,37 @@ def plot_policy_rollouts(model_path: str, host: str, port: int,
         raise RuntimeError(f"无法加载策略: {model_path}")
 
     written: list[str] = []
-    for shot, max_steps in _ROLLOUTS:
-        predictor = DinaWarmStartPredictor(config={
-            "host": host,
-            "port": port,
-            "shot": shot,
-            "action_dim": 11,
-            "timeout": 600.0,
-            "auto_connect": False,
-        })
+    rollouts = []
+    for shot, default_steps in _ROLLOUTS:
+        steps = int(diag_steps) if diag_steps else int(default_steps)
+        if shot == TEST_SHOT and not diag_steps:
+            steps = 500
+        rollouts.append((shot, steps))
+    for shot, max_steps in rollouts:
+        predictor = make_engine(
+            {"predictor": {
+                "host": host, "port": int(port), "shot": int(shot),
+                "action_dim": 11, "timeout": 600.0, "auto_connect": False,
+            }, "trainer": {"debugging": {"seed": 0}}},
+            port=int(port), shot=int(shot),
+        )
         simulator = DinaSimulator(name=f"DINA_diag_{shot}", config={
             "engine": predictor,
             "shot": shot,
             "fixed_shot": shot,
             "train_shots": [shot],
             "apply_obs_noise": False,
+            "apply_obs_delay": True,
+            "obs_version": obs_version,
+            "obs_blocks": blocks,
             "max_steps": max_steps,
+            "base_max_steps": max_steps,
+            "full_max_steps": max_steps,
+            "target_mode": "fixed" if shot == TEST_SHOT else "table",
+            "physics_dr": {"enabled": False},
+            "ignore_curriculum_file": True,
             "action_dim": 6,
-            "observation_dim": 8,
+            "observation_dim": int(observation_dim),
             "action_operators": [{
                 "name": "rescale",
                 "params": {
@@ -250,11 +281,12 @@ def _with_vs(voltage: np.ndarray, vs: np.ndarray) -> np.ndarray:
 
 
 def resolve_policy_path(save_dir, artifact: dict | None = None) -> str:
-    """Prefer best_eval, then the trainer's best copy, then latest."""
+    """Prefer the monitor checkpoint, then a legacy best_eval, then best and latest."""
     artifact = artifact or {}
-    best_eval = Path(save_dir) / "best_eval"
-    if _is_checkpoint(best_eval):
-        return str(best_eval)
+    for name in ("best_monitor", "best_eval"):
+        candidate = Path(save_dir) / name
+        if _is_checkpoint(candidate):
+            return str(candidate)
     for key in ("best", "latest"):
         raw = str(artifact.get(key) or "").strip()
         if raw and Path(raw).exists():

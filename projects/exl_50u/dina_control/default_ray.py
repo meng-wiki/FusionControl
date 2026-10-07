@@ -12,6 +12,7 @@ from pathlib import Path
 
 import ml_collections
 
+from .obs_v2 import DEFAULT_BLOCKS, obs_dim
 from .references import EVAL_SHOT, TARGET_KEYS, TRAIN_SHOTS, ka500_target
 from .rewards import TERMINAL_PENALTY, reward_function_config
 
@@ -47,16 +48,51 @@ _PLANT_SERVER = (
 
 def _resolve_plant_mode(start_docker: bool | None) -> str:
     """native starts host plant_server processes. docker uses containers."""
-    if start_docker is False:
-        return "off"
     mode = os.environ.get("DINA_PLANT_MODE", "").strip().lower()
-    if mode in ("docker", "native", "off"):
+    if start_docker is False and mode not in ("surrogate",):
+        return "off"
+    if mode in ("docker", "native", "off", "surrogate"):
         return mode
     if start_docker is True:
         return "docker"
     if os.environ.get("DINA_SKIP_DOCKER", "").lower() in ("1", "true", "yes"):
         return "off"
     return "native"
+
+
+def parse_physics_dr(text: str | None = None) -> dict:
+    raw = text if text is not None else os.environ.get("DINA_PHYSICS_DR", "client,vs_pid")
+    parts = {item.strip() for item in str(raw).split(",") if item.strip()}
+    if not parts or parts & {"off", "none", "0"}:
+        return {"enabled": False, "client": False, "vs_pid": False, "variants": False, "scale": 1.0}
+    return {
+        "enabled": True,
+        "client": "client" in parts,
+        "vs_pid": "vs_pid" in parts,
+        "variants": "variants" in parts,
+        "scale": 1.0,
+        "variant_names": [],
+    }
+
+
+def _obs_blocks_from_env():
+    raw = os.environ.get("DINA_OBS_BLOCKS", "").strip()
+    if not raw:
+        return list(DEFAULT_BLOCKS)
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def _start_ms_from_env():
+    raw = os.environ.get("DINA_START_MS", "660,680,700,720,740").strip()
+    return [int(part) for part in raw.split(",") if part.strip()]
+
+
+def _horizon_from_env():
+    raw = os.environ.get("DINA_HORIZON", "200,500").strip()
+    parts = [int(part) for part in raw.split(",") if part.strip()]
+    if len(parts) == 1:
+        return parts[0], parts[0]
+    return parts[0], parts[1]
 
 
 def _stop_plant_servers() -> None:
@@ -176,7 +212,9 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     config.train_shots = list(TRAIN_SHOTS)
     config.eval_shot = EVAL_SHOT
     config.observation_keys = list(TARGET_KEYS) + [f"{k}_ref" for k in TARGET_KEYS]
-    config.observation_dim = 8
+    obs_version = os.environ.get("DINA_OBS_VERSION", "v2").strip().lower() or "v2"
+    obs_blocks = _obs_blocks_from_env()
+    config.observation_dim = obs_dim(obs_blocks) if obs_version == "v2" else 8
     config.action_min = list(ACTION_MIN)
     config.action_max = list(ACTION_MAX)
     config.action_dim = len(ACTION_MAX)
@@ -208,12 +246,40 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     simulator.name = "DINA_Simulator"
     simulator.observation_names = list(TARGET_KEYS)
     simulator.observation_dim = config.observation_dim
+    simulator.obs_version = obs_version
+    simulator.obs_blocks = list(obs_blocks)
     simulator.action_dim = config.action_dim
     simulator.action_low = [-1.0] * config.action_dim
     simulator.action_high = [1.0] * config.action_dim
-    simulator.max_steps = 200
+    base_steps, full_steps = _horizon_from_env()
+    simulator.base_max_steps = int(base_steps)
+    simulator.full_max_steps = int(full_steps)
+    simulator.max_steps = int(base_steps)
     simulator.train_shots = list(TRAIN_SHOTS)
     simulator.apply_obs_noise = True
+    delay_env = os.environ.get("DINA_OBS_DELAY", "").strip().lower()
+    simulator.apply_obs_delay = delay_env not in ("0", "false", "no", "off") if delay_env else True
+    simulator.obs_delay_steps = 4
+    simulator.target_mode = os.environ.get("DINA_TARGET_MODE", "mixed").strip() or "mixed"
+    simulator.target_rand = {
+        "ip_scale_l0": (0.95, 1.05),
+        "ip_scale_l1": (0.70, 1.10),
+        "mode_probs": {"anchored_random": 0.7, "table": 0.15, "own_experiment": 0.15},
+    }
+    simulator.physics_dr = parse_physics_dr(None)
+    simulator.start_ms_choices = _start_ms_from_env()
+    simulator.duration_ms = 1250.0
+    simulator.curriculum_mode = os.environ.get("DINA_CURRICULUM", "perf").strip() or "perf"
+    simulator.curriculum_step = 0.25
+    simulator.curriculum_score_gate = 70.0
+    simulator.curriculum_early_gate = 0.05
+    simulator.curriculum_ramp_iters = 60
+    simulator.curriculum_level = float(os.environ.get("DINA_CURRICULUM_START", "0") or 0)
+    simulator.residual = {"enabled": False, "scale_v": [200, 40, 30, 30, 60, 60]}
+    simulator.stop_rules = True
+    simulator.diag_steps = 200
+    seed_env = os.environ.get("DINA_SEED", "0").strip() or "0"
+    simulator.seed = int(seed_env)
     simulator.target = None
     simulator.action_operators = _action_ops
     simulator.reward_scale = REWARD_SCALE
@@ -240,13 +306,17 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     elif plant_mode == "native":
         num_containers, evaluation_port = native_start(
             socket_config.base_port, resolved_plant_count())
+    elif plant_mode == "surrogate":
+        socket_config.enabled = False
+        num_containers, evaluation_port = 2, None
     else:
         num_containers, evaluation_port = 2, socket_config.base_port + 1
     socket_config.evaluation_port = evaluation_port
+    config.socket_eval_port = evaluation_port
 
     predictor = config.predictor = ml_collections.ConfigDict()
     predictor.time_step = system.dt
-    predictor.port = evaluation_port - 1
+    predictor.port = 0 if evaluation_port is None else int(evaluation_port) - 1
     predictor.host = "127.0.0.1"
     predictor.action_dim = PLANT_ACTION_DIM
     predictor.observation_dim = config.observation_dim
@@ -327,8 +397,12 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     checkpoint = trainer.checkpoint = ml_collections.ConfigDict()
     checkpoint.checkpoint_frequency = 10
     checkpoint.checkpoint_at_end = True
+    checkpoint.num_to_keep = None
     # 回调在该键 >= 1 时结束这一段。Tune 的轮次上限仍然生效。
     run.extra_stop = {"dina_stop": 1}
+
+    debugging = trainer.debugging = ml_collections.ConfigDict()
+    debugging.seed = int(seed_env)
 
     # Ray 旧 API 每拿到一回合就会再发出一次 sample。下一轮评估把那次结果
     # 当成过期迭代丢掉，控制台里的验证回报就是 nan。验证改由回调每 10 轮
@@ -342,12 +416,21 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
         "env_config": {
             "is_evaluation": True,
             "apply_obs_noise": False,
+            "apply_obs_delay": True,
+            "obs_version": obs_version,
+            "obs_blocks": list(obs_blocks),
+            "observation_dim": config.observation_dim,
             "reward_scale": REWARD_SCALE,
             "terminal_penalty": TERMINAL_PENALTY,
             "shot": EVAL_SHOT,
             "fixed_shot": EVAL_SHOT,
             "train_shots": [EVAL_SHOT],
             "max_steps": 200,
+            "base_max_steps": 200,
+            "full_max_steps": 200,
+            "target_mode": "table",
+            "physics_dr": {"enabled": False},
+            "ignore_curriculum_file": True,
         }
     }
 

@@ -316,6 +316,7 @@ class TrainerRLRay(TrainerBase):
             # 合并配置
             final_config = _copy.deepcopy(simulator_config)
             final_config.update(env_config)
+            final_config["worker_index"] = _env_worker_index(env_config)
             
             # 在 worker 中重建 engine
             if engine_class and engine_config:

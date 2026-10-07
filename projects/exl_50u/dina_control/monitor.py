@@ -18,6 +18,15 @@ import numpy as np
 
 ACTION_DIM = 6
 EVAL_INTERVAL = 10
+
+
+def eval_interval() -> int:
+    """Training-time evaluation period. DINA_EVAL_INTERVAL overrides the default."""
+    import os
+    raw = os.environ.get("DINA_EVAL_INTERVAL", "").strip()
+    if not raw:
+        return EVAL_INTERVAL
+    return max(int(raw), 1)
 # PPO 收到的是百分制得分乘 0.01。监控和判停仍按百分制。
 SCORE_PER_REWARD = 100.0
 _PERCENT_ALREADY = 500.0
@@ -57,7 +66,7 @@ def format_monitor_line(iteration, return_mean, length_mean, entropy,
 
 
 def verdict(iterations, returns, lengths, early_frac, action_std,
-            per_step=None, eval_steps=None) -> str:
+            per_step=None, eval_steps=None, curriculum=None) -> str:
     """Judge the last ~10 iterations. One-iteration jitter is not a stop signal."""
     n = len(iterations)
     if n < 4:
@@ -93,6 +102,12 @@ def verdict(iterations, returns, lengths, early_frac, action_std,
         finite_steps = steps[np.isfinite(steps)]
         if finite_steps.size >= 3 and float(np.max(finite_steps[-3:])) < 200.0:
             reasons.append("连续 3 次验证破裂")
+    if curriculum is not None:
+        levels = np.asarray(curriculum, dtype=float)
+        tail = levels[max(0, n - 10):]
+        finite = tail[np.isfinite(tail)]
+        if finite.size >= 2 and float(np.max(finite) - np.min(finite)) > 1e-6:
+            reasons = [item for item in reasons if item not in ("每步得分贴着下限", "早破裂比例上升")]
     if reasons:
         return "变差：" + "，".join(reasons)
     if math.isfinite(ret_slope) and ret_slope > 20.0 and (
@@ -130,7 +145,7 @@ def render(run_dir: str | Path, rows: list[dict] | None = None) -> str:
     text = verdict(
         frame["iteration"], frame["return_mean"], frame["length"],
         frame["early_frac"], frame["action_std"], frame["per_step"],
-        frame["eval_steps"])
+        frame["eval_steps"], frame.get("curriculum"))
     _draw(figures / "monitor.png", frame, text)
     stamp = int(time.time())
     html = (
@@ -174,6 +189,7 @@ def _frame(rows: list[dict]) -> dict:
         "err_rmax": _column(rows, "dina/err_rmax") * 100.0,
         "err_kappa": _column(rows, "dina/err_kappa") * 100.0,
         "steps_per_s": _column(rows, "num_env_steps_sampled_throughput_per_sec"),
+        "curriculum": _column(rows, "dina/curriculum_level"),
     }
 
 

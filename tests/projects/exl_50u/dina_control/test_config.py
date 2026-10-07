@@ -53,7 +53,7 @@ class TestDinaRayConfig(unittest.TestCase):
         cfg = self._get_config(start_docker=False)
         self.assertEqual(list(cfg.train_shots), list(self.TRAIN_SHOTS))
         self.assertEqual(cfg.eval_shot, self.EVAL_SHOT)
-        self.assertEqual(cfg.observation_dim, 8)
+        self.assertEqual(cfg.observation_dim, 28)
         self.assertEqual(cfg.action_dim, 6)
         self.assertEqual(cfg.predictor.action_dim, 11)
         self.assertEqual(cfg.simulator.max_steps, 200)
@@ -62,6 +62,8 @@ class TestDinaRayConfig(unittest.TestCase):
                          self.EVAL_SHOT)
         self.assertFalse(
             cfg.trainer.evaluation.evaluation_config["env_config"]["apply_obs_noise"])
+        self.assertTrue(
+            cfg.trainer.evaluation.evaluation_config["env_config"]["apply_obs_delay"])
         self.assertEqual(len(self.ACTION_MIN), 6)
         self.assertEqual(self.ACTION_MIN[0], -1499)
         self.assertEqual(self.ACTION_MAX[0], 100)

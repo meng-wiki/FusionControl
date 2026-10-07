@@ -71,26 +71,33 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
                            shot: int = EVAL_SHOT, host: str = "127.0.0.1",
                            trace_out: list | None = None,
                            reward_scale: float = 0.01,
-                           volt_offset: str = "") -> dict:
+                           volt_offset: str = "",
+                           observation_dim: int | None = None,
+                           obs_version: str = "v1",
+                           obs_blocks=None,
+                           apply_obs_delay: bool = True) -> dict:
     """Step the evaluation plant and return a finite episode return.
 
     action_fn(obs) -> 6-d action in [-1, 1]. Observation noise stays off.
     The episode stops on plant failure or at max_steps. The return is the
     sum of per-step scores, the same quantity Ray logs.
     """
-    from projects.exl_50u.envs.DINAmodel.dina_predictor import DinaWarmStartPredictor
-
     from .default_ray import ACTION_MAX, ACTION_MIN
     from .dina_simulator import DinaSimulator
+    from .engine_factory import make_engine
+    from .obs_v2 import DEFAULT_BLOCKS, obs_dim
 
-    predictor = DinaWarmStartPredictor(config={
-        "host": host,
-        "port": int(port),
-        "shot": int(shot),
-        "action_dim": 11,
-        "timeout": 600.0,
-        "auto_connect": False,
-    })
+    version = str(obs_version or "v1")
+    blocks = obs_blocks or DEFAULT_BLOCKS
+    if observation_dim is None:
+        observation_dim = obs_dim(blocks) if version == "v2" else 8
+    predictor = make_engine(
+        {"predictor": {
+            "host": host, "port": int(port), "shot": int(shot),
+            "action_dim": 11, "timeout": 600.0, "auto_connect": False,
+        }, "trainer": {"debugging": {"seed": 0}}},
+        port=int(port), shot=int(shot),
+    )
     simulator = DinaSimulator(name=f"DINA_eval_{shot}", config={
         "engine": predictor,
         "shot": int(shot),
@@ -98,9 +105,17 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
         "train_shots": [int(shot)],
         "is_evaluation": True,
         "apply_obs_noise": False,
+        "apply_obs_delay": bool(apply_obs_delay),
+        "obs_version": version,
+        "obs_blocks": list(blocks),
         "max_steps": int(max_steps),
+        "base_max_steps": int(max_steps),
+        "full_max_steps": int(max_steps),
+        "target_mode": "table" if int(shot) != 14079 else "fixed",
+        "physics_dr": {"enabled": False},
+        "ignore_curriculum_file": True,
         "action_dim": 6,
-        "observation_dim": 8,
+        "observation_dim": int(observation_dim),
         "reward_scale": float(reward_scale),
         "terminal_penalty": -1000.0,
         "action_operators": [{
@@ -185,12 +200,12 @@ def _zero_volts(_obs):
     return np.asarray(zero_volt_action(), dtype=np.float32)
 
 
-def _checkpoint_action(model_path: str):
+def _checkpoint_action(model_path: str, observation_dim: int = 8):
     from fusion_control.controller.rl.ray_controller import RayController
 
     controller = RayController(name="DINA_Eval", config={
         "model_path": model_path,
-        "observation_dim": 8,
+        "observation_dim": int(observation_dim),
         "action_dim": 6,
         "action_low": -1.0,
         "action_high": 1.0,

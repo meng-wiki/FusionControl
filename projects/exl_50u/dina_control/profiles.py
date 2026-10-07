@@ -1,0 +1,329 @@
+"""Profile overlays and the canonical training entry point."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+from pathlib import Path
+
+from .obs_v2 import DEFAULT_BLOCKS, obs_dim
+from .references import ALL_500KA_SHOTS, EVAL_SHOT, TRAIN_SHOTS
+
+PROFILES = {
+    "smoke-surrogate": {
+        "plant_mode": "surrogate",
+        "num_plants": None,
+        "base_max_steps": 30,
+        "full_max_steps": 60,
+        "rollout_fragment_length": 30,
+        "train_batch_size": 120,
+        "minibatch_size": 60,
+        "num_epochs": 2,
+        "fcnet_hiddens": [16, 16],
+        "num_iters": 3,
+        "curriculum_mode": "linear",
+        "curriculum_ramp_iters": 2,
+        "checkpoint_frequency": 1,
+        "diag_steps": 60,
+        "stop_rules": False,
+    },
+    "smoke-dina": {
+        "plant_mode": "native",
+        "num_plants": 4,
+        "base_max_steps": 25,
+        "full_max_steps": 25,
+        "rollout_fragment_length": 25,
+        "train_batch_size": 50,
+        "minibatch_size": 25,
+        "num_epochs": 2,
+        "fcnet_hiddens": [16, 16],
+        "num_iters": 2,
+        "curriculum_mode": "fixed",
+        "curriculum_level": 0.5,
+        "checkpoint_frequency": 1,
+        "diag_steps": 30,
+        "stop_rules": False,
+    },
+    "medium": {
+        "plant_mode": "native",
+        "num_plants": 32,
+        "base_max_steps": 200,
+        "full_max_steps": 500,
+        "rollout_fragment_length": 200,
+        "train_batch_size": 6000,
+        "minibatch_size": 200,
+        "num_epochs": 10,
+        "fcnet_hiddens": [64, 64],
+        "num_iters": 30,
+        "curriculum_mode": "perf",
+        "checkpoint_frequency": 10,
+        "diag_steps": 200,
+        "stop_rules": True,
+    },
+    "full": {
+        "plant_mode": "native",
+        "num_plants": 32,
+        "base_max_steps": 200,
+        "full_max_steps": 500,
+        "rollout_fragment_length": 200,
+        "train_batch_size": 6000,
+        "minibatch_size": 200,
+        "num_epochs": 10,
+        "fcnet_hiddens": [64, 64],
+        "num_iters": None,
+        "curriculum_mode": "perf",
+        "checkpoint_frequency": 10,
+        "diag_steps": 200,
+        "stop_rules": True,
+    },
+}
+
+
+def fold_split(fold: int, shots=ALL_500KA_SHOTS):
+    shots = list(shots)
+    index = int(fold)
+    if index < 0 or index >= len(shots):
+        raise ValueError(f"fold 必须在 0..{len(shots) - 1}，得到 {fold}")
+    val = shots[index]
+    train = [shot for shot in shots if shot != val]
+    return train, val
+
+
+def _plant_count(spec: dict, num_plants: int | None) -> int | None:
+    if num_plants is not None:
+        return int(num_plants)
+    env = os.environ.get("DINA_NUM_PLANTS", "").strip()
+    if env:
+        return max(int(env), 2)
+    value = spec.get("num_plants")
+    return None if value is None else int(value)
+
+
+def apply_profile(cfg, profile: str, *, num_plants: int | None = None):
+    spec = PROFILES[profile]
+    plants = _plant_count(spec, num_plants)
+    sim = cfg.simulator
+    sim.base_max_steps = int(spec["base_max_steps"])
+    sim.full_max_steps = int(spec["full_max_steps"])
+    sim.max_steps = int(spec["base_max_steps"])
+    sim.diag_steps = int(spec["diag_steps"])
+    sim.curriculum_mode = spec["curriculum_mode"]
+    sim.curriculum_ramp_iters = int(spec.get("curriculum_ramp_iters", 60))
+    sim.curriculum_step = float(spec.get("curriculum_step", 0.25))
+    sim.curriculum_score_gate = float(spec.get("curriculum_score_gate", 70.0))
+    sim.curriculum_early_gate = float(spec.get("curriculum_early_gate", 0.05))
+    if "curriculum_level" in spec:
+        sim.curriculum_level = float(spec["curriculum_level"])
+    sim.stop_rules = bool(spec["stop_rules"])
+    runners = cfg.trainer.env_runners
+    training = cfg.trainer.training
+    if plants is not None and spec["plant_mode"] != "surrogate":
+        runners.num_env_runners = max(int(plants) - 2, 1)
+    runners.rollout_fragment_length = int(spec["rollout_fragment_length"])
+    training.train_batch_size = int(spec["train_batch_size"])
+    training.minibatch_size = int(spec["minibatch_size"])
+    training.num_epochs = int(spec["num_epochs"])
+    training.model.fcnet_hiddens = list(spec["fcnet_hiddens"])
+    cfg.trainer.checkpoint.checkpoint_frequency = int(spec["checkpoint_frequency"])
+    cfg.trainer.checkpoint.num_to_keep = None
+    if spec["num_iters"]:
+        cfg.trainer.num_iters = int(spec["num_iters"])
+        cfg.trainer.run.stop_iters = int(spec["num_iters"])
+    cfg.profile_name = profile
+    return cfg
+
+
+def _parse_blocks(text: str | None):
+    if not text:
+        return list(DEFAULT_BLOCKS)
+    return [part.strip() for part in str(text).split(",") if part.strip()]
+
+
+def _parse_floats(text: str):
+    return tuple(float(part) for part in str(text).split(",") if part.strip())
+
+
+def _parse_ints(text: str):
+    return [int(part) for part in str(text).split(",") if part.strip()]
+
+
+def apply_cli(cfg, **kwargs):
+    """Command-line values win over the profile and the environment."""
+    sim = cfg.simulator
+    if kwargs.get("obs_version"):
+        sim.obs_version = str(kwargs["obs_version"])
+    if kwargs.get("obs_blocks"):
+        sim.obs_blocks = _parse_blocks(kwargs["obs_blocks"])
+    if str(getattr(sim, "obs_version", "v2")) == "v2":
+        blocks = list(getattr(sim, "obs_blocks", DEFAULT_BLOCKS))
+        cfg.observation_dim = obs_dim(blocks)
+    else:
+        cfg.observation_dim = 8
+    sim.observation_dim = cfg.observation_dim
+    cfg.controller.observation_dim = cfg.observation_dim
+    eval_cfg = getattr(cfg.trainer, "evaluation", None)
+    if eval_cfg is not None:
+        env_config = eval_cfg.evaluation_config.get("env_config")
+        if isinstance(env_config, dict):
+            env_config["obs_version"] = str(sim.obs_version)
+            env_config["observation_dim"] = int(cfg.observation_dim)
+            env_config["obs_blocks"] = list(getattr(sim, "obs_blocks", []))
+    if kwargs.get("target_mode"):
+        sim.target_mode = str(kwargs["target_mode"])
+    if kwargs.get("ip_scale_l1"):
+        lo, hi = _parse_floats(kwargs["ip_scale_l1"])
+        rand = dict(sim.target_rand)
+        rand["ip_scale_l1"] = (lo, hi)
+        sim.target_rand = rand
+    if kwargs.get("physics_dr"):
+        from .default_ray import parse_physics_dr
+        sim.physics_dr = parse_physics_dr(kwargs["physics_dr"])
+    if kwargs.get("start_ms"):
+        sim.start_ms_choices = _parse_ints(kwargs["start_ms"])
+    if kwargs.get("curriculum"):
+        sim.curriculum_mode = str(kwargs["curriculum"])
+    if kwargs.get("horizon"):
+        base, full = _parse_ints(kwargs["horizon"])
+        sim.base_max_steps = int(base)
+        sim.full_max_steps = int(full)
+        sim.max_steps = int(base)
+    if kwargs.get("residual"):
+        enabled = str(kwargs["residual"]).lower() not in ("none", "off", "0", "")
+        sim.residual = {
+            "enabled": enabled and str(kwargs["residual"]).lower() == "pid",
+            "scale_v": [200, 40, 30, 30, 60, 60],
+        }
+    if kwargs.get("train_shots"):
+        shots = _parse_ints(kwargs["train_shots"])
+        cfg.train_shots = shots
+        sim.train_shots = shots
+    if kwargs.get("val_shot") is not None:
+        cfg.eval_shot = int(kwargs["val_shot"])
+    if kwargs.get("fold") is not None:
+        train, val = fold_split(int(kwargs["fold"]))
+        cfg.train_shots = train
+        sim.train_shots = train
+        cfg.eval_shot = int(val)
+    if kwargs.get("num_iters") is not None:
+        cfg.trainer.num_iters = int(kwargs["num_iters"])
+        cfg.trainer.run.stop_iters = int(kwargs["num_iters"])
+    if kwargs.get("hidden"):
+        cfg.trainer.training.model.fcnet_hiddens = _parse_ints(kwargs["hidden"])
+    if kwargs.get("lr") is not None:
+        cfg.trainer.training.lr = float(kwargs["lr"])
+    if kwargs.get("seed") is not None:
+        cfg.trainer.debugging.seed = int(kwargs["seed"])
+        sim.seed = int(kwargs["seed"])
+    return cfg
+
+
+def config_fingerprint(cfg) -> str:
+    sim = cfg.simulator.to_dict() if hasattr(cfg.simulator, "to_dict") else dict(cfg.simulator)
+    trainer = cfg.trainer.to_dict() if hasattr(cfg.trainer, "to_dict") else dict(cfg.trainer)
+    payload = {
+        "observation_dim": int(getattr(cfg, "observation_dim", 0)),
+        "obs_version": sim.get("obs_version"),
+        "obs_blocks": sim.get("obs_blocks"),
+        "target_mode": sim.get("target_mode"),
+        "target_rand": sim.get("target_rand"),
+        "physics_dr": sim.get("physics_dr"),
+        "start_ms_choices": sim.get("start_ms_choices"),
+        "base_max_steps": sim.get("base_max_steps"),
+        "full_max_steps": sim.get("full_max_steps"),
+        "residual": sim.get("residual"),
+        "curriculum_mode": sim.get("curriculum_mode"),
+        "train_shots": list(getattr(cfg, "train_shots", [])),
+        "eval_shot": int(getattr(cfg, "eval_shot", EVAL_SHOT)),
+        "hidden": ((trainer.get("training") or {}).get("model") or {}).get("fcnet_hiddens"),
+        "lr": (trainer.get("training") or {}).get("lr"),
+        "seed": (trainer.get("debugging") or {}).get("seed"),
+        "profile": getattr(cfg, "profile_name", ""),
+    }
+    raw = json.dumps(payload, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def git_revision() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[3],
+            text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+
+
+def assign_run_dir(cfg, seed: int, run_tag: str) -> Path:
+    digest = config_fingerprint(cfg)
+    name = f"{run_tag}_s{int(seed)}_{digest[:8]}"
+    base = Path(cfg.system.save_path)
+    if base.name.startswith(run_tag) or base.name.endswith(digest[:8]):
+        run_dir = base
+    else:
+        run_dir = base / name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    cfg.system.save_path = str(run_dir)
+    cfg.trainer.save_dir = str(run_dir)
+    cfg.trainer.save_dir_exact = str(run_dir)
+    cfg.trainer.run.storage_path = str(run_dir)
+    cfg.run_dir = str(run_dir)
+    cfg.cfghash = digest
+    return run_dir
+
+
+def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
+    sim = cfg.simulator.to_dict() if hasattr(cfg.simulator, "to_dict") else dict(cfg.simulator)
+    trainer = cfg.trainer.to_dict() if hasattr(cfg.trainer, "to_dict") else {}
+    trainer.pop("callbacks", None)
+    payload = {
+        "git": git_revision(),
+        "cfghash": config_fingerprint(cfg),
+        "seed": int(seed),
+        "run_tag": run_tag,
+        "profile": getattr(cfg, "profile_name", ""),
+        "observation_dim": int(getattr(cfg, "observation_dim", sim.get("observation_dim", 8))),
+        "obs_version": sim.get("obs_version", "v1"),
+        "obs_blocks": sim.get("obs_blocks"),
+        "diag_steps": int(sim.get("diag_steps", sim.get("max_steps", 200))),
+        "plant_mode": os.environ.get("DINA_PLANT_MODE", ""),
+        "train_shots": list(getattr(cfg, "train_shots", TRAIN_SHOTS)),
+        "eval_shot": int(getattr(cfg, "eval_shot", EVAL_SHOT)),
+        "simulator": sim,
+        "trainer": trainer,
+    }
+    (Path(run_dir) / "run_meta.json").write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+    level = float(sim.get("curriculum_level", 0.0))
+    curriculum = Path(run_dir) / "curriculum.json"
+    curriculum.write_text(json.dumps({"level": level}), encoding="utf-8")
+    cfg.simulator.curriculum_file = str(curriculum)
+
+
+def build_config(profile: str = "full", *, seed: int = 0, run_tag: str = "main",
+                 start_plants: bool = False, num_plants: int | None = None,
+                 record: bool = True, **cli):
+    """Build a config. Plants start only when start_plants is true and the mode is native/docker."""
+    spec = PROFILES[str(profile)]
+    mode = spec["plant_mode"]
+    if not start_plants and mode in ("native", "docker"):
+        mode = "off"
+    os.environ["DINA_PLANT_MODE"] = mode
+    plants = _plant_count(spec, num_plants if num_plants is not None else cli.get("num_plants"))
+    previous_plants = os.environ.get("DINA_NUM_PLANTS")
+    if plants is not None and mode == "native":
+        os.environ["DINA_NUM_PLANTS"] = str(plants)
+    os.environ["DINA_SEED"] = str(int(seed))
+    from .default_ray import get_config
+
+    cfg = get_config()
+    apply_profile(cfg, profile, num_plants=plants)
+    cli = dict(cli)
+    cli["seed"] = int(seed)
+    apply_cli(cfg, **{key: value for key, value in cli.items() if value is not None})
+    if record:
+        run_dir = assign_run_dir(cfg, int(seed), run_tag)
+        write_run_meta(cfg, run_dir, int(seed), run_tag)
+    if previous_plants is None and "DINA_NUM_PLANTS" in os.environ and not start_plants:
+        os.environ.pop("DINA_NUM_PLANTS", None)
+    return cfg

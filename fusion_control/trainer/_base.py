@@ -127,10 +127,14 @@ class TrainerBase(ComponentBase, ABC):
         self.is_training = False
         self.total_timesteps = 0
         
-        # Build timestamped save directory: save_dir / name_YYYYMMDD_HHMM
-        base_save_dir = self.config.get('save_dir', './models')
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M")
-        self.save_dir = os.path.join(base_save_dir, f"{name}_{timestamp}")
+        # save_dir_exact keeps the caller-chosen run name (seed and config hash).
+        exact = self.config.get("save_dir_exact")
+        if exact:
+            self.save_dir = str(exact)
+        else:
+            base_save_dir = self.config.get('save_dir', './models')
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M")
+            self.save_dir = os.path.join(base_save_dir, f"{name}_{timestamp}")
         os.makedirs(self.save_dir, exist_ok=True)
         
         self.logger.info(f"Trainer '{self.name}' initialized, save_dir: {self.save_dir}")

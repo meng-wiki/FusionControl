@@ -1,0 +1,201 @@
+"""Smoke the train → load → validate → test → plot → aggregate path.
+
+    python -m projects.exl_50u.dina_control.smoke_pipeline --tier s0|s1 [--keep]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import time
+from pathlib import Path
+
+import numpy as np
+
+BUDGET_S = {"s0": 300, "s1": 900}
+GOLDEN_14795_0V = [
+    350618.61, 347959.14, 354012.47, 358742.08,
+    365335.23, 372053.57, 377358.16, 382453.36,
+]
+
+
+def _read_progress(run_dir: Path) -> list[dict]:
+    import csv
+
+    found = sorted(Path(run_dir).rglob("progress.csv"))
+    if not found:
+        return []
+    path = max(found, key=lambda item: item.stat().st_size)
+    with path.open(newline="", encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
+def _latest_checkpoint(run_dir: Path) -> Path | None:
+    found = [
+        path for path in Path(run_dir).rglob("checkpoint_*")
+        if path.is_dir() and (path / "rllib_checkpoint.json").is_file()
+    ]
+    if not found:
+        return None
+
+    def _index(path: Path) -> int:
+        digits = "".join(ch for ch in path.name if ch.isdigit())
+        return int(digits or 0)
+
+    return max(found, key=_index)
+
+
+def _dina_specific_checks(cfg) -> dict:
+    """14795 from 700 ms, eight normalized-zero actions, then a 680 ms reset.
+
+    The speed-bench golden is action 0 in the normalized box. That is the
+    voltage midpoint (CS about -700 V), not a raw 0 V command. A 680 ms
+    checkpoint writes equil one millisecond later and RESET advances once,
+    so the first observation is 682 ms.
+    """
+    from projects.exl_50u.envs.DINAmodel.dina_predictor import DinaWarmStartPredictor
+
+    from .eval_episode import run_validation_episode
+
+    port = int(cfg.socket_eval_port)
+    trace: list = []
+    outcome = run_validation_episode(
+        port,
+        lambda _obs: np.zeros(6, dtype=np.float32),
+        max_steps=8,
+        trace_out=trace,
+        apply_obs_delay=False,
+    )
+    ips = np.array([row["ip"] for row in trace], dtype=float)
+    out = {
+        "golden_ip": bool(
+            outcome["steps"] == 8
+            and not outcome["failed"]
+            and ips.size == 8
+            and np.max(np.abs(ips - np.asarray(GOLDEN_14795_0V))) < 100.0
+        ),
+    }
+    if os.environ.get("DINA_SMOKE_MULTISTART", "1") == "1":
+        plant = DinaWarmStartPredictor(config={
+            "host": "127.0.0.1", "port": port, "shot": 14795,
+            "action_dim": 11, "timeout": 600.0, "auto_connect": False,
+        })
+        obs = plant.reset(shot=14795, checkpoint_ms=680)
+        out["checkpoint_ms_680"] = abs(float(obs["time_ms"]) - 680.0) <= 2.0
+        plant.close()
+    return out
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tier", choices=["s0", "s1"], default="s0")
+    parser.add_argument("--keep", action="store_true")
+    args = parser.parse_args(argv)
+    started = time.time()
+    os.environ["DINA_PLANT_MODE"] = "surrogate" if args.tier == "s0" else "native"
+    if args.tier == "s1":
+        os.environ.setdefault("DINA_NUM_PLANTS", "4")
+    from fusion_control.controller.rl.ray_controller import RayController
+
+    from .aggregate import stratified_bootstrap_ci
+    from .evaluate_suite import run_suite
+    from .profiles import build_config
+    from .test_runner import run_test
+    from .train import run_training
+
+    profile = "smoke-surrogate" if args.tier == "s0" else "smoke-dina"
+    cfg = build_config(profile=profile, seed=0, run_tag=f"smoke_{args.tier}", start_plants=True)
+    os.environ["DINA_RUN_DIR"] = str(cfg.run_dir)
+    checks = {}
+    artifact = run_training(cfg)
+    run_dir = Path(artifact["save_dir"])
+    progress = _read_progress(run_dir)
+    checks["iters"] = len(progress) == int(cfg.trainer.num_iters)
+    checks["err_cols"] = bool(progress) and all(
+        f"dina/err_{key}" in progress[0] for key in ("ip", "rmin", "rmax", "kappa"))
+    checks["finite_return"] = bool(progress) and np.isfinite(
+        float(progress[-1].get("env_runners/episode_return_mean", "nan")))
+    checkpoint = _latest_checkpoint(run_dir)
+    checks["ckpt_exists"] = checkpoint is not None and (checkpoint / "rllib_checkpoint.json").is_file()
+    checks["run_meta"] = (run_dir / "run_meta.json").is_file() or (Path(cfg.run_dir) / "run_meta.json").is_file()
+    checks["curriculum_logged"] = bool(progress) and "dina/curriculum_level" in progress[-1]
+
+    policy_dir = None if checkpoint is None else checkpoint / "policies" / "default_policy"
+    controller = RayController(name="smoke", config={
+        "model_path": "" if policy_dir is None else str(policy_dir),
+        "observation_dim": int(cfg.observation_dim),
+        "action_dim": 6,
+        "action_low": -1.0,
+        "action_high": 1.0,
+        "algorithm": "PPO",
+        "device": "cpu",
+        "deterministic": True,
+    })
+    checks["policy_loaded"] = bool(controller.is_initialized)
+    obs = np.zeros(int(cfg.observation_dim), dtype=np.float32)
+    if controller.is_initialized:
+        first = controller.policy(obs)
+        second = controller.policy(obs)
+    else:
+        first = second = np.zeros(6)
+    checks["action_shape"] = tuple(np.asarray(first).shape) == (6,)
+    checks["action_bounded"] = bool(np.all(np.abs(np.asarray(first)) <= 1.0 + 1e-6))
+    checks["deterministic"] = bool(np.allclose(first, second))
+
+    val_rows = run_suite(
+        cfg, checkpoint, split="val", max_steps=int(cfg.simulator.diag_steps),
+        eval_seeds=[0], limit=2,
+        plant_mode="surrogate" if args.tier == "s0" else "off",
+        port=getattr(cfg, "socket_eval_port", None),
+    )
+    checks["val_rows"] = len(val_rows) == 2
+    checks["val_metrics_finite"] = all(np.isfinite(row["mae_ip_rel"]) for row in val_rows)
+    checks["val_delay_on"] = all(int(row["obs_delay_steps"]) == 4 for row in val_rows)
+
+    out = run_dir / "test_14079_smoke"
+    rows = run_test(
+        "" if policy_dir is None else str(policy_dir),
+        plant_mode="surrogate" if args.tier == "s0" else "off",
+        port=int(getattr(cfg, "socket_eval_port", None) or 0),
+        max_steps=int(cfg.simulator.diag_steps),
+        out_dir=str(out),
+        profile=profile,
+    )
+    ip = np.array([row["Ip"] for row in rows])
+    ip_err = np.array([row["Ip_err"] for row in rows])
+    checks["test_csv"] = (out / "episode.csv").is_file() and (out / "summary.json").is_file()
+    checks["test_ip_in_kA"] = bool(np.all((ip > 50) & (ip < 900)))
+    checks["test_ip_err_sane"] = bool(np.all(np.abs(ip_err) < 600))
+    checks["test_target_is_14079"] = abs(float(rows[0]["Ip_ref"]) - 294.0) < 15.0
+
+    figures = list((run_dir / "figures").glob("*.png"))
+    checks["figures"] = len(figures) >= 8 and all(path.stat().st_size > 10_000 for path in figures)
+
+    import pandas as pd
+
+    frame = pd.DataFrame([{**row, "train_seed": seed} for seed in (0, 1) for row in val_rows])
+    mean, lo, hi = stratified_bootstrap_ci(frame, "mae_ip_rel", n_boot=200)
+    checks["ci_ordered"] = lo <= mean <= hi
+
+    if args.tier == "s1":
+        checks.update(_dina_specific_checks(cfg))
+
+    checks["time_budget"] = (time.time() - started) < BUDGET_S[args.tier]
+    checks = {key: bool(value) for key, value in checks.items()}
+    report = {
+        "tier": args.tier,
+        "elapsed_s": time.time() - started,
+        "checks": checks,
+        "run_dir": str(run_dir),
+    }
+    (run_dir / "smoke_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    failed = [key for key, value in checks.items() if not value]
+    print("SMOKE", "PASS" if not failed else f"FAIL {failed}")
+    if not args.keep and not failed:
+        shutil.rmtree(run_dir, ignore_errors=True)
+    raise SystemExit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

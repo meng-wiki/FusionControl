@@ -76,20 +76,39 @@ class TestDinaEnvWindow(unittest.TestCase):
         self.assertTrue(seen.issubset(set(TRAIN_SHOTS)))
 
     def test_eval_no_noise_matches_plant(self):
-        sim = DinaSimulator("dina", _sim_config(apply_noise=False, shot=14795))
+        cfg = _sim_config(apply_noise=False, shot=14795)
+        cfg["is_evaluation"] = True
+        cfg.pop("noise_operators")
+        sim = DinaSimulator("dina", cfg)
         obs, info = sim.reset()
         self.assertEqual(info["shot"], 14795)
+        self.assertEqual(info["obs_delay_steps"], 4)
+        # Delay buffer is prefilled, so the first sample is the current measurement.
         np.testing.assert_allclose(
             obs[:4], scale_policy_obs([400.0, 0.27, 1.16, 1.5, 0, 0, 0, 0])[:4])
         np.testing.assert_allclose(obs[4:], scale_policy_obs(
             np.concatenate([[0, 0, 0, 0], ka500_target(700.0)]))[4:])
         obs, _, _, _, step_info = sim.step(np.zeros(6))
+        # Step 1 still shows the reset measurement. The target clock is not delayed.
         np.testing.assert_allclose(
-            obs[:4], scale_policy_obs([401.0, 0.27, 1.16, 1.5, 0, 0, 0, 0])[:4])
+            obs[:4], scale_policy_obs([400.0, 0.27, 1.16, 1.5, 0, 0, 0, 0])[:4])
         np.testing.assert_allclose(obs[4:], scale_policy_obs(
             np.concatenate([[0, 0, 0, 0], ka500_target(701.0)]))[4:])
+        self.assertAlmostEqual(float(step_info["time_ms"]), 701.0)
         self.assertLess(abs(obs[0]), 5.0)
-        self.assertLess(abs(obs[0]) / max(abs(obs[1]), 1e-3), 20.0)
+
+    def test_eval_keeps_delay(self):
+        cfg = _sim_config(apply_noise=False, shot=14795)
+        cfg["is_evaluation"] = True
+        cfg.pop("noise_operators")
+        sim = DinaSimulator("dina", cfg)
+        sim.reset()
+        for _ in range(4):
+            sim.step(np.zeros(6))
+        obs, _, _, _, info = sim.step(np.zeros(6))
+        self.assertAlmostEqual(obs[0], 401.0 / IP_OBS_SCALE)
+        self.assertAlmostEqual(float(info["time_ms"]), 705.0)
+        self.assertEqual(info["obs_delay_steps"], 4)
 
     def test_delay_lags_four_ms(self):
         sim = DinaSimulator("dina", _sim_config(apply_noise=True, shot=14488))

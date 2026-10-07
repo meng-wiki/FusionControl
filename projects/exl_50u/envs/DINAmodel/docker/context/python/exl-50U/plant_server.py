@@ -42,17 +42,32 @@ def _plant_root() -> Path | None:
     return Path(raw) if raw else None
 
 
-def shot_paths(shot: int, checkpoint_ms: int = DEFAULT_CHECKPOINT_MS) -> dict[str, Path]:
+def shot_paths(shot: int, checkpoint_ms: int = DEFAULT_CHECKPOINT_MS,
+               variant: str | None = None) -> dict[str, Path]:
     """Resolve template / checkpoint / library paths for one shot."""
     root = _plant_root()
     if root is not None:
+        base = root / "shots" / str(shot)
+        if variant:
+            base = base / "variants" / str(variant)
         return {
-            "template": root / "shots" / str(shot) / "template",
-            "ckpt": root / "shots" / str(shot) / f"checkpoint_{checkpoint_ms}ms",
+            "template": base / "template",
+            "ckpt": base / f"checkpoint_{checkpoint_ms}ms",
             "lib": root / "python" / "core" / "libdina.so",
             "green": root / "python" / "data" / "exl-50U" / "green",
             "imp": root / "machines" / "imp",
-            "config": root / "python" / "exl-50U" / "config" / f"{shot}.yaml",
+            "config": (base / "config.yaml") if variant else
+                      root / "python" / "exl-50U" / "config" / f"{shot}.yaml",
+        }
+    if variant:
+        base = DINA_ROOT / "shots" / str(shot) / "variants" / str(variant)
+        return {
+            "template": base / "template",
+            "ckpt": base / f"checkpoint_{checkpoint_ms}ms",
+            "lib": CORE_DIR / "libdina.so",
+            "green": PYTHON_DIR / "data" / "exl-50U" / "green",
+            "imp": DINA_ROOT / "machines" / "imp",
+            "config": base / "config.yaml",
         }
     runs = PYTHON_DIR / "runs" / "exl-50U"
     run_dir = runs / f"run_{shot}_full"
@@ -100,7 +115,11 @@ def link_green_files(run_dir: Path, green_dir: Path) -> None:
             "bprgreen_mat.flat", "pfprobe_mat.flat", "vesprobe_mat.flat",
             "gridrange.flat", "xu_mat.flat", "yu_mat.flat",
         ]
-        idx_file.write_text("\n".join(names) + "\n")
+        lines = []
+        for i, name in enumerate(names):
+            lines.append(f"# file {i}")
+            lines.append(name)
+        idx_file.write_text("\n".join(lines) + "\n")
 
 
 def link_imp_data(run_dir: Path, imp_src: Path) -> None:
@@ -115,8 +134,8 @@ def link_imp_data(run_dir: Path, imp_src: Path) -> None:
     imp_dst.symlink_to(imp_src.resolve())
 
 
-def prepare_run_dir(shot: int, checkpoint_ms: int) -> Path:
-    paths = shot_paths(shot, checkpoint_ms)
+def prepare_run_dir(shot: int, checkpoint_ms: int, variant: str | None = None) -> Path:
+    paths = shot_paths(shot, checkpoint_ms, variant)
     template = paths["template"]
     ckpt = paths["ckpt"]
     if not template.is_dir():
@@ -149,13 +168,13 @@ def _new_dina(lib_path, suppress_output: bool = True):
     return DinaCore(str(lib_path), suppress_output=suppress_output)
 
 
-def load_vs_pid_controller(shot: int, checkpoint_ms: int):
+def load_vs_pid_controller(shot: int, checkpoint_ms: int, variant: str | None = None):
     sys.path.insert(0, str(CORE_DIR if _plant_root() is None
                            else _plant_root() / "python" / "core"))
     from controller import ZeroController, VSPIDController, load_vs_pid_state
 
     base = ZeroController(num_pf_coils=N_PF)
-    cfg_path = shot_paths(shot, checkpoint_ms)["config"]
+    cfg_path = shot_paths(shot, checkpoint_ms, variant)["config"]
     controller = None
     if cfg_path.is_file():
         try:
@@ -208,22 +227,29 @@ class PlantSession:
         self.shot: int | None = None
         self.reset_done = False
         self.last_vs = 0.0
+        self.checkpoint_ms_active = int(checkpoint_ms)
 
-    def reset(self, shot: int) -> dict:
+    def reset(self, shot: int, checkpoint_ms: int | None = None,
+              variant: str | None = None, vs_pid_scale: dict | None = None) -> dict:
         if self.reset_done:
             raise RuntimeError(
                 "同一连接不能二次 RESET；客户端需重连后再 RESET")
         if shot not in SUPPORTED_SHOTS:
             raise ValueError(f"不支持的炮号 {shot}，可选 {SUPPORTED_SHOTS}")
-        work = prepare_run_dir(shot, self.checkpoint_ms)
+        ckpt_ms = int(checkpoint_ms or self.checkpoint_ms)
+        self.checkpoint_ms_active = ckpt_ms
+        work = prepare_run_dir(shot, ckpt_ms, variant)
         os.chdir(work)
         sys.path.insert(0, str(CORE_DIR if _plant_root() is None
                                else _plant_root() / "python" / "core"))
-        paths = shot_paths(shot, self.checkpoint_ms)
+        paths = shot_paths(shot, ckpt_ms, variant)
         self.dina = _new_dina(paths["lib"], suppress_output=self.suppress_output)
         self.dina.set_ramp_resume(1)
         self.dina.init()
-        self.controller = load_vs_pid_controller(shot, self.checkpoint_ms)
+        self.controller = load_vs_pid_controller(shot, ckpt_ms, variant)
+        for key, mult in (vs_pid_scale or {}).items():
+            if key in ("kp", "ki", "kd"):
+                setattr(self.controller, key, getattr(self.controller, key) * float(mult))
         self.shot = shot
         self.reset_done = True
         return self._advance(np.zeros(N_DRIVE, dtype=float))
@@ -239,7 +265,7 @@ class PlantSession:
         pf_v = np.zeros(N_PF, dtype=np.float64)
         target = {"z_ref_m": 0.0}
         pid_state = self.state if self.state is not None else {
-            "time_ms": float(self.checkpoint_ms),
+            "time_ms": float(self.checkpoint_ms_active),
             "zmag_m": 0.0,
         }
         pf_v = self.controller.get_voltages(pid_state, target)
@@ -289,7 +315,12 @@ def handle_session(conn: socket.socket, checkpoint_ms: int, suppress_output: boo
                 params = {}
             shot = int(params.get("shot", DEFAULT_SHOT))
             try:
-                obs = session.reset(shot)
+                obs = session.reset(
+                    shot,
+                    checkpoint_ms=params.get("checkpoint_ms"),
+                    variant=params.get("variant"),
+                    vs_pid_scale=params.get("vs_pid_scale"),
+                )
                 _send_line(conn, json.dumps(obs))
             except Exception as exc:
                 traceback.print_exc()

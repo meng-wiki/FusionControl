@@ -1,0 +1,29 @@
+{
+  "tier": "s1",
+  "elapsed_s": 226.24278283119202,
+  "checks": {
+    "iters": true,
+    "err_cols": true,
+    "finite_return": true,
+    "ckpt_exists": true,
+    "run_meta": true,
+    "curriculum_logged": true,
+    "policy_loaded": true,
+    "action_shape": true,
+    "action_bounded": true,
+    "deterministic": true,
+    "val_rows": true,
+    "val_metrics_finite": true,
+    "val_delay_on": true,
+    "test_csv": true,
+    "test_ip_in_kA": true,
+    "test_ip_err_sane": true,
+    "test_target_is_14079": true,
+    "figures": true,
+    "ci_ordered": true,
+    "golden_ip": true,
+    "checkpoint_ms_680": true,
+    "time_budget": true
+  },
+  "run_dir": "/home/nkuai/data/workarea/FusionControl/projects/exl_50u/dina_control/results/DINA_RAY/smoke_s1_s0_d42db34f"
+}

@@ -259,7 +259,29 @@ class RayController(BaseController):
             success = False
         
         self.is_initialized = success
+        if success:
+            self._check_observation_dim()
         return success
+
+    def _check_observation_dim(self) -> None:
+        """Refuse a checkpoint whose observation width does not match the config."""
+        expected = self.config.get("observation_dim")
+        if expected is None:
+            return
+        space = None
+        if self._policy is not None:
+            space = getattr(self._policy, "observation_space", None)
+        elif self._model is not None:
+            space = getattr(self._model, "observation_space", None)
+        shape = getattr(space, "shape", None)
+        if not shape:
+            return
+        actual = int(shape[0])
+        if actual != int(expected):
+            self.is_initialized = False
+            raise RuntimeError(
+                f"策略观测维度是 {actual}，配置是 {int(expected)}，拒绝加载"
+            )
     
     def _load_native_model(self, model_path: str) -> bool:
         """Load native Ray checkpoint (RLModule or legacy Policy).
@@ -277,15 +299,20 @@ class RayController(BaseController):
                 self.logger.info(f"加载 RLModule 成功: {module_path}")
                 return True
 
-            # 2. 尝试旧 API stack
-            policy_path = os.path.join(model_path, "policies", self.policy_id)
-            if os.path.exists(policy_path):
-                from ray.rllib.policy.policy import Policy
-                self._policy = Policy.from_checkpoint(policy_path)
-                self._model = None  # 旧 API 用 _policy 而不是 _model
-                self.model_path = model_path
-                self.logger.info(f"加载旧 API Policy 成功: {policy_path}")
-                return True
+            # 2. 旧 API：检查点根目录下的 policies/<id>，或直接给出的策略目录。
+            from ray.rllib.policy.policy import Policy
+
+            candidates = [
+                os.path.join(model_path, "policies", self.policy_id),
+                model_path,
+            ]
+            for policy_path in candidates:
+                if os.path.isfile(os.path.join(policy_path, "policy_state.pkl")):
+                    self._policy = Policy.from_checkpoint(policy_path)
+                    self._model = None
+                    self.model_path = model_path
+                    self.logger.info(f"加载旧 API Policy 成功: {policy_path}")
+                    return True
 
             self.logger.error(f"未找到有效的模型路径: {model_path}")
             return False

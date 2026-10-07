@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """In-process plant session checks (no Docker / no libdina step)."""
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -46,8 +47,10 @@ class FakeDina:
 
 class TestPlantSession(unittest.TestCase):
     def setUp(self):
+        self._cwd = os.getcwd()
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(lambda: os.chdir(self._cwd))
         self.work = Path(self.tmp.name)
 
     def _prepare(self, shot=14488):

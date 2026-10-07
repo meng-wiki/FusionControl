@@ -12,7 +12,8 @@ import numpy as np
 
 from ray.rllib.callbacks.callbacks import RLlibCallback
 
-from .monitor import EVAL_INTERVAL, SCORE_PER_REWARD, format_monitor_line
+from .curriculum import CurriculumState, next_level
+from .monitor import EVAL_INTERVAL, SCORE_PER_REWARD, eval_interval, format_monitor_line
 
 LOG_STD_INIT = math.log(0.2)
 LOG_STD_MAX = math.log(0.35)
@@ -30,6 +31,11 @@ class DinaTrainCallback(RLlibCallback):
         self.eval_scores: list[float] = []
         self.early_history: list[tuple[int, float]] = []
         self.best_eval = float("-inf")
+        self.curriculum = CurriculumState()
+        self._hold_until = -1
+        start = os.environ.get("DINA_CURRICULUM_START", "").strip()
+        if start:
+            self.curriculum.level = float(start)
 
     def on_algorithm_init(self, *, algorithm, **kwargs):
         try:
@@ -92,6 +98,10 @@ class DinaTrainCallback(RLlibCallback):
         except Exception as exc:
             print(f"monitor line failed: {exc}", flush=True)
         try:
+            _push_curriculum(self, algorithm, result, iteration)
+        except Exception as exc:
+            print(f"curriculum update failed: {exc}", flush=True)
+        try:
             reason = _apply_stop(self, algorithm, result, iteration, eval_return)
         except Exception as exc:
             print(f"stop check failed: {exc}", flush=True)
@@ -149,7 +159,12 @@ def _set_mean_bias(algorithm) -> None:
     env_config = _env_config(algorithm)
     if not env_config.get("init_policy_mean"):
         return
-    target = env_config.get("zero_volt_action")
+    residual = env_config.get("residual") or {}
+    if residual.get("enabled"):
+        width = int(env_config.get("action_dim", 6))
+        target = [0.0] * width
+    else:
+        target = env_config.get("zero_volt_action")
     if not target:
         return
     bias = _logits_bias(algorithm)
@@ -346,10 +361,12 @@ def commit_rel_err(episode) -> None:
 
 def decide_dina_stop(iteration: int, eval_scores: list[float],
                      early_history: list[tuple[int, float]], stop_file: bool,
-                     min_iters_required: int = 40) -> str:
+                     min_iters_required: int = 40, hold: bool = False) -> str:
     """Return why this segment should stop, or "" to keep training."""
     if stop_file:
         return "STOP 文件"
+    if hold:
+        return ""
     if _early_disruption_streak(early_history):
         return "连续 10 轮早期破裂比例高于 0.3"
     if (iteration >= int(min_iters_required) and len(eval_scores) >= 5
@@ -374,6 +391,56 @@ def _eval_plateau(scores: list[float]) -> bool:
     return recent <= prior * 1.01
 
 
+def _push_curriculum(callback, algorithm, result: dict, iteration: int) -> None:
+    """Raise the shared difficulty and tell every env, with a file as backup."""
+    env_config = _env_config(algorithm)
+    mode = str(env_config.get("curriculum_mode", "perf"))
+    if mode == "fixed":
+        level = float(env_config.get("curriculum_level", callback.curriculum.level))
+        callback.curriculum.level = level
+    else:
+        returns = _metric(result, "env_runners/episode_return_mean")
+        length = _metric(result, "env_runners/episode_len_mean")
+        per_step = float(returns) / max(float(length), 1.0) * 100.0
+        previous = float(callback.curriculum.level)
+        level = next_level(
+            callback.curriculum, per_step, early_fraction_from_result(result),
+            mode=mode, iteration=int(iteration),
+            ramp_iters=int(env_config.get("curriculum_ramp_iters", 60)),
+            step=float(env_config.get("curriculum_step", 0.25)),
+            score_gate=float(env_config.get("curriculum_score_gate", 70.0)),
+            early_gate=float(env_config.get("curriculum_early_gate", 0.05)),
+        )
+        if level > previous + 1e-9:
+            callback._hold_until = int(iteration) + 10
+    _broadcast_curriculum(algorithm, level, env_config)
+    dina = result.setdefault("dina", {})
+    if isinstance(dina, dict):
+        dina["curriculum_level"] = float(level)
+
+
+def _broadcast_curriculum(algorithm, level: float, env_config: dict) -> None:
+    payload = json.dumps({"level": float(level)})
+    path = env_config.get("curriculum_file") or ""
+    if not path:
+        run_dir = os.environ.get("DINA_RUN_DIR", "").strip()
+        if run_dir:
+            path = str(Path(run_dir) / "curriculum.json")
+    if path:
+        dest = Path(path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(payload, encoding="utf-8")
+    for name in ("env_runner_group", "workers"):
+        group = getattr(algorithm, name, None)
+        foreach = getattr(group, "foreach_env", None) if group is not None else None
+        if foreach is None:
+            continue
+        try:
+            foreach(lambda env, value=level: env.set_curriculum_level(value))
+        except Exception as exc:
+            print(f"curriculum foreach_env via {name} failed: {exc}", flush=True)
+
+
 def _apply_stop(callback, algorithm, result: dict, iteration: int,
                 eval_return) -> str:
     frac = early_fraction_from_result(result)
@@ -381,9 +448,13 @@ def _apply_stop(callback, algorithm, result: dict, iteration: int,
         callback.early_history.append((int(iteration), float(frac)))
     if eval_return is not None and math.isfinite(float(eval_return)):
         callback.eval_scores.append(float(eval_return) * SCORE_PER_REWARD)
+    env_config = _env_config(algorithm)
+    rules_on = bool(env_config.get("stop_rules", True))
+    hold = int(iteration) < int(getattr(callback, "_hold_until", -1))
     reason = decide_dina_stop(
         iteration, callback.eval_scores, callback.early_history,
-        _stop_requested(algorithm), min_iters())
+        _stop_requested(algorithm), min_iters(),
+        hold=hold or not rules_on)
     result["dina_stop"] = 1 if reason else 0
     return reason
 
@@ -420,7 +491,7 @@ def _monitor_and_store(callback, algorithm, result: dict, iteration: int):
     eval_steps = float("nan")
     eval_errors = None
     ip_plateau = float("nan")
-    if iteration > 0 and iteration % EVAL_INTERVAL == 0:
+    if iteration > 0 and iteration % eval_interval() == 0:
         eval_return, eval_steps, eval_errors, ip_plateau = _maybe_evaluate(algorithm)
         _maybe_save_best(callback, algorithm, iteration, eval_return, eval_errors, ip_plateau)
     _store_eval(result, float("nan") if eval_return is None else eval_return, eval_steps)
@@ -448,7 +519,14 @@ def _maybe_evaluate(algorithm) -> tuple[float, float, list[float] | None, float]
         return float("nan"), float("nan"), None, float("nan")
     from .eval_episode import run_validation_episode
 
-    outcome = run_validation_episode(port, _policy_action(algorithm.get_policy()))
+    env_config = _env_config(algorithm)
+    outcome = run_validation_episode(
+        port, _policy_action(algorithm.get_policy()),
+        observation_dim=int(env_config.get("observation_dim", 8)),
+        obs_version=str(env_config.get("obs_version", "v1")),
+        obs_blocks=env_config.get("obs_blocks"),
+        apply_obs_delay=bool(env_config.get("apply_obs_delay", True)),
+    )
     value = float(outcome["return"])
     steps = float(outcome["steps"])
     errors = [float(item) for item in outcome.get("rel_err_mean") or []]
@@ -483,8 +561,8 @@ def _save_best_eval(algorithm, iteration: int, score: float, errors,
     save_dir = _save_dir(algorithm)
     if save_dir is None:
         return
-    staging = save_dir / "_best_eval_staging"
-    dest = save_dir / "best_eval"
+    staging = save_dir / "_best_monitor_staging"
+    dest = save_dir / "best_monitor"
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
@@ -498,9 +576,9 @@ def _save_best_eval(algorithm, iteration: int, score: float, errors,
         "rel_err_mean": list(errors or []),
         "ip_800_900": None if not math.isfinite(ip_plateau) else float(ip_plateau),
     }
-    (save_dir / "best_eval_meta.json").write_text(
+    (save_dir / "best_monitor_meta.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"best_eval updated iter={iteration} score={score:.4f}", flush=True)
+    print(f"best_monitor updated iter={iteration} score={score:.4f}", flush=True)
 
 
 def _store_eval(result: dict, value: float, steps: float) -> None:
