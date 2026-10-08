@@ -203,6 +203,25 @@ def m1_ok(progress: pd.DataFrame, reference: pd.DataFrame | None,
     return bool(ok), detail
 
 
+# "Score not decreasing": mean of the last SCORE_WINDOW iterations must be at
+# least the mean of the SCORE_WINDOW before it minus one sample standard
+# deviation of that earlier window (its iteration-to-iteration noise).
+SCORE_WINDOW = 5
+
+
+def score_not_decreasing(clean: pd.Series, window: int = SCORE_WINDOW) -> tuple[bool, dict]:
+    finite = clean[np_isfinite(clean)].astype(float)
+    if len(finite) < 2 * window:
+        return False, {"clean_last_mean": float("nan"), "clean_prev_mean": float("nan"),
+                       "clean_tol": float("nan"), "not_decreasing": False}
+    last = finite.iloc[-window:]
+    prev = finite.iloc[-2 * window:-window]
+    tol = float(prev.std(ddof=1))
+    ok = float(last.mean()) >= float(prev.mean()) - tol
+    return bool(ok), {"clean_last_mean": float(last.mean()), "clean_prev_mean": float(prev.mean()),
+                      "clean_tol": tol, "not_decreasing": bool(ok)}
+
+
 def continuation_ok(progress: pd.DataFrame, episodes: pd.DataFrame,
                     teacher_episodes: pd.DataFrame | None = None) -> tuple[bool, dict]:
     table = episodes[(episodes["target_mode"] == "table") & (episodes["shot"] == 14795)]
@@ -214,8 +233,7 @@ def continuation_ok(progress: pd.DataFrame, episodes: pd.DataFrame,
     pseudo_alive = bool(len(pseudo) and int(pd.to_numeric(pseudo["survived"], errors="coerce").min()) == 1)
     pseudo_ok, pseudo_detail = pseudo_vs_teacher(episodes, teacher_episodes)
     clean = _col(progress, "dina/per_step_clean")
-    finite = clean[np_isfinite(clean)]
-    rising = bool(len(finite) >= 2 and float(finite.iloc[-1]) > float(finite.iloc[max(0, len(finite) - 5)]))
+    not_decreasing, score_detail = score_not_decreasing(clean)
     early = _col(progress, "dina/early_frac")
     detail = {
         "table_mae": table_mae,
@@ -223,12 +241,12 @@ def continuation_ok(progress: pd.DataFrame, episodes: pd.DataFrame,
         "pseudo_alive": pseudo_alive,
         **pseudo_detail, "pseudo_tol_ms": PSEUDO_DISRUPT_TOL_MS,
         "clean": _last_finite(clean),
-        "rising": rising,
+        **score_detail,
         "early": _last_finite(early),
     }
     ok = (
         table_mae <= 0.05 and pseudo_ok and pseudo_mae <= 0.10
-        and rising and detail["early"] <= 0.10
+        and not_decreasing and detail["early"] <= 0.10
     )
     return bool(ok), detail
 

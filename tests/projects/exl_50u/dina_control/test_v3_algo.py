@@ -244,8 +244,8 @@ class TestGatesAndRates(unittest.TestCase):
         import pandas as pd
         from projects.exl_50u.dina_control.stage_gate import continuation_ok
 
-        progress = pd.DataFrame({"dina/per_step_clean": [50, 51, 52, 53, 54, 55],
-                                 "dina/early_frac": [0.05] * 6})
+        progress = pd.DataFrame({"dina/per_step_clean": list(range(50, 60)),
+                                 "dina/early_frac": [0.05] * 10})
         teacher = self._val_eps({0: 774.0, 1: 900.0})
         ok, detail = continuation_ok(progress, self._val_eps({0: 770.0, 1: 895.0}), teacher)
         self.assertTrue(ok, detail)
@@ -260,6 +260,19 @@ class TestGatesAndRates(unittest.TestCase):
         ok, detail = continuation_ok(progress, self._val_eps({0: 770.0, 1: 895.0}), other_steps)
         self.assertFalse(ok)
         self.assertEqual(detail["pseudo_unmatched"], 2)
+
+    def test_cont_score_not_decreasing_within_noise(self):
+        import pandas as pd
+        from projects.exl_50u.dina_control.stage_gate import score_not_decreasing
+
+        prev = [55.0, 54.0, 53.0, 54.0, 54.0]  # mean 54.0, sample std 0.707
+        ok, detail = score_not_decreasing(pd.Series([50.0] * 5 + prev + [53.4] * 5))
+        self.assertTrue(ok, detail)
+        self.assertAlmostEqual(detail["clean_tol"], 0.7071, places=3)
+        ok, _ = score_not_decreasing(pd.Series([50.0] * 5 + prev + [53.2] * 5))
+        self.assertFalse(ok)
+        ok, _ = score_not_decreasing(pd.Series(prev + [60.0] * 4))
+        self.assertFalse(ok)
 
     def test_m3_pseudo_vs_teacher(self):
         import pandas as pd
@@ -288,8 +301,8 @@ class TestGatesAndRates(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            pd.DataFrame({"dina/per_step_clean": [50, 51, 52, 53, 54, 55],
-                          "dina/early_frac": [0.05] * 6}).to_csv(tmp / "progress.csv", index=False)
+            pd.DataFrame({"dina/per_step_clean": list(range(50, 60)),
+                          "dina/early_frac": [0.05] * 10}).to_csv(tmp / "progress.csv", index=False)
             self._val_eps({0: 770.0, 1: 895.0}).to_csv(tmp / "cont_val.csv", index=False)
             argv = ["--stage", "cont", "--progress", str(tmp / "progress.csv"),
                     "--episodes", str(tmp / "cont_val.csv")]
