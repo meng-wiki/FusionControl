@@ -1,0 +1,154 @@
+{
+  "teacher_pf34_on": [
+    {
+      "shot": 14488,
+      "pf34": true,
+      "overrides": null,
+      "pulse": null,
+      "steps": 200,
+      "survived": true,
+      "shape_delta": null
+    },
+    {
+      "shot": 14793,
+      "pf34": true,
+      "overrides": null,
+      "pulse": null,
+      "steps": 200,
+      "survived": true,
+      "shape_delta": null
+    },
+    {
+      "shot": 14794,
+      "pf34": true,
+      "overrides": null,
+      "pulse": null,
+      "steps": 200,
+      "survived": true,
+      "shape_delta": null
+    },
+    {
+      "shot": 14795,
+      "pf34": true,
+      "overrides": null,
+      "pulse": null,
+      "steps": 200,
+      "survived": true,
+      "shape_delta": null
+    }
+  ],
+  "teacher_pf34_off": [
+    {
+      "shot": 14488,
+      "pf34": false,
+      "overrides": null,
+      "pulse": null,
+      "steps": 200,
+      "survived": true,
+      "shape_delta": null
+    },
+    {
+      "shot": 14793,
+      "pf34": false,
+      "overrides": null,
+      "pulse": null,
+      "steps": 200,
+      "survived": true,
+      "shape_delta": null
+    },
+    {
+      "shot": 14794,
+      "pf34": false,
+      "overrides": null,
+      "pulse": null,
+      "steps": 200,
+      "survived": true,
+      "shape_delta": null
+    },
+    {
+      "shot": 14795,
+      "pf34": false,
+      "overrides": null,
+      "pulse": null,
+      "steps": 200,
+      "survived": true,
+      "shape_delta": null
+    }
+  ],
+  "teacher_ok": true,
+  "teacher_ok_pf34_off": true,
+  "ip_rate_max_kA_per_ms": 1.5,
+  "r_max_ok": true,
+  "teacher_mean_volts_700_800": [
+    -243.2880415934309,
+    47.762870304381515,
+    0.0,
+    10.662586988871727,
+    -77.2204098698056,
+    -171.55587559786377
+  ],
+  "ipf_p99_pf34_on": [
+    9704.65372040122,
+    10140.037699519458,
+    10069.553137022896,
+    2173.748630203321,
+    2181.7821007317125,
+    7801.816093337989,
+    7750.167736864978,
+    9677.278102277889,
+    8719.150289172534,
+    5410.004512307486,
+    5376.132918359539
+  ],
+  "dr": [
+    {
+      "shot": 14795,
+      "pf34": true,
+      "overrides": {
+        "te_scale": 0.75,
+        "ne_scale": 0.75
+      },
+      "pulse": null,
+      "steps": 50,
+      "survived": true,
+      "shape_delta": null
+    },
+    {
+      "shot": 14795,
+      "pf34": true,
+      "overrides": {
+        "te_scale": 1.25,
+        "ne_scale": 1.25
+      },
+      "pulse": null,
+      "steps": 50,
+      "survived": true,
+      "shape_delta": null
+    },
+    {
+      "shot": 14488,
+      "pf34": true,
+      "overrides": {
+        "te_scale": 0.75,
+        "ne_scale": 0.75
+      },
+      "pulse": null,
+      "steps": 50,
+      "survived": true,
+      "shape_delta": null
+    },
+    {
+      "shot": 14488,
+      "pf34": true,
+      "overrides": {
+        "te_scale": 1.25,
+        "ne_scale": 1.25
+      },
+      "pulse": null,
+      "steps": 50,
+      "survived": true,
+      "shape_delta": null
+    }
+  ],
+  "dr_ok": true
+}

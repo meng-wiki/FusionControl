@@ -1,0 +1,40 @@
+{
+  "obs_dim": 28,
+  "pf34_enabled": true,
+  "hidden": [
+    64,
+    64
+  ],
+  "teacher_path": "/tmp/work/FusionControl/projects/exl_50u/dina_control/results/DINA_RAY/EXL_50U_DINA_RL_ray_trainer_20260927_0714/best_eval/policies/default_policy",
+  "rounds": [
+    {
+      "round": 0,
+      "samples": 6000,
+      "r2": 0.9994898914577103,
+      "survived": 1.0,
+      "mean_steps": 200.0
+    },
+    {
+      "round": 1,
+      "samples": 12000,
+      "r2": 0.9993249265431595,
+      "survived": 1.0,
+      "mean_steps": 200.0
+    },
+    {
+      "round": 2,
+      "samples": 18000,
+      "r2": 0.999924630612911,
+      "survived": 1.0,
+      "mean_steps": 200.0
+    }
+  ],
+  "closed_loop": {
+    "shot": 14795,
+    "steps": 200,
+    "survived": true,
+    "ip_800_900": 496.3772025677839
+  },
+  "student": "projects/exl_50u/dina_control/results/DINA_RAY/campaign_v3/bc/student.pt",
+  "ok": true
+}
