@@ -48,7 +48,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--start-ms", default="660,680,700,720,740")
     parser.add_argument("--curriculum", default=None, choices=["perf", "linear", "off", "fixed"])
     parser.add_argument("--horizon", default="200,500")
-    parser.add_argument("--residual", default="none", choices=["none", "pid"])
+    parser.add_argument("--residual", default="none", choices=["none", "pid", "teacher"])
+    parser.add_argument("--teacher-path", default="",
+                        help="v1 教师策略目录（默认 results/DINA_RAY/..._0714/best_eval/policies/default_policy）")
+    parser.add_argument("--init-from-bc", default="", help="bc_pretrain.py 输出的 student.pt")
+    parser.add_argument("--pf34", default=None, choices=["on", "off"],
+                        help="PF3/PF4 是否接通（RL 默认 on；off 复现校准接线）")
     parser.add_argument("--pid-gains", default="")
     parser.add_argument("--residual-scale", default="")
     parser.add_argument("--init-cs-v", type=float, default=None)
@@ -72,7 +77,11 @@ def main(argv=None):
         from .profiles import git_revision
         revision = git_revision()
         if revision.get("dirty"):
-            raise SystemExit("工作区相对 HEAD 有改动，--require-clean 拒绝开训")
+            raise SystemExit("FusionControl 工作区相对 HEAD 有改动，--require-clean 拒绝开训")
+        from .default_ray import dina_root
+        dina_rev = git_revision(dina_root())
+        if dina_rev.get("dirty") or not dina_rev.get("head"):
+            raise SystemExit(f"DINA 仓库 {dina_root()} 有改动或不是 git 仓库，--require-clean 拒绝开训")
     start_plants = not args.no_plants and args.profile != "smoke-surrogate"
     cfg = build_config(
         profile=args.profile,
@@ -91,6 +100,9 @@ def main(argv=None):
         residual=args.residual,
         pid_gains=args.pid_gains,
         residual_scale=args.residual_scale,
+        teacher_path=args.teacher_path or None,
+        init_from_bc=args.init_from_bc or None,
+        pf34=args.pf34,
         init_cs_v=args.init_cs_v,
         ip_rate_max=args.ip_rate_max,
         train_shots=args.train_shots,

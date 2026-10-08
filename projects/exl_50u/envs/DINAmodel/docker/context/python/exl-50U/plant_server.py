@@ -28,6 +28,11 @@ DEFAULT_SHOT = 14795
 DEFAULT_CHECKPOINT_MS = 700
 N_DRIVE = 11
 N_PF = 13
+# PF3/PF4 (circuits 4/5): EXL-50U experiment and calibration keep them open
+# (gen_full_inputs.DISCONNECT_WINDOWS). RL training may reconnect them with the
+# real resistance below via RESET {"pf34_connect": true}.
+PF34_RES_OHM_DEFAULT = 0.00277   # gen_full_inputs.PF_RES_OHM[3:5]
+PF34_TURNS = 23                  # gen_full_inputs.N_TURNS_FULL[3:5]
 TEMPLATE_FILES = (
     "dina_data.dat",
     "scr_data.dat",
@@ -134,7 +139,88 @@ def link_imp_data(run_dir: Path, imp_src: Path) -> None:
     imp_dst.symlink_to(imp_src.resolve())
 
 
-def prepare_run_dir(shot: int, checkpoint_ms: int, variant: str | None = None) -> Path:
+def plant_work_dir() -> Path:
+    """Per-session scratch directory. It is wiped on every RESET.
+
+    DINA_PLANT_WORK_DIR is a parent directory; each forked session gets its own
+    run_<pid> below it. DINA_RUN_DIR is deliberately ignored: FusionControl uses
+    that name for the training results directory.
+    """
+    base = os.environ.get("DINA_PLANT_WORK_DIR", "").strip() or "/tmp/dina_plant_work"
+    return Path(base) / f"run_{os.getpid()}"
+
+
+def _section_index(lines: list[str], key: str) -> int:
+    for i, line in enumerate(lines):
+        parts = line.split()
+        if parts and parts[0] == key:
+            return i
+    raise KeyError(f"dina_data.dat 缺少 {key} 段")
+
+
+def _scale_table(lines: list[str], key: str, header_lines: int, factor: float) -> None:
+    """Scale the value column of a (t, v) table section in place.
+
+    fixed_te: flag, n, rows        -> header_lines = 1 (after the flag)
+    fixed_ne: flag, zeff, imp_z, n -> header_lines = 3
+    eccd:     n, rows              -> header_lines = 0 (no flag line)
+    """
+    i = _section_index(lines, key)
+    if header_lines > 0:
+        flag = int(float(lines[i + 1].split()[0]))
+        if flag != 1:
+            return
+        n_idx = i + 1 + header_lines
+    else:
+        n_idx = i + 1
+    n = int(float(lines[n_idx].split()[0]))
+    for k in range(n_idx + 1, n_idx + 1 + n):
+        t, v = (float(x) for x in lines[k].split()[:2])
+        lines[k] = f"{t:.6e}   {v * factor:.6e}"
+
+
+def _connect_pf34(lines: list[str], res_ohm: float) -> None:
+    """Replace the PF3/PF4 entries of every pfres row with the real resistance."""
+    i = _section_index(lines, "n_t")
+    n = int(float(lines[i + 1].split()[0]))
+    r_turn = float(res_ohm) / float(PF34_TURNS) ** 2
+    for k in range(i + 3, i + 3 + n):
+        cols = lines[k].split()
+        cols[4] = f"{r_turn:.6e}"
+        cols[5] = f"{r_turn:.6e}"
+        lines[k] = "  ".join(cols)
+
+
+def apply_dina_overrides(path: Path, overrides: dict | None = None,
+                         pf34_connect: bool = False,
+                         pf34_res_ohm: float = PF34_RES_OHM_DEFAULT) -> None:
+    """Rewrite the session copy of dina_data.dat before dina.init().
+
+    Every section touched here is parsed by dina_standalone_init.f on each init,
+    after which read_equil restores only the equilibrium. Supported keys:
+    te_scale, ne_scale, eccd_scale (multiply table values), q_threshold (value).
+    """
+    ov = dict(overrides or {})
+    if not ov and not pf34_connect:
+        return
+    lines = path.read_text().splitlines()
+    if "te_scale" in ov:
+        _scale_table(lines, "fixed_te", 1, float(ov["te_scale"]))
+    if "ne_scale" in ov:
+        _scale_table(lines, "fixed_ne", 3, float(ov["ne_scale"]))
+    if "eccd_scale" in ov:
+        _scale_table(lines, "eccd", 0, float(ov["eccd_scale"]))
+    if "q_threshold" in ov:
+        i = _section_index(lines, "q_threshold")
+        lines[i + 1] = f"{float(ov['q_threshold']):.6e}"
+    if pf34_connect:
+        _connect_pf34(lines, pf34_res_ohm)
+    path.write_text("\n".join(lines) + "\n")
+
+
+def prepare_run_dir(shot: int, checkpoint_ms: int, variant: str | None = None,
+                    dina_overrides: dict | None = None, pf34_connect: bool = False,
+                    pf34_res_ohm: float = PF34_RES_OHM_DEFAULT) -> Path:
     paths = shot_paths(shot, checkpoint_ms, variant)
     template = paths["template"]
     ckpt = paths["ckpt"]
@@ -146,7 +232,7 @@ def prepare_run_dir(shot: int, checkpoint_ms: int, variant: str | None = None) -
             f"炮 {shot} 缺少 {checkpoint_ms} ms 存点: {equil}\n"
             f"先跑: ./run_checkpoint.sh {shot} {checkpoint_ms}"
         )
-    work = Path(os.environ.get("DINA_RUN_DIR", f"/tmp/dina_run_{os.getpid()}"))
+    work = plant_work_dir()
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
@@ -154,6 +240,8 @@ def prepare_run_dir(shot: int, checkpoint_ms: int, variant: str | None = None) -
         src = template / name
         if src.is_file():
             shutil.copy2(src, work / name)
+    apply_dina_overrides(work / "dina_data.dat", dina_overrides,
+                         pf34_connect=pf34_connect, pf34_res_ohm=pf34_res_ohm)
     shutil.copy2(equil, work / "equil.txt")
     pid_src = ckpt / "vs_pid_state.json"
     if pid_src.is_file():
@@ -230,7 +318,9 @@ class PlantSession:
         self.checkpoint_ms_active = int(checkpoint_ms)
 
     def reset(self, shot: int, checkpoint_ms: int | None = None,
-              variant: str | None = None, vs_pid_scale: dict | None = None) -> dict:
+              variant: str | None = None, vs_pid_scale: dict | None = None,
+              dina_overrides: dict | None = None, pf34_connect: bool = False,
+              pf34_res_ohm: float | None = None) -> dict:
         if self.reset_done:
             raise RuntimeError(
                 "同一连接不能二次 RESET；客户端需重连后再 RESET")
@@ -238,7 +328,10 @@ class PlantSession:
             raise ValueError(f"不支持的炮号 {shot}，可选 {SUPPORTED_SHOTS}")
         ckpt_ms = int(checkpoint_ms or self.checkpoint_ms)
         self.checkpoint_ms_active = ckpt_ms
-        work = prepare_run_dir(shot, ckpt_ms, variant)
+        work = prepare_run_dir(
+            shot, ckpt_ms, variant, dina_overrides=dina_overrides,
+            pf34_connect=bool(pf34_connect),
+            pf34_res_ohm=PF34_RES_OHM_DEFAULT if pf34_res_ohm is None else float(pf34_res_ohm))
         os.chdir(work)
         sys.path.insert(0, str(CORE_DIR if _plant_root() is None
                                else _plant_root() / "python" / "core"))
@@ -320,6 +413,9 @@ def handle_session(conn: socket.socket, checkpoint_ms: int, suppress_output: boo
                     checkpoint_ms=params.get("checkpoint_ms"),
                     variant=params.get("variant"),
                     vs_pid_scale=params.get("vs_pid_scale"),
+                    dina_overrides=params.get("dina_overrides"),
+                    pf34_connect=bool(params.get("pf34_connect", False)),
+                    pf34_res_ohm=params.get("pf34_res_ohm"),
                 )
                 _send_line(conn, json.dumps(obs))
             except Exception as exc:

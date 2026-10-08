@@ -155,9 +155,20 @@ def apply_cli(cfg, **kwargs):
         sim.obs_version = str(kwargs["obs_version"])
     if kwargs.get("obs_blocks"):
         sim.obs_blocks = _parse_blocks(kwargs["obs_blocks"])
+    if kwargs.get("pf34") is not None:
+        from .default_ray import default_residual_scale, pf34_enabled
+        on = pf34_enabled(kwargs["pf34"])
+        sim.pf34_enabled = on
+        cfg.pf34_enabled = on
+        os.environ["DINA_PF34"] = "1" if on else "0"
+        residual = dict(getattr(sim, "residual", {}) or {})
+        if not kwargs.get("residual_scale"):
+            residual["scale_v"] = default_residual_scale(on)
+        sim.residual = residual
+    pf34 = bool(getattr(sim, "pf34_enabled", True))
     if str(getattr(sim, "obs_version", "v2")) == "v2":
         blocks = list(getattr(sim, "obs_blocks", DEFAULT_BLOCKS))
-        cfg.observation_dim = obs_dim(blocks)
+        cfg.observation_dim = obs_dim(blocks, pf34=pf34)
     else:
         cfg.observation_dim = 8
     sim.observation_dim = cfg.observation_dim
@@ -169,6 +180,7 @@ def apply_cli(cfg, **kwargs):
             env_config["obs_version"] = str(sim.obs_version)
             env_config["observation_dim"] = int(cfg.observation_dim)
             env_config["obs_blocks"] = list(getattr(sim, "obs_blocks", []))
+            env_config["pf34_enabled"] = pf34
     if kwargs.get("target_mode"):
         sim.target_mode = str(kwargs["target_mode"])
     if kwargs.get("ip_scale_l1"):
@@ -189,13 +201,23 @@ def apply_cli(cfg, **kwargs):
         sim.full_max_steps = int(full)
         sim.max_steps = int(base)
     if kwargs.get("residual"):
-        enabled = str(kwargs["residual"]).lower() not in ("none", "off", "0", "")
+        from .default_ray import default_residual_scale, teacher_path
+        mode = str(kwargs["residual"]).lower()
+        enabled = mode in ("pid", "teacher")
         previous = dict(getattr(sim, "residual", {}) or {})
         sim.residual = {
-            "enabled": enabled and str(kwargs["residual"]).lower() == "pid",
-            "scale_v": list(previous.get("scale_v") or [200, 40, 30, 30, 60, 60]),
+            "enabled": enabled,
+            "base": mode if enabled else "none",
+            "scale_v": list(previous.get("scale_v") or default_residual_scale(pf34)),
             "pid_gains": str(previous.get("pid_gains") or ""),
+            "teacher_path": str(previous.get("teacher_path") or teacher_path()),
         }
+    if kwargs.get("teacher_path"):
+        residual = dict(getattr(sim, "residual", {}) or {})
+        residual["teacher_path"] = str(kwargs["teacher_path"])
+        sim.residual = residual
+    if kwargs.get("init_from_bc"):
+        sim.init_from_bc = str(kwargs["init_from_bc"])
     if kwargs.get("pid_gains"):
         residual = dict(getattr(sim, "residual", {}) or {})
         residual["pid_gains"] = str(kwargs["pid_gains"])
@@ -248,6 +270,9 @@ def config_fingerprint(cfg) -> str:
         "base_max_steps": sim.get("base_max_steps"),
         "full_max_steps": sim.get("full_max_steps"),
         "residual": sim.get("residual"),
+        "pf34_enabled": sim.get("pf34_enabled"),
+        "pf34_res_ohm": sim.get("pf34_res_ohm"),
+        "init_from_bc": sim.get("init_from_bc"),
         "init_cs_volt": sim.get("init_cs_volt"),
         "dref_tau_ms": sim.get("dref_tau_ms"),
         "terminal_schedule": sim.get("terminal_schedule"),
@@ -263,9 +288,12 @@ def config_fingerprint(cfg) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def git_revision() -> dict:
+def git_revision(root: Path | None = None) -> dict:
     """Head commit plus whether tracked files differ from that commit."""
-    root = Path(__file__).resolve().parents[3]
+    root = Path(root) if root is not None else Path(__file__).resolve().parents[3]
+    if not (root / ".git").exists():
+        return {"head": "", "dirty": False, "diff_sha256": "", "diff": "", "path": str(root),
+                "error": "not a git checkout"}
 
     def _run(*args):
         return subprocess.check_output(
@@ -277,7 +305,8 @@ def git_revision() -> dict:
         dirty = bool(_run("status", "--porcelain", "--untracked-files=no"))
         diff = _run("diff", "HEAD") if dirty else ""
         digest = hashlib.sha256(diff.encode()).hexdigest() if dirty else ""
-        return {"head": head, "dirty": dirty, "diff_sha256": digest, "diff": diff}
+        return {"head": head, "dirty": dirty, "diff_sha256": digest, "diff": diff,
+                "path": str(root)}
     except (OSError, subprocess.CalledProcessError):
         return {"head": "", "dirty": False, "diff_sha256": "", "diff": ""}
 
@@ -304,12 +333,18 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
     sim = cfg.simulator.to_dict() if hasattr(cfg.simulator, "to_dict") else dict(cfg.simulator)
     trainer = cfg.trainer.to_dict() if hasattr(cfg.trainer, "to_dict") else {}
     trainer.pop("callbacks", None)
+    from .default_ray import dina_root
     revision = git_revision()
     diff = revision.pop("diff", "")
     if revision.get("dirty") and diff:
         (Path(run_dir) / "code.diff").write_text(diff, encoding="utf-8")
+    dina_revision = git_revision(dina_root())
+    dina_diff = dina_revision.pop("diff", "")
+    if dina_revision.get("dirty") and dina_diff:
+        (Path(run_dir) / "dina_code.diff").write_text(dina_diff, encoding="utf-8")
     payload = {
         "git": revision,
+        "dina_git": dina_revision,
         "cfghash": config_fingerprint(cfg),
         "seed": int(seed),
         "run_tag": run_tag,
@@ -359,3 +394,30 @@ def build_config(profile: str = "full", *, seed: int = 0, run_tag: str = "main",
     if previous_plants is None and "DINA_NUM_PLANTS" in os.environ and not start_plants:
         os.environ.pop("DINA_NUM_PLANTS", None)
     return cfg
+
+
+RUN_META_SIM_KEYS = (
+    "obs_version", "obs_blocks", "pf34_enabled", "pf34_res_ohm", "residual",
+    "dref_tau_ms", "target_rand", "init_cs_volt", "obs_delay_steps",
+)
+
+
+def apply_run_meta(cfg, run_dir) -> None:
+    """Copy the policy-facing simulator settings of a finished run onto cfg.
+
+    Evaluation must see the same observation layout, PF3/PF4 wiring and
+    residual base as training did, otherwise a checkpoint is misread.
+    """
+    meta = json.loads((Path(run_dir) / "run_meta.json").read_text(encoding="utf-8"))
+    sim_meta = dict(meta.get("simulator") or {})
+    for key in RUN_META_SIM_KEYS:
+        if key in sim_meta:
+            setattr(cfg.simulator, key, sim_meta[key])
+    pf34 = bool(sim_meta.get("pf34_enabled", True))
+    cfg.pf34_enabled = pf34
+    os.environ["DINA_PF34"] = "1" if pf34 else "0"
+    if str(sim_meta.get("obs_version", "v2")) == "v2":
+        cfg.observation_dim = obs_dim(list(sim_meta.get("obs_blocks") or DEFAULT_BLOCKS), pf34=pf34)
+    else:
+        cfg.observation_dim = 8
+    cfg.simulator.observation_dim = cfg.observation_dim

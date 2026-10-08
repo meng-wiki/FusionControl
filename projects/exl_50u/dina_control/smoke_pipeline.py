@@ -86,7 +86,58 @@ def _dina_specific_checks(cfg) -> dict:
         plant.close()
     out["reset_grid"] = _reset_grid(port)
     out["residual_30"] = _residual_survives(port)
+    out["teacher_residual_30"] = _teacher_residual_ok(port, steps=30, require_survival=True)
+    out["pf34_connected_in_plant"] = _pf34_wiring_ok(port)
+    out["plants_without_run_dir"] = _plants_without_run_dir()
+    out["run_dir_survives_reset"] = Path(cfg.run_dir).is_dir() and (
+        Path(cfg.run_dir) / "run_meta.json").is_file()
     return out
+
+
+def _plants_without_run_dir() -> bool:
+    """No running plant_server may inherit DINA_RUN_DIR (it wipes its work dir)."""
+    found = False
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            cmd = (entry / "cmdline").read_bytes()
+            if b"plant_server.py" not in cmd:
+                continue
+            env = (entry / "environ").read_bytes().split(b"\x00")
+        except OSError:
+            continue
+        found = True
+        if any(item.startswith(b"DINA_RUN_DIR=") for item in env):
+            return False
+    return found
+
+
+def _pf34_wiring_ok(port) -> bool:
+    """PF3/PF4 carry induced current only when RESET asked for pf34_connect.
+
+    An old DINA plant_server silently ignores pf34_connect; this catches it.
+    """
+    from .probes import teacher_episode
+
+    def peak(pf34: bool) -> float:
+        res = teacher_episode({"port": port, "shot": 14795, "steps": 30, "pf34": pf34,
+                               "teacher_path": ""})
+        vals = [abs(r["ipf"][3]) for r in res["rows"] if len(r["ipf"]) > 4]
+        return max(vals) if vals else 0.0
+
+    return peak(True) > 10.0 and peak(False) < 1.0
+
+
+def _teacher_residual_ok(port, steps: int = 30, require_survival: bool = True) -> bool:
+    """Residual-teacher env with a zero residual: the v1 teacher drives the plant."""
+    from .probes import teacher_episode
+
+    result = teacher_episode({"port": port, "shot": 14795, "steps": int(steps),
+                              "pf34": True, "teacher_path": ""})
+    if require_survival:
+        return bool(result["survived"])
+    return result["steps"] > 0
 
 
 def _reset_grid(port: int) -> bool:
@@ -96,8 +147,9 @@ def _reset_grid(port: int) -> bool:
     from .references import KA500_SHOTS
 
     ok = True
+    starts = [int(v) for v in os.environ.get("DINA_SMOKE_STARTS", "660,680,700,720,740").split(",") if v.strip()]
     for shot in KA500_SHOTS:
-        for start_ms in (660, 680, 700, 720, 740):
+        for start_ms in starts:
             plant = DinaWarmStartPredictor(config={
                 "host": "127.0.0.1", "port": int(port), "shot": int(shot),
                 "action_dim": 11, "timeout": 600.0, "auto_connect": False,
@@ -205,6 +257,17 @@ def main(argv=None):
     checks["ckpt_exists"] = checkpoint is not None and (checkpoint / "rllib_checkpoint.json").is_file()
     checks["run_meta"] = (run_dir / "run_meta.json").is_file() or (Path(cfg.run_dir) / "run_meta.json").is_file()
     checks["curriculum_logged"] = bool(progress) and "dina/curriculum_level" in progress[-1]
+    meta_path = Path(cfg.run_dir) / "run_meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+    checks["run_meta_two_repos"] = "git" in meta and "dina_git" in meta
+    from .default_ray import pf34_enabled, plant_env
+    from .obs_v2 import obs_dim as _obs_dim
+    checks["plant_env_drops_run_dir"] = "DINA_RUN_DIR" not in plant_env({"DINA_RUN_DIR": "/x"})
+    on = pf34_enabled()
+    checks["pf34_obs_dim"] = int(cfg.observation_dim) == _obs_dim(
+        list(cfg.simulator.obs_blocks), pf34=on) and (int(cfg.observation_dim) == 28) == on
+    if args.tier == "s0":
+        checks["teacher_residual_runs"] = _teacher_residual_ok(None, steps=10, require_survival=False)
 
     policy_dir = None if checkpoint is None else checkpoint / "policies" / "default_policy"
     controller = RayController(name="smoke", config={

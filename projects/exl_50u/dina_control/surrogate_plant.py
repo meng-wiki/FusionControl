@@ -40,6 +40,9 @@ class SurrogatePlant:
         self.t = float(checkpoint_ms if checkpoint_ms is not None else 700)
         self.x = np.array([ip, rmin, rmax, kap], dtype=float)
         self.ipf = np.zeros(12)
+        # Mirror the DINA wiring: PF3/PF4 carry current only when reconnected.
+        self.pf34_connect = bool(kwargs.get("pf34_connect", False))
+        self.last_reset_kwargs = dict(kwargs)
         self.state = self._obs(False)
         return dict(self.state)
 
@@ -51,6 +54,8 @@ class SurrogatePlant:
         self.x = self.x + self.B @ u * 1e-3
         self.x[0] += -0.002 * (self.x[0] - 380e3)
         self.ipf[:11] += 5.0 * u
+        if not self.pf34_connect:
+            self.ipf[3:5] = 0.0
         self.t += 1.0
         bad = not (
             100e3 < self.x[0] < 800e3

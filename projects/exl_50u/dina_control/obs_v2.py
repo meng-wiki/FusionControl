@@ -6,6 +6,7 @@ reference clock as a shortcut for the plasma state.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -24,8 +25,20 @@ BLOCK_DIMS = {
 _SCALE_FILE = Path(__file__).with_name("obs_scales.json")
 
 
-def obs_dim(blocks) -> int:
-    return int(sum(BLOCK_DIMS[b] for b in blocks))
+PF34_COILS = (3, 4)
+
+
+def dead_coils(pf34: bool | None = None) -> tuple[int, ...]:
+    """I_PF channels left out of the observation. PF3/PF4 only when they are open."""
+    if pf34 is None:
+        pf34 = os.environ.get("DINA_PF34", "1").strip().lower() in ("1", "true", "yes", "on")
+    return () if pf34 else PF34_COILS
+
+
+def obs_dim(blocks, pf34: bool | None = None) -> int:
+    dims = dict(BLOCK_DIMS)
+    dims["ipf"] = 11 - len(dead_coils(pf34))
+    return int(sum(dims[b] for b in blocks))
 
 
 def load_ipf_scale() -> np.ndarray:
@@ -38,7 +51,7 @@ def load_ipf_scale() -> np.ndarray:
 
 
 def compose_v2(blocks, meas_obs, target, target_rate_per_ms, ipf_obs, prev_action,
-               ipf_scale, tau_ms: float = 50.0) -> np.ndarray:
+               ipf_scale, tau_ms: float = 50.0, skip_coils=()) -> np.ndarray:
     """Stack the requested blocks. meas_obs and target are [Ip kA, Rmin, Rmax, kappa]."""
     parts = []
     meas = np.asarray(meas_obs, dtype=float).ravel()
@@ -60,7 +73,8 @@ def compose_v2(blocks, meas_obs, target, target_rate_per_ms, ipf_obs, prev_actio
         coils = np.asarray(ipf_obs, dtype=float).ravel()
         if coils.size < 11:
             coils = np.pad(coils, (0, 11 - coils.size))
-        parts.append(np.clip(coils[:11] / scale[:11], -5.0, 5.0))
+        keep = [k for k in range(11) if k not in tuple(skip_coils)]
+        parts.append(np.clip(coils[keep] / scale[keep], -5.0, 5.0))
     if "prev_action" in blocks:
         action = np.asarray(prev_action, dtype=float).ravel()
         if action.size < 6:
