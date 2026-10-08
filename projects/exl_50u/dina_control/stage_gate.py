@@ -48,19 +48,64 @@ def _pseudo(episodes: pd.DataFrame | None, scale: float = 0.8) -> tuple[bool, fl
 PSEUDO_DISRUPT_TOL_MS = 10.0
 
 
-def _pseudo_end_ms(episodes: pd.DataFrame | None, scale: float = 0.8) -> float:
-    """Earliest end of the anchored s=0.8 episodes: disruption time, +inf if all survived."""
-    if episodes is None or episodes.empty or "ip_scale" not in episodes.columns:
+TEACHER_FULL_VAL = "teacher_val_full.csv"
+_PAIR_KEYS = ("start_ms", "eval_seed", "max_steps")
+
+
+def _num_or_nan(value) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
         return float("nan")
-    rows = _scale_rows(episodes[episodes["target_mode"] == "anchored_random"], scale)
+
+
+def _episode_end(row) -> float:
+    """Disruption time of one episode row; +inf if it survived."""
+    if _num_or_nan(row.get("survived")) == 1.0:
+        return math.inf
+    return _num_or_nan(row.get("disrupt_ms"))
+
+
+def pseudo_vs_teacher(episodes: pd.DataFrame | None, teacher: pd.DataFrame | None,
+                      scale: float = 0.8) -> tuple[bool, dict]:
+    """Pseudo-test bar shared by M1, continuation and M3.
+
+    Each anchored s=0.8 episode passes if it survives, or if it ends no earlier
+    than the teacher episode with the same start_ms / eval_seed / max_steps
+    minus PSEUDO_DISRUPT_TOL_MS. An episode without a matching teacher
+    episode must survive.
+    """
+    rows = _scale_rows(episodes[episodes["target_mode"] == "anchored_random"], scale) \
+        if episodes is not None and len(episodes) and "target_mode" in episodes.columns else pd.DataFrame()
+    teach = _scale_rows(teacher[teacher["target_mode"] == "anchored_random"], scale) \
+        if teacher is not None and len(teacher) and "target_mode" in teacher.columns else pd.DataFrame()
     if rows.empty:
-        return float("nan")
-    survived = pd.to_numeric(rows["survived"], errors="coerce").fillna(0).astype(int) == 1
-    disrupt = _col(rows, "disrupt_ms")
-    ends = [math.inf if alive else float(when) for alive, when in zip(survived, disrupt)]
-    if any(not math.isinf(end) and not math.isfinite(end) for end in ends):
-        return float("nan")
-    return float(min(ends))
+        return False, {"pseudo_end_ms": float("nan"), "teacher_pseudo_end_ms": float("nan"),
+                       "pseudo_unmatched": 0, "pseudo_not_before_teacher": False}
+    keys = [key for key in _PAIR_KEYS if key in rows.columns and key in teach.columns]
+    ok = True
+    unmatched = 0
+    ends, teacher_ends = [], []
+    for _, row in rows.iterrows():
+        end = _episode_end(row)
+        ends.append(end)
+        match = teach
+        for key in keys:
+            match = match[pd.to_numeric(match[key], errors="coerce") == _num_or_nan(row[key])]
+        if match.empty:
+            unmatched += 1
+            ok = ok and math.isinf(end)
+            continue
+        ref_end = min(_episode_end(item) for _, item in match.iterrows())
+        teacher_ends.append(ref_end)
+        ok = ok and not math.isnan(end) and not math.isnan(ref_end) \
+            and end >= ref_end - PSEUDO_DISRUPT_TOL_MS
+    return bool(ok), {
+        "pseudo_end_ms": float(min(ends)),
+        "teacher_pseudo_end_ms": float(min(teacher_ends)) if teacher_ends else float("nan"),
+        "pseudo_unmatched": unmatched,
+        "pseudo_not_before_teacher": bool(ok),
+    }
 
 
 def _val_step_score(episodes: pd.DataFrame | None, target_mode: str) -> float:
@@ -127,13 +172,7 @@ def m1_ok(progress: pd.DataFrame, reference: pd.DataFrame | None,
     alive, pseudo_mae = _pseudo(episodes)
     ref_alive, ref_mae = _pseudo(ref_episodes)
     teacher_alive, teacher_mae = _pseudo(teacher_episodes)
-    end_ms = _pseudo_end_ms(episodes)
-    teacher_end_ms = _pseudo_end_ms(teacher_episodes)
-    if math.isnan(teacher_end_ms):
-        pseudo_ok = bool(alive)
-    else:
-        pseudo_ok = (not math.isnan(end_ms)
-                     and end_ms >= teacher_end_ms - PSEUDO_DISRUPT_TOL_MS)
+    pseudo_ok, pseudo_detail = pseudo_vs_teacher(episodes, teacher_episodes)
     detail = {
         "eval_ip_800_900": _last_finite(ip),
         "eval_err_ip": _last_finite(eval_err),
@@ -145,8 +184,7 @@ def m1_ok(progress: pd.DataFrame, reference: pd.DataFrame | None,
         "clean": clean,
         "ref_clean": ref_clean,
         "pseudo_alive": alive,
-        "pseudo_end_ms": end_ms, "teacher_pseudo_end_ms": teacher_end_ms,
-        "pseudo_tol_ms": PSEUDO_DISRUPT_TOL_MS, "pseudo_not_before_teacher": bool(pseudo_ok),
+        **pseudo_detail, "pseudo_tol_ms": PSEUDO_DISRUPT_TOL_MS,
         "pseudo_mae": pseudo_mae,
         "ref_pseudo_mae": ref_mae, "teacher_pseudo_mae": teacher_mae,
         "cs_v_mean": _last_finite(_col(progress, "dina/cs_v_mean")),
@@ -165,7 +203,8 @@ def m1_ok(progress: pd.DataFrame, reference: pd.DataFrame | None,
     return bool(ok), detail
 
 
-def continuation_ok(progress: pd.DataFrame, episodes: pd.DataFrame) -> tuple[bool, dict]:
+def continuation_ok(progress: pd.DataFrame, episodes: pd.DataFrame,
+                    teacher_episodes: pd.DataFrame | None = None) -> tuple[bool, dict]:
     table = episodes[(episodes["target_mode"] == "table") & (episodes["shot"] == 14795)]
     anchored = episodes[episodes["target_mode"] == "anchored_random"] if len(episodes) else episodes
     scales = pd.to_numeric(anchored["ip_scale"], errors="coerce") if len(anchored) and "ip_scale" in anchored.columns else pd.Series(dtype=float)
@@ -173,6 +212,7 @@ def continuation_ok(progress: pd.DataFrame, episodes: pd.DataFrame) -> tuple[boo
     table_mae = float(pd.to_numeric(table["mae_ip_rel"], errors="coerce").mean()) if len(table) else 1.0
     pseudo_mae = float(pd.to_numeric(pseudo["mae_ip_rel"], errors="coerce").mean()) if len(pseudo) else 1.0
     pseudo_alive = bool(len(pseudo) and int(pd.to_numeric(pseudo["survived"], errors="coerce").min()) == 1)
+    pseudo_ok, pseudo_detail = pseudo_vs_teacher(episodes, teacher_episodes)
     clean = _col(progress, "dina/per_step_clean")
     finite = clean[np_isfinite(clean)]
     rising = bool(len(finite) >= 2 and float(finite.iloc[-1]) > float(finite.iloc[max(0, len(finite) - 5)]))
@@ -181,12 +221,13 @@ def continuation_ok(progress: pd.DataFrame, episodes: pd.DataFrame) -> tuple[boo
         "table_mae": table_mae,
         "pseudo_mae": pseudo_mae,
         "pseudo_alive": pseudo_alive,
+        **pseudo_detail, "pseudo_tol_ms": PSEUDO_DISRUPT_TOL_MS,
         "clean": _last_finite(clean),
         "rising": rising,
         "early": _last_finite(early),
     }
     ok = (
-        table_mae <= 0.05 and pseudo_alive and pseudo_mae <= 0.10
+        table_mae <= 0.05 and pseudo_ok and pseudo_mae <= 0.10
         and rising and detail["early"] <= 0.10
     )
     return bool(ok), detail
@@ -218,7 +259,8 @@ def _scale_rows(frame: pd.DataFrame, scale: float) -> pd.DataFrame:
     return frame[values.sub(scale).abs() < 1e-6]
 
 
-def m3_ok(progress: pd.DataFrame, episodes: pd.DataFrame) -> tuple[bool, dict]:
+def m3_ok(progress: pd.DataFrame, episodes: pd.DataFrame,
+          teacher_episodes: pd.DataFrame | None = None) -> tuple[bool, dict]:
     level = _col(progress, "dina/curriculum_level")
     forced = _col(progress, "dina/curriculum_forced")
     clean = _col(progress, "dina/per_step_clean")
@@ -230,6 +272,7 @@ def m3_ok(progress: pd.DataFrame, episodes: pd.DataFrame) -> tuple[bool, dict]:
     scales = pd.to_numeric(anchored["ip_scale"], errors="coerce") if len(anchored) and "ip_scale" in anchored.columns else pd.Series(dtype=float)
     pseudo = anchored[scales.sub(0.8).abs() < 1e-6] if len(scales) else anchored.iloc[0:0]
     alive = bool(len(pseudo) and int(pd.to_numeric(pseudo["survived"], errors="coerce").min()) == 1)
+    pseudo_ok, pseudo_detail = pseudo_vs_teacher(episodes, teacher_episodes)
     last_std = _last_finite(std)
     detail = {
         "level": _last_finite(level),
@@ -238,10 +281,11 @@ def m3_ok(progress: pd.DataFrame, episodes: pd.DataFrame) -> tuple[bool, dict]:
         "vf": _last_finite(vf),
         "action_std": last_std,
         "pseudo_alive": alive,
+        **pseudo_detail, "pseudo_tol_ms": PSEUDO_DISRUPT_TOL_MS,
     }
     ok = (
         detail["level"] >= 0.75 and detail["forced"] <= 1.0 and recover
-        and detail["vf"] > 0.5 and 0.05 <= last_std <= 0.35 and alive
+        and detail["vf"] > 0.5 and 0.05 <= last_std <= 0.35 and pseudo_ok
     )
     return bool(ok), detail
 
@@ -284,6 +328,15 @@ def pick_winner(a_progress: str, b_progress: str, a_episodes: str = "", b_episod
     return "B" if b_clean > a_clean else "A"
 
 
+def _full_teacher(args) -> pd.DataFrame | None:
+    """Teacher episodes for cont/M3: --teacher-episodes, else TEACHER_FULL_VAL beside --episodes."""
+    path = Path(args.teacher_episodes) if args.teacher_episodes else (
+        Path(args.episodes).parent / TEACHER_FULL_VAL if args.episodes else None)
+    if path is None or not path.is_file():
+        return None
+    return pd.read_csv(path)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", required=True, choices=["m1", "cont", "m2", "m3", "pick"])
@@ -314,12 +367,12 @@ def main(argv=None) -> int:
                            target_mode=args.target_mode or run_target_mode(args.progress),
                            ref_target_mode=args.ref_target_mode or run_target_mode(args.reference))
     elif args.stage == "cont":
-        ok, detail = continuation_ok(progress, episodes)
+        ok, detail = continuation_ok(progress, episodes, _full_teacher(args))
     elif args.stage == "m2":
         other = pd.read_csv(args.other_episodes)
         ok, detail = m2_ok(other, episodes)
     else:
-        ok, detail = m3_ok(progress, episodes)
+        ok, detail = m3_ok(progress, episodes, _full_teacher(args))
     print(json.dumps({"ok": ok, "detail": detail}, ensure_ascii=False, default=str))
     return 0 if ok else 1
 

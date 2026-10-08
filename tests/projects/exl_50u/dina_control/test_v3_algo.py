@@ -224,6 +224,79 @@ class TestGatesAndRates(unittest.TestCase):
         ok, _ = m1_ok(progress, ref, run_eps, ref_eps, None, **kw)
         self.assertFalse(ok)
 
+    @staticmethod
+    def _val_eps(ends):
+        """Full val suite rows; ends maps eval_seed -> s=0.8 disruption ms (None = survived)."""
+        import pandas as pd
+
+        rows = [{"target_mode": "table", "ip_scale": "", "start_ms": 700, "eval_seed": 0,
+                 "max_steps": 200, "steps": 200, "survived": 1, "disrupt_ms": None,
+                 "mae_ip_rel": 0.02, "shot": 14795}]
+        for seed, end in ends.items():
+            rows.append({"target_mode": "anchored_random", "ip_scale": 0.8, "start_ms": 700,
+                         "eval_seed": seed, "max_steps": 500,
+                         "steps": 500 if end is None else int(end - 700),
+                         "survived": int(end is None), "disrupt_ms": end,
+                         "mae_ip_rel": 0.05, "shot": 14795})
+        return pd.DataFrame(rows)
+
+    def test_cont_pseudo_paired_with_teacher_by_seed(self):
+        import pandas as pd
+        from projects.exl_50u.dina_control.stage_gate import continuation_ok
+
+        progress = pd.DataFrame({"dina/per_step_clean": [50, 51, 52, 53, 54, 55],
+                                 "dina/early_frac": [0.05] * 6})
+        teacher = self._val_eps({0: 774.0, 1: 900.0})
+        ok, detail = continuation_ok(progress, self._val_eps({0: 770.0, 1: 895.0}), teacher)
+        self.assertTrue(ok, detail)
+        ok, detail = continuation_ok(progress, self._val_eps({0: 770.0, 1: 880.0}), teacher)
+        self.assertFalse(ok)
+        self.assertFalse(detail["pseudo_not_before_teacher"])
+        ok, _ = continuation_ok(progress, self._val_eps({0: 770.0, 1: 895.0}))
+        self.assertFalse(ok)
+        ok, _ = continuation_ok(progress, self._val_eps({0: None, 1: None}))
+        self.assertTrue(ok)
+        other_steps = teacher.assign(max_steps=200)
+        ok, detail = continuation_ok(progress, self._val_eps({0: 770.0, 1: 895.0}), other_steps)
+        self.assertFalse(ok)
+        self.assertEqual(detail["pseudo_unmatched"], 2)
+
+    def test_m3_pseudo_vs_teacher(self):
+        import pandas as pd
+        from projects.exl_50u.dina_control.stage_gate import m3_ok
+
+        progress = pd.DataFrame({
+            "dina/curriculum_level": [0.75], "dina/curriculum_forced": [0],
+            "dina/per_step_clean": [60.0],
+            "info/learner/default_policy/learner_stats/vf_explained_var": [0.8],
+            "info/learner/default_policy/learner_stats/entropy": [-2.0],
+        })
+        teacher = self._val_eps({0: 774.0, 1: 774.0})
+        ok, detail = m3_ok(progress, self._val_eps({0: 780.0, 1: None}), teacher)
+        self.assertTrue(ok, detail)
+        ok, _ = m3_ok(progress, self._val_eps({0: 760.0, 1: None}), teacher)
+        self.assertFalse(ok)
+        ok, _ = m3_ok(progress, self._val_eps({0: 780.0, 1: None}))
+        self.assertFalse(ok)
+
+    def test_cont_cli_finds_teacher_beside_episodes(self):
+        import tempfile
+        from pathlib import Path
+
+        import pandas as pd
+        from projects.exl_50u.dina_control.stage_gate import TEACHER_FULL_VAL, main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            pd.DataFrame({"dina/per_step_clean": [50, 51, 52, 53, 54, 55],
+                          "dina/early_frac": [0.05] * 6}).to_csv(tmp / "progress.csv", index=False)
+            self._val_eps({0: 770.0, 1: 895.0}).to_csv(tmp / "cont_val.csv", index=False)
+            argv = ["--stage", "cont", "--progress", str(tmp / "progress.csv"),
+                    "--episodes", str(tmp / "cont_val.csv")]
+            self.assertEqual(main(argv), 1)
+            self._val_eps({0: 774.0, 1: 900.0}).to_csv(tmp / TEACHER_FULL_VAL, index=False)
+            self.assertEqual(main(argv), 0)
+
     def test_r_max_from_surviving_rollouts(self):
         t = np.arange(0, 100, 1.0) + 700
         ip = 350 + 1.2 * (t - 700)
