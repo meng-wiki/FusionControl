@@ -164,6 +164,66 @@ class TestGatesAndRates(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("error", detail)
 
+    @staticmethod
+    def _m1_inputs(run_clean=50.0, ref_clean=85.0, run_end=772.0, teacher_end=774.0,
+                   run_table_score=81.5, ref_table_score=81.3):
+        import pandas as pd
+
+        progress = pd.DataFrame({
+            "dina/eval_ip_800_900": [496.0] * 10, "dina/eval_err_ip": [0.02] * 10,
+            "dina/err_ip_anchored_random": [0.05] * 4 + [0.045] * 6,
+            "dina/early_frac": [0.05] * 10, "dina/per_step_clean": [run_clean] * 10,
+        })
+        reference = pd.DataFrame({"dina/per_step_clean": [ref_clean] * 10})
+
+        def eps(table_score, end, mae):
+            alive = end is None
+            return pd.DataFrame([
+                {"target_mode": "table", "ip_scale": "", "steps": 200, "survived": 1,
+                 "disrupt_ms": None, "mae_ip_rel": 0.02, "mean_step_score": table_score},
+                {"target_mode": "anchored_random", "ip_scale": 0.8,
+                 "steps": 200 if alive else int(end - 700), "survived": int(alive),
+                 "disrupt_ms": None if alive else end, "mae_ip_rel": mae,
+                 "mean_step_score": 25.0},
+            ])
+
+        return (progress, reference, eps(run_table_score, run_end, 0.050),
+                eps(ref_table_score, 773.0, 0.052), eps(81.0, teacher_end, 0.059))
+
+    def test_m1_clean_compares_same_target_mode(self):
+        from projects.exl_50u.dina_control.stage_gate import m1_ok
+
+        progress, ref, run_eps, ref_eps, teacher_eps = self._m1_inputs()
+        ok, detail = m1_ok(progress, ref, run_eps, ref_eps, teacher_eps,
+                           target_mode="mixed", ref_target_mode="table")
+        self.assertTrue(ok, detail)
+        self.assertEqual(detail["clean_basis"], "val_table_mean_step_score")
+        ok, detail = m1_ok(progress, ref, run_eps, ref_eps, teacher_eps,
+                           target_mode="table", ref_target_mode="table")
+        self.assertFalse(ok)
+        self.assertEqual(detail["clean_basis"], "train_per_step_clean")
+        progress, ref, run_eps, ref_eps, teacher_eps = self._m1_inputs(run_table_score=80.0)
+        ok, _ = m1_ok(progress, ref, run_eps, ref_eps, teacher_eps,
+                      target_mode="mixed", ref_target_mode="table")
+        self.assertFalse(ok)
+
+    def test_m1_pseudo_disrupt_not_before_teacher(self):
+        from projects.exl_50u.dina_control.stage_gate import PSEUDO_DISRUPT_TOL_MS, m1_ok
+
+        kw = {"target_mode": "mixed", "ref_target_mode": "table"}
+        ok, detail = m1_ok(*self._m1_inputs(run_end=774.0 - PSEUDO_DISRUPT_TOL_MS), **kw)
+        self.assertTrue(ok, detail)
+        ok, detail = m1_ok(*self._m1_inputs(run_end=774.0 - PSEUDO_DISRUPT_TOL_MS - 1), **kw)
+        self.assertFalse(ok)
+        self.assertFalse(detail["pseudo_not_before_teacher"])
+        ok, _ = m1_ok(*self._m1_inputs(run_end=None, teacher_end=None), **kw)
+        self.assertTrue(ok)
+        ok, _ = m1_ok(*self._m1_inputs(run_end=790.0, teacher_end=None), **kw)
+        self.assertFalse(ok)
+        progress, ref, run_eps, ref_eps, _ = self._m1_inputs(run_end=790.0)
+        ok, _ = m1_ok(progress, ref, run_eps, ref_eps, None, **kw)
+        self.assertFalse(ok)
+
     def test_r_max_from_surviving_rollouts(self):
         t = np.arange(0, 100, 1.0) + 700
         ip = 350 + 1.2 * (t - 700)
