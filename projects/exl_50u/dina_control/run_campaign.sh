@@ -63,6 +63,14 @@ eval_stage() {    # eval_stage <run_dir> <out.csv> <split> <max_steps> <limit> [
         --split "$split" --max-steps "$steps" --limit "$limit" \
         --ports "5560-$((5560 + NUM_PLANTS - 1))" --out "$out" "$@"
 }
+teacher_full_val() {  # 续训与 M3 伪测试的教师参照：与 eval_stage ... val 0 0 相同的设置
+    local out="$LOGDIR/teacher_val_full.csv"
+    [[ -s "$out" ]] && return 0
+    banner "Teacher episodes on the full val suite"
+    "$PY" -m projects.exl_50u.dina_control.evaluate_suite --profile medium --plant-mode off \
+        --teacher --split val --max-steps 0 --limit 0 \
+        --ports "5560-$((5560 + NUM_PLANTS - 1))" --out "$out"
+}
 
 if should_run s0; then
     banner S0
@@ -153,8 +161,10 @@ if should_run cont; then
     RUN_CONT="$(latest_run m1cont)"
     eval_stage "$RUN_CONT" "$LOGDIR/cont_val.csv" val 0 0
     eval_stage "$RUN_CONT" "$LOGDIR/cont_grid.csv" grid 500 0
+    teacher_full_val
     "$PY" -m projects.exl_50u.dina_control.stage_gate --stage cont \
-        --progress "$(progress_of "$RUN_CONT")" --episodes "$LOGDIR/cont_val.csv"
+        --progress "$(progress_of "$RUN_CONT")" --episodes "$LOGDIR/cont_val.csv" \
+        --teacher-episodes "$LOGDIR/teacher_val_full.csv"
 fi
 
 if should_run m2; then
@@ -177,8 +187,10 @@ if should_run m3; then
         --curriculum perf --horizon 200,500 "${PRIOR_M3[@]}"
     RUN_M3="$(latest_run m3)"
     eval_stage "$RUN_M3" "$LOGDIR/m3_val.csv" val 0 0
+    teacher_full_val
     "$PY" -m projects.exl_50u.dina_control.stage_gate --stage m3 \
-        --progress "$(progress_of "$RUN_M3")" --episodes "$LOGDIR/m3_val.csv"
+        --progress "$(progress_of "$RUN_M3")" --episodes "$LOGDIR/m3_val.csv" \
+        --teacher-episodes "$LOGDIR/teacher_val_full.csv"
 fi
 
 if should_run full; then
