@@ -1,7 +1,7 @@
-From 49ac25b6341856c2e6332a0aab531bea42acf900 Mon Sep 17 00:00:00 2001
+From 1b5899c154d3d924d31721db7e91b775d92383b1 Mon Sep 17 00:00:00 2001
 From: Cursor Agent <cursoragent@cursor.com>
 Date: Thu, 8 Oct 2026 05:42:32 +0000
-Subject: [PATCH] =?UTF-8?q?plant=5Fserver=EF=BC=9A=E7=8B=AC=E7=AB=8B?=
+Subject: [PATCH 1/2] =?UTF-8?q?plant=5Fserver=EF=BC=9A=E7=8B=AC=E7=AB=8B?=
  =?UTF-8?q?=E5=B7=A5=E4=BD=9C=E7=9B=AE=E5=BD=95=E3=80=81RESET=20=E6=97=B6?=
  =?UTF-8?q?=E7=9A=84=20dina=5Foverrides=20=E7=89=A9=E7=90=86=E9=9A=8F?=
  =?UTF-8?q?=E6=9C=BA=E5=8C=96=E4=B8=8E=20PF3/PF4=20=E6=8E=A5=E9=80=9A?=
@@ -266,6 +266,74 @@ index 568242a..4ae44b4 100755
                  )
                  _send_line(conn, json.dumps(obs))
              except Exception as exc:
+-- 
+2.43.0
+
+
+From 0240f096744c3bb553646fd055dbf7a775c96428 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Thu, 8 Oct 2026 07:32:32 +0000
+Subject: [PATCH 2/2] =?UTF-8?q?README=5FRL=5Fplant=EF=BC=9A=E4=BB=93?=
+ =?UTF-8?q?=E5=BA=93=E6=96=B0=E5=9C=B0=E5=9D=80=E3=80=81=E6=A3=80=E6=9F=A5?=
+ =?UTF-8?q?=E7=82=B9=E7=9B=AE=E5=BD=95=E5=90=8D=E3=80=81EXL50U=5FPYTHON?=
+ =?UTF-8?q?=E3=80=81=E5=B9=B6=E8=A1=8C=E7=94=9F=E6=88=90=E5=AE=9E=E6=B5=8B?=
+ =?UTF-8?q?=E8=80=97=E6=97=B6=E4=B8=8E=E8=BF=98=E5=8E=9F=E8=AF=8A=E6=96=AD?=
+ =?UTF-8?q?=E5=9B=BE?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-authored-by: meng-wiki <meng-wiki@users.noreply.github.com>
+---
+ python/exl-50U/README_RL_plant.md | 19 ++++++++++++++-----
+ 1 file changed, 14 insertions(+), 5 deletions(-)
+
+diff --git a/python/exl-50U/README_RL_plant.md b/python/exl-50U/README_RL_plant.md
+index 94a0b32..67da5cd 100644
+--- a/python/exl-50U/README_RL_plant.md
++++ b/python/exl-50U/README_RL_plant.md
+@@ -1,6 +1,6 @@
+ # DINA 侧：为 RL 训练准备 plant
+ 
+-本文说明 FusionControl（仓库 `meng-wiki/DINARL`）训练 RL 控制器时，DINA 这一侧需要做的准备：编译、生成检查点、启动 plant、RESET 参数。完整的训练与测试流程见 FusionControl 仓库中的 `projects/exl_50u/dina_control/测试说明.md` 和 `训练说明.md`。
++本文说明 FusionControl（仓库 `meng-wiki/fusioncontrol`，原名 `meng-wiki/DINARL`）训练 RL 控制器时，DINA 这一侧需要做的准备：编译、生成检查点、启动 plant、RESET 参数。完整的训练与测试流程见 FusionControl 仓库中的 `projects/exl_50u/dina_control/测试说明.md` 和 `训练说明.md`。
+ 
+ ## 1. 目录约定
+ 
+@@ -9,7 +9,7 @@
+ ```
+ work/
+ ├── DINA/            # git clone https://github.com/meng-wiki/DINA.git DINA
+-└── FusionControl/   # git clone https://github.com/meng-wiki/DINARL.git FusionControl
++└── FusionControl/   # git clone https://github.com/meng-wiki/fusioncontrol.git FusionControl
+ ```
+ 
+ FusionControl 默认会到 `../DINA` 查找本仓库。如果不想用这个布局，可以设置环境变量 `DINA_ROOT` 指向 DINA 仓库的根目录。
+@@ -40,12 +40,21 @@ bash python/core/build_libdina.sh
+ 
+ ```bash
+ cd DINA/python/exl-50U
+-EXL50U_REBUILD_LIBDINA=0 ./prepare_plant_checkpoints.sh 660,680,700,720,740
++# 脚本默认用系统 python3；它需要 numpy 和 pyyaml，通常指向 FusionControl 的 venv
++export EXL50U_PYTHON=$PWD/../../../FusionControl/.venv/bin/python EXL50U_REBUILD_LIBDINA=0
++# 串行
++./prepare_plant_checkpoints.sh 660,680,700,720,740
++# 或者五炮并行（4 核实测约 4 分钟）
++for s in 14488 14793 14794 14795 14079; do
++    ./run_checkpoint.sh $s 660,680,700,720,740 > ckpt_$s.log 2>&1 &
++done; wait
++# 生成过程会重画 data/inverted_voltage_<shot>_diag.png，必须还原，否则工作区变脏
++git -C ../.. checkout -- python/exl-50U/data/
+ ```
+ 
+ - **炮号**：五炮（14488、14793、14794、14795、14079）依次**串行**运行。每炮都用实验反演电压开环从 t = 0 跑到"最晚时刻 + 5 ms"，一次运行写出所有请求时刻的检查点。
+-- **输出位置**：`python/runs/exl-50U/run_<shot>_full/checkpoint_<ms>ms/{equil.txt, vs_pid_state.json}`。同一目录下还有 plant 每次 RESET 时要复制的模板文件：`dina_data.dat`、`scr_data.dat`、`volt.dat`、`pf_turns.dat`、`control_init_1.dat`。`python/runs/` 不纳入版本管理。
+-- **耗时**：按 Phase D 每步约 1 s 估算，每炮约 10–15 分钟，五炮串行约 1 小时。如果想并行，可以每炮单独在后台运行一个 `./run_checkpoint.sh <shot> 660,680,700,720,740`。**【需在训练机上实测并记录】**
++- **输出位置**：`python/runs/exl-50U/<run_subdir>/checkpoint_<ms>ms/{equil.txt, vs_pid_state.json}`。`<run_subdir>` 来自 `config/<shot>.yaml` 的 `output.run_subdir`：目前 14079 是 `run_14079_full`，其余四炮是 `run_<shot>`。plant 按同样规则查找，两种都能找到。同一目录下还有 plant 每次 RESET 时要复制的模板文件：`dina_data.dat`、`scr_data.dat`、`volt.dat`、`pf_turns.dat`、`control_init_1.dat`。`python/runs/` 不纳入版本管理。
++- **耗时**：2026-10-08 在 4 核云主机上实测，五炮并行（5 个进程抢 4 个核）共约 4 分钟，每炮 220–235 s。540 ms 之前很快，进入 Phase D 后每步约 1–2 s。串行估计 10–15 分钟。
+ - **通过判据**：每个 `checkpoint_<ms>ms/` 下都有 `equil.txt` 和 `vs_pid_state.json`；`equil.txt` 第一行的 tt 与请求时刻相差不超过 3 ms（`archive_checkpoint` 会自动检查，不满足时报错退出）。
+ 
+ ## 4. plant 服务（`plant_server.py`）
 -- 
 2.43.0
 
