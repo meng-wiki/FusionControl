@@ -75,12 +75,16 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
                            observation_dim: int | None = None,
                            obs_version: str = "v1",
                            obs_blocks=None,
-                           apply_obs_delay: bool = True) -> dict:
+                           apply_obs_delay: bool = True,
+                           sim_overrides: dict | None = None) -> dict:
     """Step the evaluation plant and return a finite episode return.
 
     action_fn(obs) -> 6-d action in [-1, 1]. Observation noise stays off.
     The episode stops on plant failure or at max_steps. The return is the
     sum of per-step scores, the same quantity Ray logs.
+    sim_overrides carries the policy-facing settings of the training env
+    (residual base, PF3/PF4 wiring); without them a residual policy's output
+    is applied as the full voltage.
     """
     from .default_ray import ACTION_MAX, ACTION_MIN
     from .dina_simulator import DinaSimulator
@@ -98,7 +102,7 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
         }, "trainer": {"debugging": {"seed": 0}}},
         port=int(port), shot=int(shot),
     )
-    simulator = DinaSimulator(name=f"DINA_eval_{shot}", config={
+    sim_config = {
         "engine": predictor,
         "shot": int(shot),
         "fixed_shot": int(shot),
@@ -126,7 +130,9 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
                 "forward_mode": False,
             },
         }],
-    })
+    }
+    sim_config.update(dict(sim_overrides or {}))
+    simulator = DinaSimulator(name=f"DINA_eval_{shot}", config=sim_config)
     total = 0.0
     steps = 0
     finished = False
