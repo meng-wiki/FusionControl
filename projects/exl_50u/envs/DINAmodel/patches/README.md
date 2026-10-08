@@ -1,12 +1,12 @@
 # DINA 补丁（备用）
 
-**主路径已经不是打补丁**：DINA 的 v3 改动已推到分支 `cursor/plant-overrides-pf34-eaab`（PR：https://github.com/meng-wiki/DINA/pull/1 ），直接 clone 这个分支即可（合并后改用 `main`）：
+**主路径已经不是打补丁**：DINA 的 v3 改动已通过 https://github.com/meng-wiki/DINA/pull/1 合并进 DINA `main`（提交 `2457372`），直接 clone `main` 即可：
 
 ```bash
-git clone -b cursor/plant-overrides-pf34-eaab https://github.com/meng-wiki/DINA.git DINA
+git clone https://github.com/meng-wiki/DINA.git DINA
 ```
 
-本目录的 `0001-dina-plant-v3.patch` 包含该分支相对 DINA `01e1c81` 的全部提交（plant 改动 + 文档修订），只在无法访问该分支时备用：
+本目录的 `0001-dina-plant-v3.patch` 包含该 PR 相对 DINA `01e1c81` 的全部提交（plant 改动 + 文档修订），只在只能拿到旧版 DINA 时备用：
 
 - `python/exl-50U/plant_server.py`：
   - 会话工作目录改为 `DINA_PLANT_WORK_DIR/run_<pid>`，不再读取 `DINA_RUN_DIR`；
