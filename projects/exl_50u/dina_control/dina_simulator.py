@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from collections import deque
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
@@ -17,6 +18,10 @@ from .references import (
     TEST_SHOT, TRAIN_SHOTS, ReferenceBook, TargetParams, apply_ramp_limits,
 )
 from .rewards import DinaTrackingReward, relative_errors, reward_function_config
+
+# evaluate_suite rolls episodes in threads; concurrent first imports of
+# ray.rllib.algorithms inside Policy.from_checkpoint fail as a circular import.
+_TEACHER_LOAD_LOCK = threading.Lock()
 
 _IP_NOISE_A = 6000.0
 # Policy v1 sees Ip in units of 500 kA. Rmin/Rmax/kappa stay in metres / dimensionless.
@@ -500,7 +505,9 @@ class DinaSimulator(_GymBase):
             if not path:
                 from .default_ray import teacher_path
                 path = teacher_path()
-            self._teacher = Policy.from_checkpoint(str(Path(path).expanduser().resolve()))
+            with _TEACHER_LOAD_LOCK:
+                self._teacher = Policy.from_checkpoint(
+                    str(Path(path).expanduser().resolve()))
             space = getattr(self._teacher, "observation_space", None)
             shape = getattr(space, "shape", None)
             if shape and int(shape[0]) != 8:
