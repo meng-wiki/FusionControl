@@ -1,0 +1,369 @@
+{
+  "git": {
+    "head": "7f49dc8bf8f7b76b629727e4d17e5020b6385125",
+    "dirty": true,
+    "diff_sha256": "0e0f1d8bc4beeeb2854d62f876c215c573302dc21533f62dd575985c007e22c7"
+  },
+  "cfghash": "3fcaa4ae9ec8695e72c500fa6b88f27945a1ca4e912a6dc9812fa7a4f6f6c037",
+  "seed": 0,
+  "run_tag": "m1b",
+  "profile": "medium",
+  "observation_dim": 28,
+  "obs_version": "v2",
+  "obs_blocks": [
+    "err",
+    "dref",
+    "ref_shape",
+    "ipf",
+    "prev_action"
+  ],
+  "diag_steps": 200,
+  "plant_mode": "native",
+  "train_shots": [
+    14488,
+    14793,
+    14794
+  ],
+  "eval_shot": 14795,
+  "simulator": {
+    "action_dim": 6,
+    "action_high": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "action_low": [
+      -1.0,
+      -1.0,
+      -1.0,
+      -1.0,
+      -1.0,
+      -1.0
+    ],
+    "action_operators": [
+      {
+        "name": "rescale",
+        "params": {
+          "min_value": [
+            -1499,
+            -230,
+            -172,
+            -172,
+            -348,
+            -348
+          ],
+          "max_value": [
+            100,
+            230,
+            172,
+            172,
+            348,
+            348
+          ],
+          "forward_mode": false
+        }
+      }
+    ],
+    "apply_obs_delay": true,
+    "apply_obs_noise": true,
+    "base_max_steps": 200,
+    "curriculum_early_gate": 0.1,
+    "curriculum_level": 0.5,
+    "curriculum_mode": "fixed",
+    "curriculum_ramp_iters": 60,
+    "curriculum_score_gate": 65.0,
+    "curriculum_step": 0.25,
+    "diag_steps": 200,
+    "dref_tau_ms": 50.0,
+    "duration_ms": 1250.0,
+    "full_max_steps": 200,
+    "init_cs_volt": -300.0,
+    "init_policy_mean": true,
+    "max_steps": 200,
+    "name": "DINA_Simulator",
+    "obs_blocks": [
+      "err",
+      "dref",
+      "ref_shape",
+      "ipf",
+      "prev_action"
+    ],
+    "obs_delay_steps": 4,
+    "obs_version": "v2",
+    "observation_dim": 28,
+    "observation_names": [
+      "Ip",
+      "Rmin",
+      "Rmax",
+      "kappa"
+    ],
+    "physics_dr": {
+      "client": false,
+      "enabled": false,
+      "scale": 1.0,
+      "variants": false,
+      "vs_pid": false
+    },
+    "residual": {
+      "enabled": false,
+      "pid_gains": "",
+      "scale_v": [
+        200,
+        40,
+        30,
+        30,
+        60,
+        60
+      ]
+    },
+    "reward_function": {
+      "action_penalty_flag": false,
+      "action_penalty_weight": 0.0,
+      "reward_operators": [
+        {
+          "name": "extract2numpy",
+          "params": {
+            "keys": [
+              "Ip",
+              "Rmin",
+              "Rmax",
+              "kappa"
+            ]
+          }
+        },
+        {
+          "name": "error_penalty",
+          "params": {
+            "target": [
+              500.0,
+              0.31,
+              1.25,
+              1.9
+            ],
+            "penalty_flag": true,
+            "channels": [
+              0,
+              1,
+              2,
+              3
+            ]
+          }
+        },
+        {
+          "name": "reward_softplus",
+          "params": {
+            "good": 0.0,
+            "bad": 0.06,
+            "channels": [
+              0
+            ]
+          }
+        },
+        {
+          "name": "reward_softplus",
+          "params": {
+            "good": 0.001,
+            "bad": 0.1,
+            "channels": [
+              1
+            ]
+          }
+        },
+        {
+          "name": "reward_softplus",
+          "params": {
+            "good": 0.002,
+            "bad": 0.1,
+            "channels": [
+              2
+            ]
+          }
+        },
+        {
+          "name": "reward_softplus",
+          "params": {
+            "good": 0.005,
+            "bad": 0.2,
+            "channels": [
+              3
+            ]
+          }
+        },
+        {
+          "name": "combiner_smooth_max",
+          "params": {
+            "alpha": -1,
+            "weights": [
+              1.5,
+              1.0,
+              1.5,
+              1.0
+            ]
+          }
+        }
+      ],
+      "reward_scale": 100.0,
+      "terminal_reward": -1000.0
+    },
+    "reward_scale": 0.01,
+    "seed": 0,
+    "socket_config": {
+      "base_port": 5560,
+      "cpus_per_container": 1,
+      "enabled": true,
+      "evaluation_port": 5591,
+      "lock_dir": null,
+      "port_key": "port",
+      "reserve_percentage": 10
+    },
+    "start_ms_choices": [
+      700
+    ],
+    "stop_rules": true,
+    "target": null,
+    "target_mode": "mixed",
+    "target_rand": {
+      "ip_rate_max_kA_per_ms": 9.265414223322878,
+      "ip_scale_l0": [
+        0.95,
+        1.05
+      ],
+      "ip_scale_l1": [
+        0.7,
+        1.1
+      ],
+      "mode_probs": {
+        "anchored_random": 0.7,
+        "own_experiment": 0.15,
+        "table": 0.15
+      },
+      "shape_ramp_frac": 0.6
+    },
+    "terminal_penalty": -1000.0,
+    "terminal_schedule": [
+      -200.0,
+      -1000.0
+    ],
+    "train_shots": [
+      14488,
+      14793,
+      14794
+    ],
+    "zero_volt_action": [
+      0.8749218261413383,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "trainer": {
+    "algorithm": "PPO",
+    "api_stack": {
+      "enable_env_runner_and_connector_v2": false,
+      "enable_rl_module_and_learner": false
+    },
+    "backend": "ray",
+    "checkpoint": {
+      "checkpoint_at_end": true,
+      "checkpoint_frequency": 10,
+      "num_to_keep": null
+    },
+    "debugging": {
+      "seed": 0
+    },
+    "env_runners": {
+      "create_env_on_local_worker": false,
+      "create_local_env_runner": false,
+      "num_cpus_per_env_runner": 1,
+      "num_env_runners": 30,
+      "num_envs_per_env_runner": 1,
+      "rollout_fragment_length": 200,
+      "sample_timeout_s": 3600.0
+    },
+    "evaluation": {
+      "evaluation_config": {
+        "env_config": {
+          "apply_obs_delay": true,
+          "apply_obs_noise": false,
+          "base_max_steps": 200,
+          "fixed_shot": 14795,
+          "full_max_steps": 200,
+          "ignore_curriculum_file": true,
+          "is_evaluation": true,
+          "max_steps": 200,
+          "obs_blocks": [
+            "err",
+            "dref",
+            "ref_shape",
+            "ipf",
+            "prev_action"
+          ],
+          "obs_version": "v2",
+          "observation_dim": 28,
+          "physics_dr": {
+            "enabled": false
+          },
+          "reward_scale": 0.01,
+          "shot": 14795,
+          "target_mode": "table",
+          "terminal_penalty": -1000.0,
+          "train_shots": [
+            14795
+          ]
+        }
+      },
+      "evaluation_duration": 1,
+      "evaluation_interval": null,
+      "evaluation_num_env_runners": 0,
+      "evaluation_sample_timeout_s": 1800.0
+    },
+    "framework": {
+      "framework": "torch"
+    },
+    "local_mode": false,
+    "num_iters": 10,
+    "resources": {
+      "num_gpus": 0
+    },
+    "run": {
+      "extra_stop": {
+        "dina_stop": 1
+      },
+      "metric": "env_runners/episode_return_mean",
+      "mode": "max",
+      "stop_iters": 10,
+      "storage_path": "/home/nkuai/data/workarea/FusionControl/projects/exl_50u/dina_control/results/DINA_RAY/m1b_s0_3fcaa4ae"
+    },
+    "save_dir": "/home/nkuai/data/workarea/FusionControl/projects/exl_50u/dina_control/results/DINA_RAY/m1b_s0_3fcaa4ae",
+    "save_dir_exact": "/home/nkuai/data/workarea/FusionControl/projects/exl_50u/dina_control/results/DINA_RAY/m1b_s0_3fcaa4ae",
+    "training": {
+      "clip_param": 0.2,
+      "entropy_coeff": 0.0,
+      "gamma": 0.99,
+      "grad_clip": 10.0,
+      "kl_coeff": 0.2,
+      "kl_target": 0.01,
+      "lambda_": 0.95,
+      "lr": 0.0003,
+      "minibatch_size": 200,
+      "model": {
+        "fcnet_activation": "tanh",
+        "fcnet_hiddens": [
+          64,
+          64
+        ],
+        "free_log_std": true,
+        "vf_share_layers": false
+      },
+      "num_epochs": 10,
+      "train_batch_size": 6000,
+      "vf_clip_param": 10000.0,
+      "vf_loss_coeff": 0.25
+    }
+  }
+}

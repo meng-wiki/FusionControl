@@ -23,6 +23,16 @@ PLANT_ACTION_DIM = 11
 REWARD_SCALE = 0.01
 
 
+def volt_to_normalized(volt: float, index: int = 0,
+                       action_min=None, action_max=None) -> float:
+    """Map one coil voltage in volts onto the normalized action box."""
+    lo = ACTION_MIN if action_min is None else action_min
+    hi = ACTION_MAX if action_max is None else action_max
+    low = float(lo[index])
+    high = float(hi[index])
+    return (float(volt) - low) / (high - low) * 2.0 - 1.0
+
+
 def zero_volt_action(action_min=None, action_max=None) -> list[float]:
     """Normalized action whose voltages are all 0 V.
 
@@ -265,17 +275,32 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
         "ip_scale_l0": (0.95, 1.05),
         "ip_scale_l1": (0.70, 1.10),
         "mode_probs": {"anchored_random": 0.7, "table": 0.15, "own_experiment": 0.15},
+        "ip_rate_max_kA_per_ms": float(os.environ.get("DINA_IP_RATE_MAX", "1.2") or 1.2),
+        "shape_ramp_frac": 0.6,
     }
     simulator.physics_dr = parse_physics_dr(None)
     simulator.start_ms_choices = _start_ms_from_env()
     simulator.duration_ms = 1250.0
     simulator.curriculum_mode = os.environ.get("DINA_CURRICULUM", "perf").strip() or "perf"
     simulator.curriculum_step = 0.25
-    simulator.curriculum_score_gate = 70.0
-    simulator.curriculum_early_gate = 0.05
+    simulator.curriculum_score_gate = 65.0
+    simulator.curriculum_early_gate = 0.10
     simulator.curriculum_ramp_iters = 60
     simulator.curriculum_level = float(os.environ.get("DINA_CURRICULUM_START", "0") or 0)
-    simulator.residual = {"enabled": False, "scale_v": [200, 40, 30, 30, 60, 60]}
+    simulator.dref_tau_ms = float(os.environ.get("DINA_DREF_TAU_MS", "50") or 50)
+    simulator.terminal_schedule = [-200.0, -1000.0]
+    raw_cs = os.environ.get("DINA_INIT_CS_V", "nan").strip() or "nan"
+    simulator.init_cs_volt = float(raw_cs)
+    scale_env = os.environ.get("DINA_RESIDUAL_SCALE", "").strip()
+    if scale_env:
+        scale_v = [float(part) for part in scale_env.split(",") if part.strip()]
+    else:
+        scale_v = [200, 40, 30, 30, 60, 60]
+    simulator.residual = {
+        "enabled": os.environ.get("DINA_RESIDUAL", "none").strip().lower() == "pid",
+        "scale_v": scale_v,
+        "pid_gains": os.environ.get("DINA_PID_GAINS", "").strip(),
+    }
     simulator.stop_rules = True
     simulator.diag_steps = 200
     seed_env = os.environ.get("DINA_SEED", "0").strip() or "0"

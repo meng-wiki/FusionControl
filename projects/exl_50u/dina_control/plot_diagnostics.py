@@ -2,11 +2,13 @@
 """Diagnostic figures written at the end of a DINA PPO run.
 
 Training curves come from Ray's progress.csv. Closed-loop figures come from
-one noise-free rollout on the validation shot and one on the test shot.
+a noise-free rollout on the validation shot. Shot 14079 stays sealed unless
+DINA_UNSEAL_TEST=1.
 """
 from __future__ import annotations
 
 import csv
+import os
 from pathlib import Path
 
 import matplotlib
@@ -23,7 +25,9 @@ _ACTION_NAMES = ("CS", "PF1=PF2", "PF3=PF4", "PF5=PF6", "PF7=PF8", "PF9=PF10")
 _VOLTAGE_NAMES = (
     "CS", "PF1", "PF2", "PF3", "PF4", "PF5", "PF6", "PF7", "PF8", "PF9", "PF10",
 )
-_ROLLOUTS = ((EVAL_SHOT, 200), (TEST_SHOT, 500))
+_ROLLOUTS = ((EVAL_SHOT, 200),)
+if os.environ.get("DINA_UNSEAL_TEST") == "1":
+    _ROLLOUTS = _ROLLOUTS + ((TEST_SHOT, 500),)
 
 
 def write_diagnostics(artifact: dict, host: str, port: int) -> list[str]:
@@ -104,7 +108,7 @@ def plot_policy_rollouts(model_path: str, host: str, port: int,
                          out_dir: str | Path, observation_dim: int = 8,
                          obs_version: str = "v1", obs_blocks=None,
                          diag_steps: int = 0) -> list[str]:
-    """Roll the saved policy out on 14795 and 14079 and write waveform figures."""
+    """Roll the saved policy out on the validation shot and write waveform figures."""
     from fusion_control.controller.rl.ray_controller import RayController
 
     from .default_ray import ACTION_MAX, ACTION_MIN

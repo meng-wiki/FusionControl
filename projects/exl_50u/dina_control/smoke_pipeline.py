@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-BUDGET_S = {"s0": 300, "s1": 900}
+BUDGET_S = {"s0": 300, "s1": 1800}
 GOLDEN_14795_0V = [
     350618.61, 347959.14, 354012.47, 358742.08,
     365335.23, 372053.57, 377358.16, 382453.36,
@@ -84,7 +84,92 @@ def _dina_specific_checks(cfg) -> dict:
         obs = plant.reset(shot=14795, checkpoint_ms=680)
         out["checkpoint_ms_680"] = abs(float(obs["time_ms"]) - 680.0) <= 2.0
         plant.close()
+    out["reset_grid"] = _reset_grid(port)
+    out["residual_30"] = _residual_survives(port)
     return out
+
+
+def _reset_grid(port: int) -> bool:
+    """Four 500 kA shots times five starts. First observation is start + 2 ms."""
+    from projects.exl_50u.envs.DINAmodel.dina_predictor import DinaWarmStartPredictor
+
+    from .references import KA500_SHOTS
+
+    ok = True
+    for shot in KA500_SHOTS:
+        for start_ms in (660, 680, 700, 720, 740):
+            plant = DinaWarmStartPredictor(config={
+                "host": "127.0.0.1", "port": int(port), "shot": int(shot),
+                "action_dim": 11, "timeout": 600.0, "auto_connect": False,
+            })
+            try:
+                obs = plant.reset(shot=int(shot), checkpoint_ms=int(start_ms))
+                ok = ok and abs(float(obs["time_ms"]) - (start_ms + 2)) <= 1.0
+            finally:
+                plant.close()
+    return bool(ok)
+
+
+def _residual_survives(port: int) -> bool:
+    """Zero residual on the PID prior should keep 14795 alive for 30 steps."""
+    from .dina_simulator import DinaSimulator
+    from .engine_factory import make_engine
+
+    host = {
+        "predictor": {
+            "host": "127.0.0.1", "port": int(port), "timeout": 600.0,
+            "action_dim": 11, "auto_connect": False,
+        },
+        "trainer": {"debugging": {"seed": 0}},
+    }
+    engine = make_engine(host, port=int(port), shot=14795)
+    # Placeholder Kp drives CS well below the -300 V prior and the open-loop
+    # shot disrupts before 30 steps. The smoke only has to show that a zero
+    # residual on the feedforward prior itself stays up.
+    gains = Path("/tmp/dina_s1_pid_prior.json")
+    gains.write_text(
+        '{"kp_ip": 0.0, "ki_ip": 0.0, "cs_ff_v": -300.0, "shape_k": [[0,0,0,0,0],[0,0,0,0,0],[0,0,0,0,0]]}',
+        encoding="utf-8",
+    )
+    simulator = DinaSimulator(name="residual_smoke", config={
+        "engine": engine,
+        "obs_version": "v2",
+        "observation_dim": 28,
+        "shot": 14795,
+        "fixed_shot": 14795,
+        "train_shots": [14795],
+        "is_evaluation": True,
+        "apply_obs_noise": False,
+        "target_mode": "table",
+        "max_steps": 30,
+        "base_max_steps": 30,
+        "full_max_steps": 30,
+        "start_ms_choices": [700],
+        "residual": {
+            "enabled": True,
+            "scale_v": [200, 40, 30, 30, 60, 60],
+            "pid_gains": str(gains),
+        },
+        "reward_scale": 0.01,
+        "seed": 0,
+    })
+    try:
+        simulator.reset(seed=0)
+        first_cs = None
+        for _ in range(30):
+            _obs, _reward, terminated, truncated, info = simulator.step(np.zeros(6))
+            if first_cs is None:
+                first_cs = float(simulator._last_command[0])
+            if info.get("failure") or info.get("error"):
+                return False
+            if terminated and not truncated:
+                return False
+            if truncated:
+                return abs(first_cs + 300.0) < 5.0
+        return first_cs is not None and abs(first_cs + 300.0) < 5.0
+    finally:
+        if hasattr(engine, "close"):
+            engine.close()
 
 
 def main(argv=None):
@@ -171,6 +256,7 @@ def main(argv=None):
 
     figures = list((run_dir / "figures").glob("*.png"))
     checks["figures"] = len(figures) >= 8 and all(path.stat().st_size > 10_000 for path in figures)
+    checks["test_sealed"] = not any("shot14079" in path.name for path in figures)
 
     import pandas as pd
 

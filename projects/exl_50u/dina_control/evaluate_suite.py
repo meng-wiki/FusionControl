@@ -229,6 +229,9 @@ def _roll_episode(simulator, action_fn, max_steps: int) -> list[dict]:
         }
         for key, index in zip(_VOLT_KEYS, pair_index):
             row[key] = float(volts[index]) if volts.size > index else float("nan")
+        coils = np.asarray(info.get("I_PF", np.zeros(12)), dtype=float).ravel()
+        for index in range(11):
+            row[f"I_PF{index}"] = float(coils[index]) if coils.size > index else float("nan")
         rows.append(row)
         if terminated or truncated or row["failure"]:
             break

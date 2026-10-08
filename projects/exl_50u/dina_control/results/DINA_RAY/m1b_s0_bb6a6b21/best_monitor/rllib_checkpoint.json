@@ -1,0 +1,1 @@
+{"type": "Algorithm", "checkpoint_version": "1.1", "format": "cloudpickle", "state_file": "/home/nkuai/data/workarea/FusionControl/projects/exl_50u/dina_control/results/DINA_RAY/m1b_s0_bb6a6b21/_best_monitor_staging/algorithm_state.pkl", "policy_ids": ["default_policy"], "ray_version": "2.52.0", "ray_commit": "9527a555280fb9837ce73dabf01559c20656a456"}

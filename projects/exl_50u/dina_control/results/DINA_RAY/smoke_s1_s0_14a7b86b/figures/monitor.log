@@ -1,0 +1,4 @@
+iter=1 return_mean=1383.1659 len_mean=25.0000 per_step=55.3266 entropy=-1.1433 action_std=0.2000 vf_explained_var=-0.0001 steps_per_s=1.5719 eval_return=1180.5604 per_step_clean=55.3266 cs_v_mean=-37.9099 err_ip_anchored_random=0.0110
+iter=2 return_mean=1394.2876 len_mean=25.0000 per_step=55.7715 entropy=-1.1443 action_std=0.2000 vf_explained_var=-0.0004 steps_per_s=1.2901 eval_return=n/a per_step_clean=55.7715 cs_v_mean=-35.7200 err_ip_anchored_random=0.0245
+iter=1 return_mean=1383.1659 len_mean=25.0000 per_step=55.3266 entropy=-1.1433 action_std=0.2000 vf_explained_var=-0.0001 steps_per_s=1.5480 eval_return=1180.5604 per_step_clean=55.3266 cs_v_mean=-37.9099 err_ip_anchored_random=0.0110
+iter=2 return_mean=1394.2876 len_mean=25.0000 per_step=55.7715 entropy=-1.1443 action_std=0.2000 vf_explained_var=-0.0004 steps_per_s=1.2176 eval_return=n/a per_step_clean=55.7715 cs_v_mean=-35.7200 err_ip_anchored_random=0.0245

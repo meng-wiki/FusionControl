@@ -223,6 +223,20 @@ class TargetParams:
     rampdown_rate_kA_per_ms: float = 1.25
 
 
+def apply_ramp_limits(params: TargetParams, cfg: dict | None = None) -> TargetParams:
+    """Keep the smoothstep peak slope at or below ip_rate_max_kA_per_ms."""
+    if str(params.mode) != "anchored_random":
+        return params
+    cfg = dict(cfg or {})
+    rate = float(cfg.get("ip_rate_max_kA_per_ms", 1.2))
+    anchor_ip = float(params.anchor[0]) if params.anchor else 0.0
+    t_min = 1.5 * abs(float(params.ip_flat_kA) - anchor_ip) / max(rate, 1e-3)
+    params.ip_ramp_ms = max(float(params.ip_ramp_ms), t_min)
+    frac = float(cfg.get("shape_ramp_frac", 0.6))
+    params.shape_ramp_ms = max(float(params.shape_ramp_ms), frac * float(params.ip_ramp_ms))
+    return params
+
+
 def anchored_target(params: TargetParams, t_ms: float) -> np.ndarray:
     anchor = np.asarray(params.anchor, dtype=float)
     flat = np.array([params.ip_flat_kA, *params.shape_flat], dtype=float)
@@ -277,13 +291,15 @@ class TargetSampler:
             rampdown = float(t0_ms) + float(self.rng.uniform(280.0, max(horizon_ms - 60.0, 281.0)))
         ip_ramp = cfg.get("ip_ramp_ms", (60.0, 140.0))
         shape_ramp = cfg.get("shape_ramp_ms", (30.0, 120.0))
-        return TargetParams(
+        ip_flat = 500.0 * float(self.rng.uniform(s_lo, s_hi))
+        params = TargetParams(
             mode=mode,
             t0_ms=float(t0_ms),
             anchor=tuple(anchor),
-            ip_flat_kA=500.0 * float(self.rng.uniform(s_lo, s_hi)),
+            ip_flat_kA=ip_flat,
             shape_flat=tuple(shape),
             ip_ramp_ms=float(self.rng.uniform(*ip_ramp)),
             shape_ramp_ms=float(self.rng.uniform(*shape_ramp)),
             rampdown_start_ms=rampdown,
         )
+        return apply_ramp_limits(params, cfg)

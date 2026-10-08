@@ -111,8 +111,8 @@ def apply_profile(cfg, profile: str, *, num_plants: int | None = None):
     sim.curriculum_mode = spec["curriculum_mode"]
     sim.curriculum_ramp_iters = int(spec.get("curriculum_ramp_iters", 60))
     sim.curriculum_step = float(spec.get("curriculum_step", 0.25))
-    sim.curriculum_score_gate = float(spec.get("curriculum_score_gate", 70.0))
-    sim.curriculum_early_gate = float(spec.get("curriculum_early_gate", 0.05))
+    sim.curriculum_score_gate = float(spec.get("curriculum_score_gate", 65.0))
+    sim.curriculum_early_gate = float(spec.get("curriculum_early_gate", 0.10))
     if "curriculum_level" in spec:
         sim.curriculum_level = float(spec["curriculum_level"])
     sim.stop_rules = bool(spec["stop_rules"])
@@ -190,10 +190,26 @@ def apply_cli(cfg, **kwargs):
         sim.max_steps = int(base)
     if kwargs.get("residual"):
         enabled = str(kwargs["residual"]).lower() not in ("none", "off", "0", "")
+        previous = dict(getattr(sim, "residual", {}) or {})
         sim.residual = {
             "enabled": enabled and str(kwargs["residual"]).lower() == "pid",
-            "scale_v": [200, 40, 30, 30, 60, 60],
+            "scale_v": list(previous.get("scale_v") or [200, 40, 30, 30, 60, 60]),
+            "pid_gains": str(previous.get("pid_gains") or ""),
         }
+    if kwargs.get("pid_gains"):
+        residual = dict(getattr(sim, "residual", {}) or {})
+        residual["pid_gains"] = str(kwargs["pid_gains"])
+        sim.residual = residual
+    if kwargs.get("residual_scale"):
+        residual = dict(getattr(sim, "residual", {}) or {})
+        residual["scale_v"] = [float(part) for part in str(kwargs["residual_scale"]).split(",") if part.strip()]
+        sim.residual = residual
+    if kwargs.get("init_cs_v") is not None:
+        sim.init_cs_volt = float(kwargs["init_cs_v"])
+    if kwargs.get("ip_rate_max") is not None:
+        rand = dict(sim.target_rand)
+        rand["ip_rate_max_kA_per_ms"] = float(kwargs["ip_rate_max"])
+        sim.target_rand = rand
     if kwargs.get("train_shots"):
         shots = _parse_ints(kwargs["train_shots"])
         cfg.train_shots = shots
@@ -232,6 +248,9 @@ def config_fingerprint(cfg) -> str:
         "base_max_steps": sim.get("base_max_steps"),
         "full_max_steps": sim.get("full_max_steps"),
         "residual": sim.get("residual"),
+        "init_cs_volt": sim.get("init_cs_volt"),
+        "dref_tau_ms": sim.get("dref_tau_ms"),
+        "terminal_schedule": sim.get("terminal_schedule"),
         "curriculum_mode": sim.get("curriculum_mode"),
         "train_shots": list(getattr(cfg, "train_shots", [])),
         "eval_shot": int(getattr(cfg, "eval_shot", EVAL_SHOT)),
@@ -244,14 +263,23 @@ def config_fingerprint(cfg) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def git_revision() -> str:
-    try:
+def git_revision() -> dict:
+    """Head commit plus whether tracked files differ from that commit."""
+    root = Path(__file__).resolve().parents[3]
+
+    def _run(*args):
         return subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[3],
-            text=True, stderr=subprocess.DEVNULL,
+            ["git", *args], cwd=root, text=True, stderr=subprocess.DEVNULL,
         ).strip()
+
+    try:
+        head = _run("rev-parse", "HEAD")
+        dirty = bool(_run("status", "--porcelain", "--untracked-files=no"))
+        diff = _run("diff", "HEAD") if dirty else ""
+        digest = hashlib.sha256(diff.encode()).hexdigest() if dirty else ""
+        return {"head": head, "dirty": dirty, "diff_sha256": digest, "diff": diff}
     except (OSError, subprocess.CalledProcessError):
-        return ""
+        return {"head": "", "dirty": False, "diff_sha256": "", "diff": ""}
 
 
 def assign_run_dir(cfg, seed: int, run_tag: str) -> Path:
@@ -276,8 +304,12 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
     sim = cfg.simulator.to_dict() if hasattr(cfg.simulator, "to_dict") else dict(cfg.simulator)
     trainer = cfg.trainer.to_dict() if hasattr(cfg.trainer, "to_dict") else {}
     trainer.pop("callbacks", None)
+    revision = git_revision()
+    diff = revision.pop("diff", "")
+    if revision.get("dirty") and diff:
+        (Path(run_dir) / "code.diff").write_text(diff, encoding="utf-8")
     payload = {
-        "git": git_revision(),
+        "git": revision,
         "cfghash": config_fingerprint(cfg),
         "seed": int(seed),
         "run_tag": run_tag,

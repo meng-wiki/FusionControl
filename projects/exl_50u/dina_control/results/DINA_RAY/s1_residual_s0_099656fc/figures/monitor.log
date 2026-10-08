@@ -1,0 +1,2 @@
+iter=1 return_mean=681.4395 len_mean=19.0000 per_step=35.8652 entropy=-1.1439 action_std=0.2000 vf_explained_var=-0.0001 steps_per_s=1.1002 eval_return=-265.3250 per_step_clean=71.1911 cs_v_mean=-283.0691 err_ip_anchored_random=0.0705
+iter=2 return_mean=1122.0241 len_mean=30.0000 per_step=37.4008 entropy=-1.1457 action_std=0.1999 vf_explained_var=-0.0004 steps_per_s=0.7736 eval_return=n/a per_step_clean=62.6281 cs_v_mean=-253.1858 err_ip_anchored_random=0.0851

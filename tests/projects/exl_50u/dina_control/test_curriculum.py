@@ -25,6 +25,13 @@ class TestCurriculum(unittest.TestCase):
             0.5,
         )
 
+    def test_plateau_promotes_on_the_tenth_call(self):
+        state = CurriculumState()
+        for _ in range(9):
+            self.assertEqual(next_level(state, 40.0, 0.05), 0.0)
+        self.assertAlmostEqual(next_level(state, 40.0, 0.05), 0.25)
+        self.assertEqual(state.forced, 0)
+
 
 class TestSelectionAndAggregate(unittest.TestCase):
     def test_survival_beats_a_higher_score(self):

@@ -49,6 +49,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--curriculum", default=None, choices=["perf", "linear", "off", "fixed"])
     parser.add_argument("--horizon", default="200,500")
     parser.add_argument("--residual", default="none", choices=["none", "pid"])
+    parser.add_argument("--pid-gains", default="")
+    parser.add_argument("--residual-scale", default="")
+    parser.add_argument("--init-cs-v", type=float, default=None)
+    parser.add_argument("--ip-rate-max", type=float, default=None)
+    parser.add_argument("--require-clean", action="store_true")
     parser.add_argument("--train-shots", default="14488,14793,14794")
     parser.add_argument("--val-shot", type=int, default=14795)
     parser.add_argument("--fold", type=int, default=None)
@@ -63,6 +68,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None):
     args = _build_parser().parse_args(argv)
+    if args.require_clean:
+        from .profiles import git_revision
+        revision = git_revision()
+        if revision.get("dirty"):
+            raise SystemExit("工作区相对 HEAD 有改动，--require-clean 拒绝开训")
     start_plants = not args.no_plants and args.profile != "smoke-surrogate"
     cfg = build_config(
         profile=args.profile,
@@ -79,6 +89,10 @@ def main(argv=None):
         curriculum=args.curriculum,
         horizon=args.horizon,
         residual=args.residual,
+        pid_gains=args.pid_gains,
+        residual_scale=args.residual_scale,
+        init_cs_v=args.init_cs_v,
+        ip_rate_max=args.ip_rate_max,
         train_shots=args.train_shots,
         val_shot=args.val_shot,
         fold=args.fold,

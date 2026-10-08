@@ -11,7 +11,9 @@ import numpy as np
 from .curriculum import horizon_for
 from .default_ray import ACTION_MAX, ACTION_MIN, zero_volt_action
 from .obs_v2 import DEFAULT_BLOCKS, compose_v2, load_ipf_scale, obs_dim
-from .references import TEST_SHOT, TRAIN_SHOTS, ReferenceBook, TargetParams
+from .references import (
+    TEST_SHOT, TRAIN_SHOTS, ReferenceBook, TargetParams, apply_ramp_limits,
+)
 from .rewards import DinaTrackingReward, relative_errors, reward_function_config
 
 _IP_NOISE_A = 6000.0
@@ -237,7 +239,8 @@ class DinaSimulator(_GymBase):
             self.fixed_shot = int(self.fixed_shot)
         self.apply_obs_noise = bool(cfg.get("apply_obs_noise", True))
         self.apply_obs_delay = bool(cfg.get("apply_obs_delay", True))
-        if cfg.get("is_evaluation"):
+        self.is_evaluation = bool(cfg.get("is_evaluation", False))
+        if self.is_evaluation:
             self.apply_obs_noise = bool(cfg.get("apply_obs_noise", False))
             self.apply_obs_delay = bool(cfg.get("apply_obs_delay", True))
         self.obs_version = str(cfg.get("obs_version", "v1")).lower()
@@ -322,6 +325,9 @@ class DinaSimulator(_GymBase):
             self.rng = np.random.default_rng(int(self._base_seed) * 1000 + worker)
         self._install_noise_pipeline(cfg)
         self.obs_delay_steps = self._configured_delay_steps()
+        self._last_command = np.zeros(self.action_dim, dtype=float)
+        self._last_ipf_norm = np.zeros(11, dtype=float)
+        self._apply_terminal_schedule()
 
     def _install_noise_pipeline(self, cfg: Dict[str, Any]) -> None:
         noise_ops = cfg.get("noise_operators")
@@ -402,6 +408,15 @@ class DinaSimulator(_GymBase):
         self.curriculum_level = float(min(max(level, 0.0), 1.0))
         self.max_steps = horizon_for(
             self.curriculum_level, self.base_max_steps, self.full_max_steps)
+        self._apply_terminal_schedule()
+
+    def _apply_terminal_schedule(self) -> None:
+        schedule = self.config.get("terminal_schedule")
+        if not schedule or self.is_evaluation:
+            return
+        low, high = float(schedule[0]), float(schedule[1])
+        level = float(self.curriculum_level)
+        self.reward_fn.terminal_reward = low + (high - low) * level
 
     def _pull_curriculum(self) -> None:
         if self.ignore_curriculum_file:
@@ -568,6 +583,8 @@ class DinaSimulator(_GymBase):
             )
             if self.target_params.mode in ("table", "fixed"):
                 self.target_params = None
+            elif self.target_params.mode == "anchored_random":
+                apply_ramp_limits(self.target_params, self.target_rand)
             return
         if self.target_mode == "fixed" or self.shot == TEST_SHOT:
             self.target_params = None
@@ -625,9 +642,12 @@ class DinaSimulator(_GymBase):
         self._delayed_meas = delayed
         if self.obs_version == "v2":
             ipf = vec[4:15] if vec.size >= 15 else np.zeros(11)
+            self._last_ipf_norm = np.asarray(ipf[:11], dtype=float) / np.maximum(
+                np.asarray(self.ipf_scale, dtype=float)[:11], 1e-6)
             obs = compose_v2(
                 self.obs_blocks, delayed, target, self._target_rate(time_ms),
-                ipf, self.prev_action, self.ipf_scale)
+                ipf, self.prev_action, self.ipf_scale,
+                tau_ms=float(self.config.get("dref_tau_ms", 50.0)))
             if obs.size != self.observation_dim:
                 fixed = np.zeros(self.observation_dim, dtype=np.float32)
                 width = min(obs.size, fixed.size)
@@ -661,7 +681,8 @@ class DinaSimulator(_GymBase):
             return
         if self._pid is None:
             from .baseline_pid import DecoupledPID
-            self._pid = DecoupledPID()
+            path = str(self.residual.get("pid_gains") or "")
+            self._pid = DecoupledPID.from_file(path) if path else DecoupledPID()
         else:
             self._pid.reset()
 
@@ -724,6 +745,12 @@ class DinaSimulator(_GymBase):
             info["rel_err"] = [
                 float(value) for value in relative_errors(self._meas_ka(result), self.target)
             ]
+        info["terminal_reward"] = float(self.reward_fn.terminal_reward)
+        if getattr(self, "_last_command", None) is not None and len(self._last_command):
+            info["cs_command_v"] = float(self._last_command[0])
+        norm = getattr(self, "_last_ipf_norm", None)
+        if norm is not None:
+            info["ipf_norm_abs"] = [float(value) for value in np.abs(norm)]
         return info
 
     def step(self, action: np.ndarray):
@@ -747,7 +774,8 @@ class DinaSimulator(_GymBase):
                         else np.zeros(self.observation_dim, dtype=self.dtype))
             info = self._step_info(result)
             info["failure"] = True
-            return last_obs, float(self.reward_fn.terminal_reward) * self.reward_scale, True, False, info
+            info["reward_scaled"] = float(self.reward_fn.terminal_reward) * self.reward_scale
+            return last_obs, info["reward_scaled"], True, False, info
 
         obs = self._compose_obs(result)
         reward = self.reward_fn(
@@ -760,6 +788,7 @@ class DinaSimulator(_GymBase):
         self.current_state = obs
         truncated = self.current_step >= self.max_steps
         info = self._step_info(result if isinstance(result, dict) else {})
+        info["reward_scaled"] = float(reward) * self.reward_scale
         self._record_history(
             observation=obs, action=processed_action, reward=reward, info=info)
         return obs, float(reward) * self.reward_scale, False, truncated, info

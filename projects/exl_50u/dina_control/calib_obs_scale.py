@@ -77,17 +77,34 @@ def collect_scales(model_path: str, port: int, shots=KA500_SHOTS, max_steps: int
         return np.full(11, 1.0e4)
     stacked = np.vstack(columns)
     scale = np.percentile(stacked, 99, axis=0)
-    scale = np.maximum(scale, 1000.0)
+    floor = max(1000.0, 0.05 * float(np.median(scale)))
+    scale = np.maximum(scale, floor)
     return scale
+
+
+def _checkpoint_from_run(run_dir: str) -> str:
+    root = Path(run_dir)
+    if not root.is_dir():
+        return ""
+    named = [root / "best_monitor", root / "best_eval"]
+    for path in named:
+        if (path / "rllib_checkpoint.json").is_file() or (path / "policy_state.pkl").is_file():
+            return str(path)
+    found = sorted(root.rglob("rllib_checkpoint.json"), key=lambda item: item.stat().st_mtime)
+    return str(found[-1].parent) if found else ""
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model-path", required=True)
+    parser.add_argument("--model-path", default="")
+    parser.add_argument("--from-progress-dir", default="")
     parser.add_argument("--port", type=int, default=5591)
     parser.add_argument("--max-steps", type=int, default=200)
     args = parser.parse_args()
-    scale = collect_scales(args.model_path, args.port, max_steps=args.max_steps)
+    model = args.model_path or _checkpoint_from_run(args.from_progress_dir)
+    if not model:
+        raise SystemExit("需要 --model-path 或 --from-progress-dir")
+    scale = collect_scales(model, args.port, max_steps=args.max_steps)
     path = Path(__file__).with_name("obs_scales.json")
     payload = {
         "ipf_scale_A": [float(value) for value in scale],

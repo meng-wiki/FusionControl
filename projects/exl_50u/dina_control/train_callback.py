@@ -13,7 +13,7 @@ import numpy as np
 from ray.rllib.callbacks.callbacks import RLlibCallback
 
 from .curriculum import CurriculumState, next_level
-from .monitor import EVAL_INTERVAL, SCORE_PER_REWARD, eval_interval, format_monitor_line
+from .monitor import EVAL_INTERVAL, SCORE_PER_REWARD, _num, eval_interval, format_monitor_line
 
 LOG_STD_INIT = math.log(0.2)
 LOG_STD_MAX = math.log(0.35)
@@ -69,12 +69,14 @@ class DinaTrainCallback(RLlibCallback):
     def on_episode_step(self, *, episode, **kwargs):
         try:
             absorb_rel_err(episode)
+            absorb_step_metrics(episode)
         except Exception as exc:
             print(f"rel_err step failed: {exc}", flush=True)
 
     def on_episode_end(self, *, episode, **kwargs):
         try:
             commit_rel_err(episode)
+            commit_group_metrics(episode)
         except Exception as exc:
             print(f"rel_err commit failed: {exc}", flush=True)
 
@@ -164,7 +166,11 @@ def _set_mean_bias(algorithm) -> None:
         width = int(env_config.get("action_dim", 6))
         target = [0.0] * width
     else:
-        target = env_config.get("zero_volt_action")
+        target = list(env_config.get("zero_volt_action") or [])
+        init_cs = env_config.get("init_cs_volt")
+        if target and init_cs is not None and math.isfinite(float(init_cs)):
+            from .default_ray import volt_to_normalized
+            target[0] = volt_to_normalized(float(init_cs))
     if not target:
         return
     bias = _logits_bias(algorithm)
@@ -345,6 +351,62 @@ def absorb_rel_err(episode) -> None:
     episode.user_data["rel_abs_n"] = count + 1
 
 
+def absorb_step_metrics(episode) -> None:
+    """Accumulate non-terminal reward, ramp CS voltage, and coil-norm peaks."""
+    info = episode.last_info_for() if hasattr(episode, "last_info_for") else None
+    if not isinstance(info, dict) or not hasattr(episode, "user_data"):
+        return
+    data = episode.user_data
+    if not info.get("failure") and info.get("reward_scaled") is not None:
+        data["reward_clean_sum"] = float(data.get("reward_clean_sum", 0.0)) + float(info["reward_scaled"])
+        data["reward_clean_n"] = int(data.get("reward_clean_n", 0)) + 1
+    params = info.get("target_params") if isinstance(info.get("target_params"), dict) else {}
+    t0 = float(params.get("t0_ms", info.get("start_ms", 0.0)) or 0.0)
+    ramp = float(params.get("ip_ramp_ms") or 0.0)
+    time_ms = float(info.get("time_ms") or 0.0)
+    in_ramp = ramp <= 0.0 or time_ms <= t0 + ramp
+    if in_ramp and not info.get("failure") and info.get("cs_command_v") is not None:
+        data["cs_v_sum"] = float(data.get("cs_v_sum", 0.0)) + float(info["cs_command_v"])
+        data["cs_v_n"] = int(data.get("cs_v_n", 0)) + 1
+    peaks = data.setdefault("ipf_absmax", [0.0] * 11)
+    for index, value in enumerate(list(info.get("ipf_norm_abs") or [])[:11]):
+        peaks[index] = max(float(peaks[index]), float(value))
+    data["ip_end_kA"] = float(info.get("Ip", data.get("ip_end_kA", float("nan"))) or 0.0) / 1000.0
+    data["disrupted"] = 1.0 if info.get("failure") else 0.0
+    data["target_mode"] = str(params.get("mode") or data.get("target_mode") or "table")
+    scale = params.get("ip_scale")
+    data["ip_scale"] = None if scale is None else float(scale)
+
+
+def commit_group_metrics(episode) -> None:
+    """Split tracking error by target mode and Ip scale, plus clean reward."""
+    if not hasattr(episode, "user_data") or not hasattr(episode, "custom_metrics"):
+        return
+    data = episode.user_data
+    count = int(data.get("rel_abs_n", 0))
+    acc = data.get("rel_abs_sum") or []
+    mode = str(data.get("target_mode") or "table")
+    if count > 0 and len(acc) >= 4:
+        for key, total in zip(ERR_KEYS, acc):
+            episode.custom_metrics[f"{key}_{mode}"] = float(total) / count
+        scale = data.get("ip_scale")
+        if scale is not None and math.isfinite(float(scale)):
+            bucket = int(round(float(scale) * 10.0))
+            episode.custom_metrics[f"err_ip_s{bucket:02d}"] = float(acc[0]) / count
+    clean_n = int(data.get("reward_clean_n", 0))
+    if clean_n > 0:
+        episode.custom_metrics["per_step_clean"] = 100.0 * float(data.get("reward_clean_sum", 0.0)) / clean_n
+    cs_n = int(data.get("cs_v_n", 0))
+    if cs_n > 0:
+        episode.custom_metrics["cs_v_mean"] = float(data.get("cs_v_sum", 0.0)) / cs_n
+    if data.get("ip_end_kA") is not None:
+        episode.custom_metrics["ip_end_kA"] = float(data["ip_end_kA"])
+    if "disrupted" in data:
+        episode.custom_metrics["disrupted"] = float(data["disrupted"])
+    for index, value in enumerate(list(data.get("ipf_absmax") or [])[:11]):
+        episode.custom_metrics[f"obs_ipf_absmax_{index}"] = float(value)
+
+
 def commit_rel_err(episode) -> None:
     """Write the episode-mean absolute relative error into custom metrics."""
     if not hasattr(episode, "user_data") or not hasattr(episode, "custom_metrics"):
@@ -401,15 +463,17 @@ def _push_curriculum(callback, algorithm, result: dict, iteration: int) -> None:
     else:
         returns = _metric(result, "env_runners/episode_return_mean")
         length = _metric(result, "env_runners/episode_len_mean")
-        per_step = float(returns) / max(float(length), 1.0) * 100.0
+        fallback = float(returns) / max(float(length), 1.0) * 100.0
+        clean = _mean_metric(result, "per_step_clean")
+        per_step = clean if math.isfinite(clean) else fallback
         previous = float(callback.curriculum.level)
         level = next_level(
             callback.curriculum, per_step, early_fraction_from_result(result),
             mode=mode, iteration=int(iteration),
             ramp_iters=int(env_config.get("curriculum_ramp_iters", 60)),
             step=float(env_config.get("curriculum_step", 0.25)),
-            score_gate=float(env_config.get("curriculum_score_gate", 70.0)),
-            early_gate=float(env_config.get("curriculum_early_gate", 0.05)),
+            score_gate=float(env_config.get("curriculum_score_gate", 65.0)),
+            early_gate=float(env_config.get("curriculum_early_gate", 0.10)),
         )
         if level > previous + 1e-9:
             callback._hold_until = int(iteration) + 10
@@ -417,6 +481,9 @@ def _push_curriculum(callback, algorithm, result: dict, iteration: int) -> None:
     dina = result.setdefault("dina", {})
     if isinstance(dina, dict):
         dina["curriculum_level"] = float(level)
+        dina["curriculum_forced"] = int(callback.curriculum.forced)
+        dina["early_frac"] = early_fraction_from_result(result)
+        dina["per_step_clean"] = _mean_metric(result, "per_step_clean")
 
 
 def _broadcast_curriculum(algorithm, level: float, env_config: dict) -> None:
@@ -491,7 +558,7 @@ def _monitor_and_store(callback, algorithm, result: dict, iteration: int):
     eval_steps = float("nan")
     eval_errors = None
     ip_plateau = float("nan")
-    if iteration > 0 and iteration % eval_interval() == 0:
+    if iteration == 1 or (iteration > 0 and iteration % eval_interval() == 0):
         eval_return, eval_steps, eval_errors, ip_plateau = _maybe_evaluate(algorithm)
         _maybe_save_best(callback, algorithm, iteration, eval_return, eval_errors, ip_plateau)
     _store_eval(result, float("nan") if eval_return is None else eval_return, eval_steps)
@@ -504,6 +571,11 @@ def _monitor_and_store(callback, algorithm, result: dict, iteration: int):
         _metric(result, "info/learner/default_policy/learner_stats/vf_explained_var"),
         _metric(result, "num_env_steps_sampled_throughput_per_sec"),
         eval_return,
+    )
+    line += (
+        f" per_step_clean={_num(_mean_metric(result, 'per_step_clean'))}"
+        f" cs_v_mean={_num(_mean_metric(result, 'cs_v_mean'))}"
+        f" err_ip_anchored_random={_num(_mean_metric(result, 'err_ip_anchored_random'))}"
     )
     print(line, flush=True)
     path = _monitor_log_path(algorithm)
@@ -604,6 +676,10 @@ def _store_errors(result: dict, eval_errors, ip_plateau: float) -> None:
         else:
             dina[f"eval_{key}"] = float(eval_errors[index])
     dina["eval_ip_800_900"] = float(ip_plateau)
+    for key in ("per_step_clean", "cs_v_mean", "err_ip_anchored_random", "ip_end_kA", "disrupted"):
+        dina[key] = _mean_metric(result, key)
+    for index in range(11):
+        dina[f"obs_ipf_absmax_{index}"] = _mean_metric(result, f"obs_ipf_absmax_{index}")
 
 
 def _mean_metric(result: dict, name: str) -> float:

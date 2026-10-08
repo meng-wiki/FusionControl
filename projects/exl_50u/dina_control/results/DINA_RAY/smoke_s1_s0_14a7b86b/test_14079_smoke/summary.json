@@ -1,0 +1,20 @@
+{
+  "steps": 30,
+  "max_steps": 30,
+  "survived": 1,
+  "disrupt_ms": null,
+  "mae_ip_rel": 0.06647523272947799,
+  "mae_ip_kA": 21.815235313441804,
+  "rmse_ip_kA": 27.06873167704456,
+  "mae_rmin_mm": 2.7055917056401384,
+  "mae_rmax_mm": 58.56058113798475,
+  "mae_kappa": 0.09197837100697727,
+  "mae_ip_rel_ramp": 0.04389746117637493,
+  "mae_ip_rel_flat": 0.12856410450051134,
+  "mean_step_score": 59.089638794295475,
+  "sat_frac": 0.0,
+  "volt_tv": 8.254104614257812,
+  "obs_delay_steps": 4,
+  "shot": 14079,
+  "time_end_ms": 732.0
+}

@@ -38,7 +38,7 @@ def load_ipf_scale() -> np.ndarray:
 
 
 def compose_v2(blocks, meas_obs, target, target_rate_per_ms, ipf_obs, prev_action,
-               ipf_scale, tau_ms: float = 10.0) -> np.ndarray:
+               ipf_scale, tau_ms: float = 50.0) -> np.ndarray:
     """Stack the requested blocks. meas_obs and target are [Ip kA, Rmin, Rmax, kappa]."""
     parts = []
     meas = np.asarray(meas_obs, dtype=float).ravel()
