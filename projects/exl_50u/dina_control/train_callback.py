@@ -21,6 +21,10 @@ LOG_STD_MIN = math.log(0.05)
 LOG_STD_RESET = math.log(0.15)
 KL_COEFF_MIN = 0.01
 ERR_KEYS = ("err_ip", "err_rmin", "err_rmax", "err_kappa")
+# Training-env settings the in-training validation episode must share with the
+# policy; obs_version/obs_blocks/apply_obs_delay are passed separately.
+EVAL_SIM_KEYS = ("residual", "pf34_enabled", "pf34_res_ohm", "dref_tau_ms",
+                 "init_cs_volt", "obs_delay_steps", "action_operators")
 
 
 class DinaTrainCallback(RLlibCallback):
@@ -614,6 +618,7 @@ def _maybe_evaluate(algorithm) -> tuple[float, float, list[float] | None, float]
         obs_version=str(env_config.get("obs_version", "v1")),
         obs_blocks=env_config.get("obs_blocks"),
         apply_obs_delay=bool(env_config.get("apply_obs_delay", True)),
+        sim_overrides={key: env_config[key] for key in EVAL_SIM_KEYS if key in env_config},
     )
     value = float(outcome["return"])
     steps = float(outcome["steps"])
