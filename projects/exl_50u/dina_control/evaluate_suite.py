@@ -248,6 +248,9 @@ def spec_start(info) -> int:
 def _action_fn(checkpoint, observation_dim: int):
     if not checkpoint:
         return None
+    if str(checkpoint) == "teacher":
+        # Residual-teacher env with a zero residual executes the v1 teacher.
+        return lambda _obs: np.zeros(6, dtype=np.float32)
     from fusion_control.controller.rl.ray_controller import RayController
 
     path = Path(checkpoint)
@@ -274,7 +277,7 @@ def _action_fn(checkpoint, observation_dim: int):
 
 def run_suite(cfg, checkpoint=None, split: str = "val", max_steps: int | None = None,
               eval_seeds=None, limit: int | None = None, port: int | None = None,
-              plant_mode: str | None = None) -> list[dict]:
+              plant_mode: str | None = None, ports=None) -> list[dict]:
     """Run the requested split. One row per episode, suitable for episodes.csv."""
     import os
 
@@ -299,11 +302,11 @@ def run_suite(cfg, checkpoint=None, split: str = "val", max_steps: int | None = 
     host_port = port
     if host_port is None:
         host_port = getattr(cfg, "socket_eval_port", None)
-    rows = []
-    for spec, seed in episodes:
+    def one(item):
+        (spec, seed), use_port = item
         steps = int(max_steps or spec.get("max_steps", 200))
-        sim_cfg = _sim_config(cfg, spec, seed, steps, host_port)
-        sim_cfg["engine"] = make_engine(cfg, host_port, int(spec["shot"]))
+        sim_cfg = _sim_config(cfg, spec, seed, steps, use_port)
+        sim_cfg["engine"] = make_engine(cfg, use_port, int(spec["shot"]))
         simulator = DinaSimulator(name=f"DINA_{split}_{spec['shot']}", config=sim_cfg)
         try:
             trace = _roll_episode(simulator, action_fn, steps)
@@ -325,7 +328,17 @@ def run_suite(cfg, checkpoint=None, split: str = "val", max_steps: int | None = 
             "max_steps": steps,
             "obs_delay_steps": int(summary.get("obs_delay_steps", 0) or 0),
         })
-        rows.append(summary)
+        return summary
+
+    port_list = list(ports or []) or [host_port]
+    items = [(ep, port_list[i % len(port_list)]) for i, ep in enumerate(episodes)]
+    if len(port_list) <= 1:
+        return [one(item) for item in items]
+    from concurrent.futures import ThreadPoolExecutor
+    rows = []
+    for start in range(0, len(items), len(port_list)):
+        with ThreadPoolExecutor(max_workers=len(port_list)) as pool:
+            rows.extend(pool.map(one, items[start:start + len(port_list)]))
     return rows
 
 
@@ -363,10 +376,27 @@ def main():
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--out", default="")
     parser.add_argument("--plant-mode", default="")
+    parser.add_argument("--run-dir", default="",
+                        help="从该训练目录的 run_meta.json 读取观测、PF3/PF4 与残差设置")
+    parser.add_argument("--teacher", action="store_true",
+                        help="评估 v1 教师本身（教师残差 + 零残差动作）")
+    parser.add_argument("--pf34", default=None, choices=["on", "off"])
+    parser.add_argument("--ports", default="", help="并行评估用的 plant 端口，例如 5560-5569")
     args = parser.parse_args()
     if args.plant_mode:
         os.environ["DINA_PLANT_MODE"] = args.plant_mode
-    cfg = build_config(profile=args.profile, start_plants=args.plant_mode == "native")
+    cfg = build_config(profile=args.profile, start_plants=args.plant_mode == "native",
+                       record=False, pf34=args.pf34)
+    if args.run_dir:
+        from .profiles import apply_run_meta
+        apply_run_meta(cfg, args.run_dir)
+    if args.teacher:
+        from .default_ray import teacher_path
+        residual = dict(cfg.simulator.residual or {})
+        residual.update({"enabled": True, "base": "teacher",
+                         "teacher_path": residual.get("teacher_path") or teacher_path()})
+        cfg.simulator.residual = residual
+        args.checkpoint = "teacher"
     seeds = _parse_seeds(args.eval_seeds)
     rows = run_suite(
         cfg, args.checkpoint or None, split=args.split,
@@ -374,6 +404,7 @@ def main():
         eval_seeds=seeds,
         limit=args.limit or None,
         plant_mode=args.plant_mode or None,
+        ports=_parse_seeds(args.ports) if args.ports else None,
     )
     out = Path(args.out or "episodes.csv")
     write_episodes(out, rows)

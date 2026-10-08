@@ -1,220 +1,205 @@
 #!/usr/bin/env bash
-# S0, S1+, M0, then M1'/M2/M3. Full training waits for APPROVE_FULL.
+# 第三轮（v3）分阶段流程：S0 → S1 → M0（教师探针 + 蒸馏）→ M1''-C/T/BC（各 10 轮）
+# → 续训到 30 轮 → M2 → M3 → 人工确认 → 完整训练。任何一步不通过就停。
+#
+# 目录约定：FusionControl/ 与 DINA/ 是同一父目录下的两个文件夹。
+#   FC_ROOT   默认为本脚本向上三级（FusionControl 仓库根目录）
+#   DINA_ROOT 默认为 $FC_ROOT/../DINA
+#   PY        默认为 python3（建议指向装好依赖的 venv）
+# 用法：
+#   bash projects/exl_50u/dina_control/run_campaign.sh            # 从头跑
+#   START_AT=m1 bash projects/exl_50u/dina_control/run_campaign.sh # 从某阶段续跑
+# 阶段名：s0 s1 m0 m1 cont m2 m3 full
 set -euo pipefail
 
-ROOT="/home/nkuai/data/workarea/FusionControl"
-PY="/home/nkuai/.venv-dina/bin/python"
-DONE="/tmp/dina_ckpt_multistart.done"
-POLICY_0714="$ROOT/projects/exl_50u/dina_control/results/DINA_RAY/EXL_50U_DINA_RL_ray_trainer_20260927_0714/best_eval"
-LOGDIR="$ROOT/projects/exl_50u/dina_control/results/DINA_RAY/campaign"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FC_ROOT="${FC_ROOT:-$(cd "$SCRIPT_DIR/../../.." && pwd)}"
+export DINA_ROOT="${DINA_ROOT:-$(cd "$FC_ROOT/.." && pwd)/DINA}"
+PY="${PY:-python3}"
+RESULTS="$SCRIPT_DIR/results/DINA_RAY"
+LOGDIR="$RESULTS/campaign_v3"
+NUM_PLANTS="${NUM_PLANTS:-32}"
+START_AT="${START_AT:-s0}"
 mkdir -p "$LOGDIR"
 exec > >(tee -a "$LOGDIR/campaign.log") 2>&1
 
-echo "===== $(date -Is) wait for checkpoints ====="
-while [[ ! -f "$DONE" ]]; do
-    sleep 20
-done
-if ! grep -qx 'OK' "$DONE"; then
-    echo "checkpoint generation did not succeed: $(cat "$DONE")"
-    exit 1
-fi
-
-cd "$ROOT"
+cd "$FC_ROOT"
 export PYTHONUNBUFFERED=1
-unset DINA_NUM_ITERS DINA_CURRICULUM_FILE DINA_CURRICULUM_START DINA_RUN_DIR \
-    DINA_INITIAL_CHECKPOINT DINA_OBS_VERSION DINA_PHYSICS_DR DINA_RESIDUAL \
-    DINA_INIT_CS_V DINA_PID_GAINS DINA_RESIDUAL_SCALE || true
+# DINA_RUN_DIR 是训练结果目录；绝不能留在 shell 里传给 plant（plant 会删除工作目录）。
+unset DINA_RUN_DIR DINA_NUM_ITERS DINA_CURRICULUM_FILE DINA_CURRICULUM_START \
+      DINA_INITIAL_CHECKPOINT DINA_OBS_VERSION DINA_PHYSICS_DR DINA_RESIDUAL || true
+export DINA_PF34="${DINA_PF34:-1}"
 
-latest_run() {
-    local tag="$1"
-    find "$ROOT/projects/exl_50u/dina_control/results/DINA_RAY" -maxdepth 1 -type d -name "${tag}_*" \
-        -printf '%T@ %p\n' | sort -n | tail -1 | awk '{print $2}'
+ORDER=(s0 s1 m0 m1 cont m2 m3 full)
+should_run() {
+    local want="$1" seen=0
+    for stage in "${ORDER[@]}"; do
+        [[ "$stage" == "$START_AT" ]] && seen=1
+        [[ "$stage" == "$want" ]] && { [[ "$seen" == 1 ]] && return 0 || return 1; }
+    done
+    return 1
 }
-
-progress_of() {
-    echo "$1/checkpoints/tune/trial-0/progress.csv"
-}
-
+banner() { echo "===== $(date -Is) $* ====="; }
+latest_run() { ls -td "$RESULTS"/"$1"_s*_* 2>/dev/null | head -1; }
+progress_of() { find "$1" -name progress.csv -size +0 | head -1; }
 checkpoint_of() {
-    local run="$1"
-    if [[ -d "$run/best_monitor" ]]; then
-        echo "$run/best_monitor"
-        return
-    fi
-    find "$run/checkpoints" -name rllib_checkpoint.json -printf '%T@ %h\n' | sort -n | tail -1 | awk '{print $2}'
+    local dir="$1"
+    find "$dir/checkpoints" -maxdepth 4 -type d -name 'checkpoint_*' | sort | tail -1
+}
+json_get() { "$PY" -c "import json,sys;print(json.load(open(sys.argv[1]))$2)" "$1"; }
+
+COMMON=(--profile medium --seed 0 --num-plants "$NUM_PLANTS" --physics-dr off
+        --start-ms 700 --horizon 200,200 --curriculum fixed)
+train_stage() {   # train_stage <tag> <iters> [extra args...]
+    local tag="$1" iters="$2"; shift 2
+    DINA_CURRICULUM_START=0.5 DINA_PLANT_MODE=native \
+        "$PY" -m projects.exl_50u.dina_control.train "${COMMON[@]}" \
+            --run-tag "$tag" --num-iters "$iters" "$@"
+}
+eval_stage() {    # eval_stage <run_dir> <out.csv> <split> <max_steps> <limit> [extra]
+    local run="$1" out="$2" split="$3" steps="$4" limit="$5"; shift 5
+    "$PY" -m projects.exl_50u.dina_control.evaluate_suite --profile medium \
+        --plant-mode off --run-dir "$run" --checkpoint "$(checkpoint_of "$run")" \
+        --split "$split" --max-steps "$steps" --limit "$limit" \
+        --ports "5560-$((5560 + NUM_PLANTS - 1))" --out "$out" "$@"
 }
 
-train_m1() {
-    local tag="$1"
-    shift
-    DINA_CURRICULUM_START=0.5 DINA_PLANT_MODE=native DINA_NUM_PLANTS=32 \
-        "$PY" -m projects.exl_50u.dina_control.train \
-            --profile medium --seed 0 --run-tag "$tag" --num-iters 10 \
-            --physics-dr off --start-ms 700 --horizon 200,200 --curriculum fixed \
-            --target-mode mixed --ip-rate-max "$RATE" "$@"
-}
-
-FROM="${CAMPAIGN_FROM:-all}"
-
-if [[ "$FROM" == "all" ]]; then
-echo "===== $(date -Is) S0 ====="
-DINA_PLANT_MODE=surrogate "$PY" -m projects.exl_50u.dina_control.smoke_pipeline --tier s0
-
-echo "===== $(date -Is) S1+ ====="
-DINA_PLANT_MODE=native DINA_NUM_PLANTS=4 \
-    "$PY" -m projects.exl_50u.dina_control.smoke_pipeline --tier s1 --keep
-DINA_CURRICULUM_START=0.5 DINA_PLANT_MODE=native DINA_NUM_PLANTS=4 \
-    "$PY" -m projects.exl_50u.dina_control.train \
-        --profile smoke-dina --seed 0 --run-tag s1_residual --num-iters 2 \
-        --residual pid --physics-dr off --start-ms 700 --horizon 200,200 --curriculum fixed
-DINA_CURRICULUM_START=0.5 DINA_PLANT_MODE=native DINA_NUM_PLANTS=4 \
-    "$PY" -m projects.exl_50u.dina_control.train \
-        --profile smoke-dina --seed 0 --run-tag s1_bias --num-iters 2 \
-        --init-cs-v -300 --physics-dr off --start-ms 700 --horizon 200,200 --curriculum fixed
-
-echo "===== $(date -Is) M0 ====="
-"$PY" -m projects.exl_50u.dina_control.probes
-RATE="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["ip_rate_max_kA_per_ms"])' "$LOGDIR/pid_gains.json")"
-METHOD_A="$("$PY" -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["method_a"]))' "$LOGDIR/pid_gains.json")"
-GAINS="$LOGDIR/pid_gains.json"
+if should_run s0; then
+    banner S0
+    DINA_PLANT_MODE=surrogate "$PY" -m projects.exl_50u.dina_control.smoke_pipeline --tier s0
 fi
 
-if [[ "$FROM" == "m1" ]]; then
-    echo "===== $(date -Is) resume at M1 ====="
-    RATE="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["ip_rate_max_kA_per_ms"])' "$LOGDIR/pid_gains.json")"
-    METHOD_A="$("$PY" -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["method_a"]))' "$LOGDIR/pid_gains.json")"
-    GAINS="$LOGDIR/pid_gains.json"
+if should_run s1; then
+    banner S1
+    DINA_PLANT_MODE=native DINA_NUM_PLANTS=4 \
+        "$PY" -m projects.exl_50u.dina_control.smoke_pipeline --tier s1 --keep
 fi
 
-echo "===== $(date -Is) M1-A/B/C ====="
-if [[ "$METHOD_A" == "1" ]]; then
-    train_m1 m1a --residual pid --pid-gains "$GAINS"
-else
-    echo "M0-PID had no passing gain; skipping method A"
-fi
-train_m1 m1b --init-cs-v -300
-RUN_A="$(latest_run m1a)"
-RUN_B="$(latest_run m1b)"
-if [[ -n "${RUN_A:-}" ]] && ! "$PY" -m projects.exl_50u.dina_control.stage_gate --stage m1 --progress "$(progress_of "$RUN_A")"; then
-    A_OK=0
-else
-    A_OK=1
-fi
-if [[ -z "${RUN_A:-}" ]]; then
-    A_OK=0
-fi
-if ! "$PY" -m projects.exl_50u.dina_control.stage_gate --stage m1 --progress "$(progress_of "$RUN_B")"; then
-    B_OK=0
-else
-    B_OK=1
-fi
-
-if [[ "$A_OK" == "0" && "$B_OK" == "0" ]]; then
-    echo "===== $(date -Is) widened retry ====="
-    if [[ "$METHOD_A" == "1" ]]; then
-        train_m1 m1a_wide --residual pid --pid-gains "$GAINS" --residual-scale 400,40,30,30,60,60
-        RUN_A="$(latest_run m1a_wide)"
-        if "$PY" -m projects.exl_50u.dina_control.stage_gate --stage m1 --progress "$(progress_of "$RUN_A")"; then
-            A_OK=1
-        fi
-    fi
-    if [[ "$A_OK" == "0" ]]; then
-        train_m1 m1b_wide --init-cs-v -450
-        RUN_B="$(latest_run m1b_wide)"
-        if "$PY" -m projects.exl_50u.dina_control.stage_gate --stage m1 --progress "$(progress_of "$RUN_B")"; then
-            B_OK=1
-        fi
-    fi
-fi
-
-if [[ "$A_OK" == "0" && "$B_OK" == "0" ]]; then
-    echo "===== $(date -Is) behavior clone fallback; stop ====="
-    "$PY" -m projects.exl_50u.dina_control.behavior_clone --model-path "$POLICY_0714" --port 5560 || true
-    exit 1
-fi
-
-if [[ "$A_OK" == "1" && "$B_OK" == "1" ]]; then
-    WINNER="$("$PY" -m projects.exl_50u.dina_control.stage_gate --stage pick --progress "$(progress_of "$RUN_A")" --progress-b "$(progress_of "$RUN_B")")"
-elif [[ "$A_OK" == "1" ]]; then
-    WINNER="A"
-else
-    WINNER="B"
-fi
-echo "winner=$WINNER"
-if [[ "$WINNER" == "A" ]]; then
-    WIN_RUN="$RUN_A"
-    if [[ "$WIN_RUN" == *wide* ]]; then
-        PRIOR=(--residual pid --pid-gains "$GAINS" --residual-scale 400,40,30,30,60,60)
+if should_run m0; then
+    banner "M0 teacher probes"
+    DINA_PLANT_MODE=native "$PY" - <<PY
+from projects.exl_50u.dina_control.default_ray import native_start
+native_start(5560, $NUM_PLANTS)
+PY
+    "$PY" -m projects.exl_50u.dina_control.probes --ports "5560-$((5560 + NUM_PLANTS - 1))" \
+        --out "$LOGDIR/m0_summary.json"
+    banner "M0 behaviour cloning"
+    if "$PY" -m projects.exl_50u.dina_control.bc_pretrain --out "$LOGDIR/bc" \
+            --ports "5560-$((5560 + NUM_PLANTS - 1))"; then
+        echo ok > "$LOGDIR/bc_ok"
     else
-        PRIOR=(--residual pid --pid-gains "$GAINS")
-    fi
-else
-    WIN_RUN="$RUN_B"
-    if [[ "$WIN_RUN" == *wide* ]]; then
-        PRIOR=(--init-cs-v -450)
-    else
-        PRIOR=(--init-cs-v -300)
+        rm -f "$LOGDIR/bc_ok"
+        echo "BC 未通过验收，跳过 M1''-BC"
     fi
 fi
+RATE="$(json_get "$LOGDIR/m0_summary.json" "['ip_rate_max_kA_per_ms']" 2>/dev/null || echo 1.3)"
+TEACHER_ARGS=(--residual teacher)
+GATE_ARGS=()
 
-echo "===== $(date -Is) M1-C reference ====="
-if [[ "$WINNER" == "A" ]]; then
-    train_m1 m1c --obs-version v1 --obs-blocks "" --target-mode table --residual pid --pid-gains "$GAINS"
-else
-    train_m1 m1c --obs-version v1 --obs-blocks "" --target-mode table "${PRIOR[@]}"
+if should_run m1; then
+    banner "M1''-C reference (v1 observation, table target, teacher residual)"
+    train_stage m1c 10 --obs-version v1 --target-mode table --ip-rate-max "$RATE" "${TEACHER_ARGS[@]}"
+    RUN_C="$(latest_run m1c)"
+    eval_stage "$RUN_C" "$LOGDIR/m1c_val.csv" val 200 3
+    banner "Teacher episodes for the gate"
+    "$PY" -m projects.exl_50u.dina_control.evaluate_suite --profile medium --plant-mode off \
+        --teacher --split val --max-steps 200 --limit 3 \
+        --ports "5560-$((5560 + NUM_PLANTS - 1))" --out "$LOGDIR/teacher_val.csv"
+
+    banner "M1''-T teacher residual"
+    train_stage m1t 10 --obs-version v2 --target-mode mixed --ip-rate-max "$RATE" "${TEACHER_ARGS[@]}"
+    RUN_T="$(latest_run m1t)"
+    eval_stage "$RUN_T" "$LOGDIR/m1t_val.csv" val 200 3
+    T_OK=0
+    "$PY" -m projects.exl_50u.dina_control.stage_gate --stage m1 \
+        --progress "$(progress_of "$RUN_T")" --reference "$(progress_of "$RUN_C")" \
+        --episodes "$LOGDIR/m1t_val.csv" --ref-episodes "$LOGDIR/m1c_val.csv" \
+        --teacher-episodes "$LOGDIR/teacher_val.csv" && T_OK=1 || true
+
+    BC_OK=0
+    if [[ -f "$LOGDIR/bc_ok" ]]; then
+        banner "M1''-BC distilled student"
+        train_stage m1bc 10 --obs-version v2 --target-mode mixed --ip-rate-max "$RATE" \
+            --init-from-bc "$LOGDIR/bc/student.pt"
+        RUN_BC="$(latest_run m1bc)"
+        eval_stage "$RUN_BC" "$LOGDIR/m1bc_val.csv" val 200 3
+        "$PY" -m projects.exl_50u.dina_control.stage_gate --stage m1 \
+            --progress "$(progress_of "$RUN_BC")" --reference "$(progress_of "$RUN_C")" \
+            --episodes "$LOGDIR/m1bc_val.csv" --ref-episodes "$LOGDIR/m1c_val.csv" \
+            --teacher-episodes "$LOGDIR/teacher_val.csv" && BC_OK=1 || true
+    fi
+    if [[ "$T_OK" == 0 && "$BC_OK" == 0 ]]; then
+        banner "M1'' 两种方式都未通过，停止（见 训练说明.md 的回退方案）"
+        exit 1
+    fi
+    if [[ "$T_OK" == 1 && "$BC_OK" == 1 ]]; then
+        WINNER="$("$PY" -m projects.exl_50u.dina_control.stage_gate --stage pick \
+            --progress "$(progress_of "$RUN_T")" --progress-b "$(progress_of "$RUN_BC")" \
+            --episodes "$LOGDIR/m1t_val.csv" --other-episodes "$LOGDIR/m1bc_val.csv")"
+    elif [[ "$T_OK" == 1 ]]; then WINNER=A; else WINNER=B; fi
+    if [[ "$WINNER" == A ]]; then echo "$RUN_T" > "$LOGDIR/winner_run"; echo teacher > "$LOGDIR/winner_kind"
+    else echo "$RUN_BC" > "$LOGDIR/winner_run"; echo bc > "$LOGDIR/winner_kind"; fi
+    echo "winner=$(cat "$LOGDIR/winner_kind") $(cat "$LOGDIR/winner_run")"
 fi
-RUN_C="$(latest_run m1c)"
-"$PY" -m projects.exl_50u.dina_control.stage_gate --stage m1 \
-    --progress "$(progress_of "$WIN_RUN")" --reference "$(progress_of "$RUN_C")"
 
-echo "===== $(date -Is) continuation to 30 ====="
-CKPT="$(checkpoint_of "$WIN_RUN")"
-DINA_INITIAL_CHECKPOINT="$CKPT" DINA_CURRICULUM_START=0.5 DINA_PLANT_MODE=native DINA_NUM_PLANTS=32 \
-    "$PY" -m projects.exl_50u.dina_control.train \
-        --profile medium --seed 0 --run-tag m1cont --num-iters 20 \
-        --physics-dr off --start-ms 700 --horizon 200,200 --curriculum fixed \
-        --target-mode mixed --ip-rate-max "$RATE" "${PRIOR[@]}"
-RUN_CONT="$(latest_run m1cont)"
-DINA_PLANT_MODE=off "$PY" -m projects.exl_50u.dina_control.evaluate_suite \
-    --split val --checkpoint "$(checkpoint_of "$RUN_CONT")" --plant-mode off \
-    --profile medium --out "$LOGDIR/cont_val.csv"
-"$PY" -m projects.exl_50u.dina_control.stage_gate --stage cont \
-    --progress "$(progress_of "$RUN_CONT")" --episodes "$LOGDIR/cont_val.csv"
+WIN_KIND="$(cat "$LOGDIR/winner_kind" 2>/dev/null || echo teacher)"
+if [[ "$WIN_KIND" == teacher ]]; then PRIOR=(--residual teacher); else PRIOR=(); fi
 
-echo "===== $(date -Is) M2 ====="
-unset DINA_INITIAL_CHECKPOINT
-DINA_CURRICULUM_START=0.5 DINA_PLANT_MODE=native DINA_NUM_PLANTS=32 \
-    "$PY" -m projects.exl_50u.dina_control.train \
-        --profile medium --seed 0 --run-tag m2 --num-iters 30 \
-        --physics-dr off --start-ms 700 --horizon 200,200 --curriculum fixed \
-        --target-mode table --ip-rate-max "$RATE" "${PRIOR[@]}"
-RUN_M2="$(latest_run m2)"
-DINA_PLANT_MODE=off "$PY" -m projects.exl_50u.dina_control.evaluate_suite \
-    --split grid --checkpoint "$(checkpoint_of "$RUN_CONT")" --plant-mode off \
-    --profile medium --out "$LOGDIR/cont_grid.csv"
-DINA_PLANT_MODE=off "$PY" -m projects.exl_50u.dina_control.evaluate_suite \
-    --split grid --checkpoint "$(checkpoint_of "$RUN_M2")" --plant-mode off \
-    --profile medium --out "$LOGDIR/m2_grid.csv"
-"$PY" -m projects.exl_50u.dina_control.stage_gate --stage m2 \
-    --episodes "$LOGDIR/m2_grid.csv" --other-episodes "$LOGDIR/cont_grid.csv"
-
-echo "===== $(date -Is) M3 ====="
-unset DINA_CURRICULUM_START DINA_INITIAL_CHECKPOINT
-DINA_PLANT_MODE=native DINA_NUM_PLANTS=32 \
-    "$PY" -m projects.exl_50u.dina_control.train \
-        --profile medium --seed 0 --run-tag m3 --num-iters 40 \
-        --physics-dr client,vs_pid --start-ms 660,680,700,720,740 --horizon 200,500 \
-        --curriculum perf --target-mode mixed --ip-rate-max "$RATE" "${PRIOR[@]}"
-RUN_M3="$(latest_run m3)"
-DINA_PLANT_MODE=off "$PY" -m projects.exl_50u.dina_control.evaluate_suite \
-    --split val --checkpoint "$(checkpoint_of "$RUN_M3")" --plant-mode off \
-    --profile medium --out "$LOGDIR/m3_val.csv"
-"$PY" -m projects.exl_50u.dina_control.stage_gate --stage m3 \
-    --progress "$(progress_of "$RUN_M3")" --episodes "$LOGDIR/m3_val.csv"
-
-if [[ ! -f "$LOGDIR/APPROVE_FULL" ]]; then
-    echo "===== $(date -Is) M3 passed; waiting for APPROVE_FULL. Full training not started. ====="
-    exit 0
+if should_run cont; then
+    banner "Continuation to 30 iterations"
+    WIN_RUN="$(cat "$LOGDIR/winner_run")"
+    DINA_INITIAL_CHECKPOINT="$(checkpoint_of "$WIN_RUN")" \
+        train_stage m1cont 20 --obs-version v2 --target-mode mixed --ip-rate-max "$RATE" "${PRIOR[@]}"
+    RUN_CONT="$(latest_run m1cont)"
+    eval_stage "$RUN_CONT" "$LOGDIR/cont_val.csv" val 0 0
+    eval_stage "$RUN_CONT" "$LOGDIR/cont_grid.csv" grid 500 0
+    "$PY" -m projects.exl_50u.dina_control.stage_gate --stage cont \
+        --progress "$(progress_of "$RUN_CONT")" --episodes "$LOGDIR/cont_val.csv"
 fi
-echo "APPROVE_FULL is present, but this plan stops before the 5x20h run."
-exit 0
+
+if should_run m2; then
+    banner "M2 table-target control"
+    if [[ "$WIN_KIND" == bc ]]; then PRIOR_M2=(--init-from-bc "$LOGDIR/bc/student.pt"); else PRIOR_M2=("${PRIOR[@]}"); fi
+    train_stage m2 30 --obs-version v2 --target-mode table --ip-rate-max "$RATE" "${PRIOR_M2[@]}"
+    RUN_M2="$(latest_run m2)"
+    eval_stage "$RUN_M2" "$LOGDIR/m2_grid.csv" grid 500 0
+    "$PY" -m projects.exl_50u.dina_control.stage_gate --stage m2 \
+        --episodes "$LOGDIR/m2_grid.csv" --other-episodes "$LOGDIR/cont_grid.csv"
+fi
+
+if should_run m3; then
+    banner "M3 full setting (perf curriculum, physics DR incl. dina overrides, multi-start, 500 steps)"
+    if [[ "$WIN_KIND" == bc ]]; then PRIOR_M3=(--init-from-bc "$LOGDIR/bc/student.pt"); else PRIOR_M3=("${PRIOR[@]}"); fi
+    DINA_PLANT_MODE=native "$PY" -m projects.exl_50u.dina_control.train \
+        --profile medium --seed 0 --num-plants "$NUM_PLANTS" --run-tag m3 --num-iters 40 \
+        --obs-version v2 --target-mode mixed --ip-rate-max "$RATE" \
+        --physics-dr client,vs_pid,dina --start-ms 660,680,700,720,740 \
+        --curriculum perf --horizon 200,500 "${PRIOR_M3[@]}"
+    RUN_M3="$(latest_run m3)"
+    eval_stage "$RUN_M3" "$LOGDIR/m3_val.csv" val 0 0
+    "$PY" -m projects.exl_50u.dina_control.stage_gate --stage m3 \
+        --progress "$(progress_of "$RUN_M3")" --episodes "$LOGDIR/m3_val.csv"
+fi
+
+if should_run full; then
+    if [[ ! -f "$LOGDIR/APPROVE_FULL" ]]; then
+        banner "M1–M3 已通过。人工确认后执行：touch $LOGDIR/APPROVE_FULL，再用 START_AT=full 续跑"
+        exit 0
+    fi
+    banner "Full training (about 20 h per run)"
+    if [[ "$WIN_KIND" == bc ]]; then PRIOR_FULL=(--init-from-bc "$LOGDIR/bc/student.pt"); else PRIOR_FULL=("${PRIOR[@]}"); fi
+    for seed in 0 1 2 3 4; do
+        DINA_PLANT_MODE=native "$PY" -m projects.exl_50u.dina_control.train --require-clean \
+            --profile full --seed "$seed" --num-plants "$NUM_PLANTS" --run-tag main \
+            --obs-version v2 --target-mode mixed --ip-rate-max "$RATE" \
+            --physics-dr client,vs_pid,dina --start-ms 660,680,700,720,740 \
+            --curriculum perf --horizon 200,500 "${PRIOR_FULL[@]}"
+    done
+    for seed in 0 1 2 3 4; do
+        DINA_PLANT_MODE=native "$PY" -m projects.exl_50u.dina_control.train --require-clean \
+            --profile full --seed "$seed" --num-plants "$NUM_PLANTS" --run-tag b1 \
+            --obs-version v1 --target-mode table --physics-dr off --start-ms 700 \
+            --curriculum off --horizon 200,200 --residual teacher
+    done
+    banner "campaign done"
+fi

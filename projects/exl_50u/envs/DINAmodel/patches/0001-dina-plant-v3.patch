@@ -1,0 +1,271 @@
+From 49ac25b6341856c2e6332a0aab531bea42acf900 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Thu, 8 Oct 2026 05:42:32 +0000
+Subject: [PATCH] =?UTF-8?q?plant=5Fserver=EF=BC=9A=E7=8B=AC=E7=AB=8B?=
+ =?UTF-8?q?=E5=B7=A5=E4=BD=9C=E7=9B=AE=E5=BD=95=E3=80=81RESET=20=E6=97=B6?=
+ =?UTF-8?q?=E7=9A=84=20dina=5Foverrides=20=E7=89=A9=E7=90=86=E9=9A=8F?=
+ =?UTF-8?q?=E6=9C=BA=E5=8C=96=E4=B8=8E=20PF3/PF4=20=E6=8E=A5=E9=80=9A?=
+ =?UTF-8?q?=E5=BC=80=E5=85=B3?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 会话工作目录改为 DINA_PLANT_WORK_DIR/run_<pid>，不再读取 DINA_RUN_DIR（FusionControl 用该变量表示训练结果目录，旧逻辑会在 RESET 时删除它）
+- 新增 RESET 参数 dina_overrides（te_scale/ne_scale/eccd_scale/q_threshold），在 dina.init() 前改写会话 dina_data.dat
+- 新增 RESET 参数 pf34_connect/pf34_res_ohm：只在会话副本中把 pfres 的 PF3/PF4 电阻改为真实值；校准与实验回放保持断开
+- 新增 python/exl-50U/README_RL_plant.md：编译、多起点检查点、plant 协议与 RESET 参数
+---
+ python/exl-50U/README_RL_plant.md |  83 ++++++++++++++++++++++++
+ python/exl-50U/plant_server.py    | 104 ++++++++++++++++++++++++++++--
+ 2 files changed, 183 insertions(+), 4 deletions(-)
+ create mode 100644 python/exl-50U/README_RL_plant.md
+
+diff --git a/python/exl-50U/README_RL_plant.md b/python/exl-50U/README_RL_plant.md
+new file mode 100644
+index 0000000..94a0b32
+--- /dev/null
++++ b/python/exl-50U/README_RL_plant.md
+@@ -0,0 +1,83 @@
++# DINA 侧：为 RL 训练准备 plant
++
++本文说明 FusionControl（仓库 `meng-wiki/DINARL`）训练 RL 控制器时，DINA 这一侧需要做的准备：编译、生成检查点、启动 plant、RESET 参数。完整的训练与测试流程见 FusionControl 仓库中的 `projects/exl_50u/dina_control/测试说明.md` 和 `训练说明.md`。
++
++## 1. 目录约定
++
++两个仓库要并列放在同一个父目录下：
++
++```
++work/
++├── DINA/            # git clone https://github.com/meng-wiki/DINA.git DINA
++└── FusionControl/   # git clone https://github.com/meng-wiki/DINARL.git FusionControl
++```
++
++FusionControl 默认会到 `../DINA` 查找本仓库。如果不想用这个布局，可以设置环境变量 `DINA_ROOT` 指向 DINA 仓库的根目录。
++
++## 2. 编译
++
++依赖：`gfortran`、`make`、`gcc`。Ubuntu 上可以这样安装：
++
++```bash
++sudo apt-get install -y gfortran make gcc
++```
++
++仓库已经提交了编好的 `python/core/libdina.so`，**一般不需要重新编译**。
++
++如果确实需要重新编译（比如修改了 Fortran 源码），在 DINA 根目录执行：
++
++```bash
++FC=gfortran make -C src/scenario dina_99.a
++FC=gfortran CFLAGS="-fPIC -w -std=gnu17" make -C src/controllers/kmc kmc.a
++bash python/core/build_libdina.sh
++```
++
++- 在 4 核云主机上，上面三步完整编译一遍约 25 秒（2026-10-08 实测）。
++- 重新编译会覆盖已经纳入版本管理的 `libdina.so`，DINA 工作区因此会出现未提交改动，这时 FusionControl 的 `train.py --require-clean` 会拒绝开训。所以重新编译后，要么提交新的 `libdina.so`，要么改回原文件。
++- `run_checkpoint.sh` 会根据文件修改时间自动判断要不要重编。刚 `git clone` 下来的仓库，文件修改时间是随机的，可能被误判为需要重编。如果不需要重编，请加上 `EXL50U_REBUILD_LIBDINA=0`。
++
++## 3. 生成 RL 用的检查点（多起点）
++
++```bash
++cd DINA/python/exl-50U
++EXL50U_REBUILD_LIBDINA=0 ./prepare_plant_checkpoints.sh 660,680,700,720,740
++```
++
++- **炮号**：五炮（14488、14793、14794、14795、14079）依次**串行**运行。每炮都用实验反演电压开环从 t = 0 跑到"最晚时刻 + 5 ms"，一次运行写出所有请求时刻的检查点。
++- **输出位置**：`python/runs/exl-50U/run_<shot>_full/checkpoint_<ms>ms/{equil.txt, vs_pid_state.json}`。同一目录下还有 plant 每次 RESET 时要复制的模板文件：`dina_data.dat`、`scr_data.dat`、`volt.dat`、`pf_turns.dat`、`control_init_1.dat`。`python/runs/` 不纳入版本管理。
++- **耗时**：按 Phase D 每步约 1 s 估算，每炮约 10–15 分钟，五炮串行约 1 小时。如果想并行，可以每炮单独在后台运行一个 `./run_checkpoint.sh <shot> 660,680,700,720,740`。**【需在训练机上实测并记录】**
++- **通过判据**：每个 `checkpoint_<ms>ms/` 下都有 `equil.txt` 和 `vs_pid_state.json`；`equil.txt` 第一行的 tt 与请求时刻相差不超过 3 ms（`archive_checkpoint` 会自动检查，不满足时报错退出）。
++
++## 4. plant 服务（`plant_server.py`）
++
++FusionControl 在本机模式下用下面的命令启动多个 plant 进程，每个端口一个：
++
++```bash
++python plant_server.py --host 127.0.0.1 --port 5560 --checkpoint-ms 700
++```
++
++协议依次是 `INIT`、`RESET <json>`、`STEP <11 路电压>`、`EXIT`。plant 会为每个 TCP 连接 fork 一个子进程，所以每次 RESET 都必须重新连接。
++
++### 4.1 工作目录（重要）
++
++- 每个会话的工作目录是 `$DINA_PLANT_WORK_DIR/run_<pid>`，默认 `/tmp/dina_plant_work/run_<pid>`。**每次 RESET 都会把这个目录整个删除后重建。**
++- **不再读取 `DINA_RUN_DIR`。** FusionControl 用这个变量名表示训练结果目录。旧版本 plant 会把它当成工作目录，并在 RESET 时删除，从而误删训练结果。
++
++### 4.2 RESET 参数
++
++| 键 | 类型 | 说明 |
++|---|---|---|
++| `shot` | int | 14488 / 14793 / 14794 / 14795 / 14079 |
++| `checkpoint_ms` | int | 起始时刻，对应 `checkpoint_<ms>ms/` 目录 |
++| `vs_pid_scale` | dict | 对 VS PID 增益的倍数，例如 `{"kp": 1.1, "kd": 0.9}` |
++| `dina_overrides` | dict | 物理域随机化，在 `dina.init()` 之前改写会话里的 `dina_data.dat`：`te_scale`、`ne_scale`、`eccd_scale` 分别对 `fixed_te`、`fixed_ne`、`eccd` 表中的值乘以倍数；`q_threshold` 直接替换。这些段每次初始化都会由 `python/core/dina_standalone_init.f:311-588` 重新读入；检查点 `equil.txt` 只保存平衡状态（`src/scenario/sh.f:952-1022`） |
++| `pf34_connect` | bool | 把 PF3/PF4 接回电路，即把 pfres 表中这两路的电阻从 1e10 Ω/N² 改为真实值。默认 `false`，也就是保持校准时的断开状态 |
++| `pf34_res_ohm` | float | PF3/PF4 的真实电阻（SI），默认 0.00277 Ω（`gen_full_inputs.PF_RES_OHM[3:5]`，23 匝） |
++| `variant` | str | 物理变体目录 `shots/<shot>/variants/<v>/`。目前没有提供任何变体，改用 `dina_overrides` 做随机化 |
++
++### 4.3 PF3/PF4 说明
++
++- **实验和模拟器校准中 PF3/PF4 是断开的**（`gen_full_inputs.py:245-256`：电阻设为 1e10 Ω/N²，`volt.dat` 中这两列为 0）。这一点**不要改动**。
++- **RL 训练时由 FusionControl 默认接通**：通过 RESET 参数 `pf34_connect: true`，只改写当前会话的 `dina_data.dat` 副本，不影响校准和实验回放。
++- 接通以后，即使给 0 V，这两路线圈也会作为短路回路感应出电流，等离子体的响应会和校准时不同。教师策略（v1）是在断开的条件下训练出来的。
++- 电压限幅在 FusionControl 一侧，默认 ±172 V（`DINA_PF34_VLIM` 可调）。依据是：14079 实验中 `PS3/4_UOUT` 达到 −159 V；PF3–PF6 匝数相同（23 匝）、截面相同。**电源的额定值仓库中没有记录，需要确认。**
+diff --git a/python/exl-50U/plant_server.py b/python/exl-50U/plant_server.py
+index 568242a..4ae44b4 100755
+--- a/python/exl-50U/plant_server.py
++++ b/python/exl-50U/plant_server.py
+@@ -28,6 +28,11 @@ DEFAULT_SHOT = 14795
+ DEFAULT_CHECKPOINT_MS = 700
+ N_DRIVE = 11
+ N_PF = 13
++# PF3/PF4 (circuits 4/5): EXL-50U experiment and calibration keep them open
++# (gen_full_inputs.DISCONNECT_WINDOWS). RL training may reconnect them with the
++# real resistance below via RESET {"pf34_connect": true}.
++PF34_RES_OHM_DEFAULT = 0.00277   # gen_full_inputs.PF_RES_OHM[3:5]
++PF34_TURNS = 23                  # gen_full_inputs.N_TURNS_FULL[3:5]
+ TEMPLATE_FILES = (
+     "dina_data.dat",
+     "scr_data.dat",
+@@ -134,7 +139,88 @@ def link_imp_data(run_dir: Path, imp_src: Path) -> None:
+     imp_dst.symlink_to(imp_src.resolve())
+ 
+ 
+-def prepare_run_dir(shot: int, checkpoint_ms: int, variant: str | None = None) -> Path:
++def plant_work_dir() -> Path:
++    """Per-session scratch directory. It is wiped on every RESET.
++
++    DINA_PLANT_WORK_DIR is a parent directory; each forked session gets its own
++    run_<pid> below it. DINA_RUN_DIR is deliberately ignored: FusionControl uses
++    that name for the training results directory.
++    """
++    base = os.environ.get("DINA_PLANT_WORK_DIR", "").strip() or "/tmp/dina_plant_work"
++    return Path(base) / f"run_{os.getpid()}"
++
++
++def _section_index(lines: list[str], key: str) -> int:
++    for i, line in enumerate(lines):
++        parts = line.split()
++        if parts and parts[0] == key:
++            return i
++    raise KeyError(f"dina_data.dat 缺少 {key} 段")
++
++
++def _scale_table(lines: list[str], key: str, header_lines: int, factor: float) -> None:
++    """Scale the value column of a (t, v) table section in place.
++
++    fixed_te: flag, n, rows        -> header_lines = 1 (after the flag)
++    fixed_ne: flag, zeff, imp_z, n -> header_lines = 3
++    eccd:     n, rows              -> header_lines = 0 (no flag line)
++    """
++    i = _section_index(lines, key)
++    if header_lines > 0:
++        flag = int(float(lines[i + 1].split()[0]))
++        if flag != 1:
++            return
++        n_idx = i + 1 + header_lines
++    else:
++        n_idx = i + 1
++    n = int(float(lines[n_idx].split()[0]))
++    for k in range(n_idx + 1, n_idx + 1 + n):
++        t, v = (float(x) for x in lines[k].split()[:2])
++        lines[k] = f"{t:.6e}   {v * factor:.6e}"
++
++
++def _connect_pf34(lines: list[str], res_ohm: float) -> None:
++    """Replace the PF3/PF4 entries of every pfres row with the real resistance."""
++    i = _section_index(lines, "n_t")
++    n = int(float(lines[i + 1].split()[0]))
++    r_turn = float(res_ohm) / float(PF34_TURNS) ** 2
++    for k in range(i + 3, i + 3 + n):
++        cols = lines[k].split()
++        cols[4] = f"{r_turn:.6e}"
++        cols[5] = f"{r_turn:.6e}"
++        lines[k] = "  ".join(cols)
++
++
++def apply_dina_overrides(path: Path, overrides: dict | None = None,
++                         pf34_connect: bool = False,
++                         pf34_res_ohm: float = PF34_RES_OHM_DEFAULT) -> None:
++    """Rewrite the session copy of dina_data.dat before dina.init().
++
++    Every section touched here is parsed by dina_standalone_init.f on each init,
++    after which read_equil restores only the equilibrium. Supported keys:
++    te_scale, ne_scale, eccd_scale (multiply table values), q_threshold (value).
++    """
++    ov = dict(overrides or {})
++    if not ov and not pf34_connect:
++        return
++    lines = path.read_text().splitlines()
++    if "te_scale" in ov:
++        _scale_table(lines, "fixed_te", 1, float(ov["te_scale"]))
++    if "ne_scale" in ov:
++        _scale_table(lines, "fixed_ne", 3, float(ov["ne_scale"]))
++    if "eccd_scale" in ov:
++        _scale_table(lines, "eccd", 0, float(ov["eccd_scale"]))
++    if "q_threshold" in ov:
++        i = _section_index(lines, "q_threshold")
++        lines[i + 1] = f"{float(ov['q_threshold']):.6e}"
++    if pf34_connect:
++        _connect_pf34(lines, pf34_res_ohm)
++    path.write_text("\n".join(lines) + "\n")
++
++
++def prepare_run_dir(shot: int, checkpoint_ms: int, variant: str | None = None,
++                    dina_overrides: dict | None = None, pf34_connect: bool = False,
++                    pf34_res_ohm: float = PF34_RES_OHM_DEFAULT) -> Path:
+     paths = shot_paths(shot, checkpoint_ms, variant)
+     template = paths["template"]
+     ckpt = paths["ckpt"]
+@@ -146,7 +232,7 @@ def prepare_run_dir(shot: int, checkpoint_ms: int, variant: str | None = None) -
+             f"炮 {shot} 缺少 {checkpoint_ms} ms 存点: {equil}\n"
+             f"先跑: ./run_checkpoint.sh {shot} {checkpoint_ms}"
+         )
+-    work = Path(os.environ.get("DINA_RUN_DIR", f"/tmp/dina_run_{os.getpid()}"))
++    work = plant_work_dir()
+     if work.exists():
+         shutil.rmtree(work)
+     work.mkdir(parents=True)
+@@ -154,6 +240,8 @@ def prepare_run_dir(shot: int, checkpoint_ms: int, variant: str | None = None) -
+         src = template / name
+         if src.is_file():
+             shutil.copy2(src, work / name)
++    apply_dina_overrides(work / "dina_data.dat", dina_overrides,
++                         pf34_connect=pf34_connect, pf34_res_ohm=pf34_res_ohm)
+     shutil.copy2(equil, work / "equil.txt")
+     pid_src = ckpt / "vs_pid_state.json"
+     if pid_src.is_file():
+@@ -230,7 +318,9 @@ class PlantSession:
+         self.checkpoint_ms_active = int(checkpoint_ms)
+ 
+     def reset(self, shot: int, checkpoint_ms: int | None = None,
+-              variant: str | None = None, vs_pid_scale: dict | None = None) -> dict:
++              variant: str | None = None, vs_pid_scale: dict | None = None,
++              dina_overrides: dict | None = None, pf34_connect: bool = False,
++              pf34_res_ohm: float | None = None) -> dict:
+         if self.reset_done:
+             raise RuntimeError(
+                 "同一连接不能二次 RESET；客户端需重连后再 RESET")
+@@ -238,7 +328,10 @@ class PlantSession:
+             raise ValueError(f"不支持的炮号 {shot}，可选 {SUPPORTED_SHOTS}")
+         ckpt_ms = int(checkpoint_ms or self.checkpoint_ms)
+         self.checkpoint_ms_active = ckpt_ms
+-        work = prepare_run_dir(shot, ckpt_ms, variant)
++        work = prepare_run_dir(
++            shot, ckpt_ms, variant, dina_overrides=dina_overrides,
++            pf34_connect=bool(pf34_connect),
++            pf34_res_ohm=PF34_RES_OHM_DEFAULT if pf34_res_ohm is None else float(pf34_res_ohm))
+         os.chdir(work)
+         sys.path.insert(0, str(CORE_DIR if _plant_root() is None
+                                else _plant_root() / "python" / "core"))
+@@ -320,6 +413,9 @@ def handle_session(conn: socket.socket, checkpoint_ms: int, suppress_output: boo
+                     checkpoint_ms=params.get("checkpoint_ms"),
+                     variant=params.get("variant"),
+                     vs_pid_scale=params.get("vs_pid_scale"),
++                    dina_overrides=params.get("dina_overrides"),
++                    pf34_connect=bool(params.get("pf34_connect", False)),
++                    pf34_res_ohm=params.get("pf34_res_ohm"),
+                 )
+                 _send_line(conn, json.dumps(obs))
+             except Exception as exc:
+-- 
+2.43.0
+

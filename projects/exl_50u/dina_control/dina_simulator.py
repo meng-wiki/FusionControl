@@ -9,8 +9,10 @@ from typing import Any, Dict, Optional, Sequence
 import numpy as np
 
 from .curriculum import horizon_for
-from .default_ray import ACTION_MAX, ACTION_MIN, zero_volt_action
-from .obs_v2 import DEFAULT_BLOCKS, compose_v2, load_ipf_scale, obs_dim
+from .default_ray import (
+    ACTION_MAX, ACTION_MIN, PF34_PAIR, pf34_enabled, pf34_res_ohm, zero_volt_action,
+)
+from .obs_v2 import DEFAULT_BLOCKS, compose_v2, dead_coils, load_ipf_scale, obs_dim
 from .references import (
     TEST_SHOT, TRAIN_SHOTS, ReferenceBook, TargetParams, apply_ramp_limits,
 )
@@ -248,8 +250,13 @@ class DinaSimulator(_GymBase):
         if isinstance(blocks, str):
             blocks = [part.strip() for part in blocks.split(",") if part.strip()]
         self.obs_blocks = tuple(blocks)
+        # PF3/PF4: open in the experiment and in calibration, connected for RL by default.
+        self.pf34_enabled = pf34_enabled(cfg.get("pf34_enabled"))
+        self.pf34_res_ohm = float(cfg.get("pf34_res_ohm") or pf34_res_ohm())
+        self.dead_pairs = () if self.pf34_enabled else (PF34_PAIR,)
+        self.skip_coils = dead_coils(self.pf34_enabled)
         if self.obs_version == "v2":
-            self.observation_dim = obs_dim(self.obs_blocks)
+            self.observation_dim = obs_dim(self.obs_blocks, pf34=self.pf34_enabled)
         else:
             self.observation_dim = 8
         self.action_dim = int(cfg.get("action_dim", 6))
@@ -313,6 +320,8 @@ class DinaSimulator(_GymBase):
         self._act_fifo: deque = deque()
         self.residual = dict(cfg.get("residual") or {"enabled": False})
         self._pid = None
+        self._teacher = None
+        self._last_obs_v1 = np.zeros(8, dtype=np.float32)
         self.prev_action = np.zeros(self.action_dim, dtype=float)
         self._delayed_meas = np.zeros(4, dtype=float)
         self._last_raw: Dict[str, Any] = {}
@@ -462,6 +471,14 @@ class DinaSimulator(_GymBase):
         names = list(spec.get("variant_names") or [])
         if spec.get("variants", False) and names:
             out["variant"] = str(rng.choice(np.asarray(names)))
+        if spec.get("dina", False):
+            # Transport parameters re-read from dina_data.dat at every plant RESET.
+            out["dina_overrides"] = {
+                "te_scale": float(1.0 + level * rng.uniform(-0.25, 0.25)),
+                "ne_scale": float(1.0 + level * rng.uniform(-0.25, 0.25)),
+                "q_threshold": float(0.935 + level * rng.uniform(-0.055, 0.055)),
+                "eccd_scale": float(1.0 + level * rng.uniform(-0.5, 0.5)),
+            }
         return out
 
     def _apply_noise_scale(self, mult: float) -> None:
@@ -471,8 +488,39 @@ class DinaSimulator(_GymBase):
             if hasattr(op, "base_std"):
                 op.std = float(op.base_std) * float(mult)
 
+    def teacher_volts(self) -> np.ndarray:
+        """Voltage of the v1 teacher for the current v1 observation.
+
+        The teacher was trained with PF3/PF4 open, so its PF3=PF4 output never
+        reached the plant. That channel is replaced by 0 V.
+        """
+        if self._teacher is None:
+            from ray.rllib.policy.policy import Policy
+            path = str(self.residual.get("teacher_path") or "")
+            if not path:
+                from .default_ray import teacher_path
+                path = teacher_path()
+            self._teacher = Policy.from_checkpoint(str(Path(path).expanduser().resolve()))
+            space = getattr(self._teacher, "observation_space", None)
+            shape = getattr(space, "shape", None)
+            if shape and int(shape[0]) != 8:
+                raise RuntimeError(f"教师观测维度应为 8，得到 {shape}")
+        out = self._teacher.compute_single_action(
+            np.asarray(self._last_obs_v1, dtype=np.float32), explore=False)
+        a_t = np.asarray(out[0] if isinstance(out, tuple) else out, dtype=float).ravel()
+        lo = np.asarray(ACTION_MIN, dtype=float)
+        hi = np.asarray(ACTION_MAX, dtype=float)
+        volts = (np.clip(a_t[:lo.size], -1.0, 1.0) + 1.0) * 0.5 * (hi - lo) + lo
+        volts[PF34_PAIR] = 0.0
+        return volts
+
     def _voltage_from_normalized(self, action: np.ndarray) -> np.ndarray:
         data = np.asarray(action, dtype=float).ravel()
+        if self.residual.get("enabled") and self.residual.get("base") == "teacher":
+            scale = np.asarray(self.residual.get("scale_v") or [150, 40, 30, 30, 60, 60], dtype=float)
+            base = self.teacher_volts()
+            volts = base + scale[:data.size] * np.clip(data, -1.0, 1.0)
+            return np.clip(volts, ACTION_MIN, ACTION_MAX)
         if self.residual.get("enabled"):
             scale = np.asarray(
                 self.residual.get("scale_v", [200, 40, 30, 30, 60, 60]), dtype=float)
@@ -520,6 +568,8 @@ class DinaSimulator(_GymBase):
         volts = self._voltage_from_normalized(action)
         volts = self._apply_actuator(volts)
         volts = self._delay_action(volts)
+        for idx in self.dead_pairs:
+            volts[idx] = 0.0
         self._last_command = np.asarray(volts, dtype=float).ravel()
         return expand_symmetric_pf(volts)
 
@@ -640,13 +690,16 @@ class DinaSimulator(_GymBase):
         delayed = np.array([
             float(vec[0]) / 1000.0, float(vec[1]), float(vec[2]), float(vec[3])], dtype=float)
         self._delayed_meas = delayed
+        # v1 teacher input: delayed measurement + current target, both Ip divided by 500 kA.
+        self._last_obs_v1 = scale_policy_obs(
+            np.concatenate([delayed, np.asarray(target, dtype=float)])).astype(np.float32)
         if self.obs_version == "v2":
             ipf = vec[4:15] if vec.size >= 15 else np.zeros(11)
             self._last_ipf_norm = np.asarray(ipf[:11], dtype=float) / np.maximum(
                 np.asarray(self.ipf_scale, dtype=float)[:11], 1e-6)
             obs = compose_v2(
                 self.obs_blocks, delayed, target, self._target_rate(time_ms),
-                ipf, self.prev_action, self.ipf_scale,
+                ipf, self.prev_action, self.ipf_scale, skip_coils=self.skip_coils,
                 tau_ms=float(self.config.get("dref_tau_ms", 50.0)))
             if obs.size != self.observation_dim:
                 fixed = np.zeros(self.observation_dim, dtype=np.float32)
@@ -717,6 +770,14 @@ class DinaSimulator(_GymBase):
                 reset_kwargs["vs_pid_scale"] = dict(self._physics["vs_pid_scale"])
             if self._physics.get("variant"):
                 reset_kwargs["variant"] = self._physics["variant"]
+            fixed = self.config.get("dina_overrides_fixed")
+            if fixed:
+                reset_kwargs["dina_overrides"] = dict(fixed)
+            elif self._physics.get("dina_overrides"):
+                reset_kwargs["dina_overrides"] = dict(self._physics["dina_overrides"])
+            if self.pf34_enabled:
+                reset_kwargs["pf34_connect"] = True
+                reset_kwargs["pf34_res_ohm"] = float(self.pf34_res_ohm)
             try:
                 raw = self.engine.reset(**reset_kwargs) or {}
             except TypeError:
@@ -746,6 +807,8 @@ class DinaSimulator(_GymBase):
                 float(value) for value in relative_errors(self._meas_ka(result), self.target)
             ]
         info["terminal_reward"] = float(self.reward_fn.terminal_reward)
+        info["obs_v1"] = [float(v) for v in self._last_obs_v1]
+        info["pf34_enabled"] = bool(self.pf34_enabled)
         if getattr(self, "_last_command", None) is not None and len(self._last_command):
             info["cs_command_v"] = float(self._last_command[0])
         norm = getattr(self, "_last_ipf_norm", None)

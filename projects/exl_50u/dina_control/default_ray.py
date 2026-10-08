@@ -16,9 +16,47 @@ from .obs_v2 import DEFAULT_BLOCKS, obs_dim
 from .references import EVAL_SHOT, TARGET_KEYS, TRAIN_SHOTS, ka500_target
 from .rewards import TERMINAL_PENALTY, reward_function_config
 
+_TRUE = ("1", "true", "yes", "on")
+
+
+def pf34_enabled(value=None) -> bool:
+    """Whether PF3/PF4 are connected in the RL plant.
+
+    Experiment and DINA calibration keep PF3/PF4 open. RL training, validation
+    and test reconnect them by default (DINA_PF34=1). Set DINA_PF34=0 to
+    reproduce the calibration wiring.
+    """
+    if value is None:
+        value = os.environ.get("DINA_PF34", "1")
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in _TRUE
+
+
+# PF3/PF4 voltage limit [V]. No supply rating is recorded in either repository.
+# Evidence: PS3/PS4_UOUT reach -159 V in shot 14079 (machines/exl-50U/14079.csv),
+# PF3-PF6 share 23 turns and the same cross-section (tokamak_config.dat), and the
+# PF5/PF6 pair already uses +-172 V. Override with DINA_PF34_VLIM after checking
+# the power-supply rating.
+PF34_VLIM_DEFAULT = 172.0
+PF34_RES_OHM_DEFAULT = 0.00277
+
+
+def pf34_vlim() -> float:
+    raw = os.environ.get("DINA_PF34_VLIM", "").strip()
+    return float(raw) if raw else PF34_VLIM_DEFAULT
+
+
+def pf34_res_ohm() -> float:
+    raw = os.environ.get("DINA_PF34_RES_OHM", "").strip()
+    return float(raw) if raw else PF34_RES_OHM_DEFAULT
+
+
 # CS, PF1-2, PF3-4, PF5-6, PF7-8, PF9-10. Each PF pair shares one action.
-ACTION_MIN = [-1499, -230, -172, -172, -348, -348]
-ACTION_MAX = [100, 230, 172, 172, 348, 348]
+ACTION_MIN = [-1499, -230, -pf34_vlim(), -172, -348, -348]
+ACTION_MAX = [100, 230, pf34_vlim(), 172, 348, 348]
+PF34_PAIR = 2
+PF34_COILS = (3, 4)
 PLANT_ACTION_DIM = 11
 REWARD_SCALE = 0.01
 
@@ -50,10 +88,35 @@ NATIVE_PLANT_COUNT = 32
 # Native runs keep this batch so 48 plants do not change the PPO update.
 FIXED_TRAIN_BATCH = 6000
 TARGET_ENV_STEPS = 1_002_000
-_PLANT_SERVER = (
-    Path(__file__).resolve().parents[4]
-    / "DINA" / "python" / "exl-50U" / "plant_server.py"
+def dina_root() -> Path:
+    """DINA checkout. Default: a DINA/ folder next to this FusionControl/ checkout."""
+    raw = os.environ.get("DINA_ROOT", "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return Path(__file__).resolve().parents[4] / "DINA"
+
+
+def fusioncontrol_root() -> Path:
+    return Path(__file__).resolve().parents[3]
+
+
+_PLANT_SERVER = dina_root() / "python" / "exl-50U" / "plant_server.py"
+DEFAULT_TEACHER = (
+    Path(__file__).resolve().parent / "results" / "DINA_RAY"
+    / "EXL_50U_DINA_RL_ray_trainer_20260927_0714" / "best_eval"
+    / "policies" / "default_policy"
 )
+
+
+def teacher_path() -> str:
+    raw = os.environ.get("DINA_TEACHER", "").strip()
+    return str(Path(raw).expanduser()) if raw else str(DEFAULT_TEACHER)
+
+
+def default_residual_scale(pf34: bool | None = None) -> list[float]:
+    """Residual amplitude per coil pair [V]. PF3-4 is 0 when the pair is open."""
+    on = pf34_enabled() if pf34 is None else bool(pf34)
+    return [150.0, 40.0, 30.0 if on else 0.0, 30.0, 60.0, 60.0]
 
 
 def _resolve_plant_mode(start_docker: bool | None) -> str:
@@ -74,12 +137,14 @@ def parse_physics_dr(text: str | None = None) -> dict:
     raw = text if text is not None else os.environ.get("DINA_PHYSICS_DR", "client,vs_pid")
     parts = {item.strip() for item in str(raw).split(",") if item.strip()}
     if not parts or parts & {"off", "none", "0"}:
-        return {"enabled": False, "client": False, "vs_pid": False, "variants": False, "scale": 1.0}
+        return {"enabled": False, "client": False, "vs_pid": False, "variants": False,
+                "dina": False, "scale": 1.0}
     return {
         "enabled": True,
         "client": "client" in parts,
         "vs_pid": "vs_pid" in parts,
         "variants": "variants" in parts,
+        "dina": "dina" in parts,
         "scale": 1.0,
         "variant_names": [],
     }
@@ -156,6 +221,18 @@ def resolved_train_batch_size(plant_mode: str, num_env_runners: int,
             * max(int(fragment), 1))
 
 
+def plant_env(base_env) -> dict:
+    """Environment for plant_server processes.
+
+    plant_server wipes its work directory on every RESET. DINA_RUN_DIR is the
+    FusionControl results directory, so it must never reach a plant.
+    """
+    env = dict(base_env)
+    env.pop("DINA_RUN_DIR", None)
+    env.setdefault("DINA_PLANT_WORK_DIR", "/tmp/dina_plant_work")
+    return env
+
+
 def native_start(base_port: int, num_plants: int = NATIVE_PLANT_COUNT) -> tuple[int, int]:
     """Launch host DINA plants. Returns (num_plants, evaluation_port)."""
     if not _PLANT_SERVER.is_file():
@@ -163,7 +240,7 @@ def native_start(base_port: int, num_plants: int = NATIVE_PLANT_COUNT) -> tuple[
     _stop_plant_servers()
     log_dir = Path("/tmp/dina_plants")
     log_dir.mkdir(parents=True, exist_ok=True)
-    env = os.environ.copy()
+    env = plant_env(os.environ)
     env["OMP_NUM_THREADS"] = "1"
     env["MKL_NUM_THREADS"] = "1"
     env["OPENBLAS_NUM_THREADS"] = "1"
@@ -224,7 +301,9 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     config.observation_keys = list(TARGET_KEYS) + [f"{k}_ref" for k in TARGET_KEYS]
     obs_version = os.environ.get("DINA_OBS_VERSION", "v2").strip().lower() or "v2"
     obs_blocks = _obs_blocks_from_env()
-    config.observation_dim = obs_dim(obs_blocks) if obs_version == "v2" else 8
+    pf34 = pf34_enabled()
+    config.pf34_enabled = pf34
+    config.observation_dim = obs_dim(obs_blocks, pf34=pf34) if obs_version == "v2" else 8
     config.action_min = list(ACTION_MIN)
     config.action_max = list(ACTION_MAX)
     config.action_dim = len(ACTION_MAX)
@@ -258,6 +337,8 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     simulator.observation_dim = config.observation_dim
     simulator.obs_version = obs_version
     simulator.obs_blocks = list(obs_blocks)
+    simulator.pf34_enabled = pf34
+    simulator.pf34_res_ohm = pf34_res_ohm()
     simulator.action_dim = config.action_dim
     simulator.action_low = [-1.0] * config.action_dim
     simulator.action_high = [1.0] * config.action_dim
@@ -295,12 +376,16 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     if scale_env:
         scale_v = [float(part) for part in scale_env.split(",") if part.strip()]
     else:
-        scale_v = [200, 40, 30, 30, 60, 60]
+        scale_v = default_residual_scale(pf34)
+    residual_mode = os.environ.get("DINA_RESIDUAL", "none").strip().lower()
     simulator.residual = {
-        "enabled": os.environ.get("DINA_RESIDUAL", "none").strip().lower() == "pid",
+        "enabled": residual_mode in ("pid", "teacher"),
+        "base": residual_mode if residual_mode in ("pid", "teacher") else "none",
         "scale_v": scale_v,
         "pid_gains": os.environ.get("DINA_PID_GAINS", "").strip(),
+        "teacher_path": teacher_path(),
     }
+    simulator.init_from_bc = os.environ.get("DINA_INIT_FROM_BC", "").strip()
     simulator.stop_rules = True
     simulator.diag_steps = 200
     seed_env = os.environ.get("DINA_SEED", "0").strip() or "0"
@@ -456,6 +541,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
             "target_mode": "table",
             "physics_dr": {"enabled": False},
             "ignore_curriculum_file": True,
+            "pf34_enabled": pf34,
         }
     }
 
