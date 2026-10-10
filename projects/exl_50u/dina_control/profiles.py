@@ -10,6 +10,8 @@ from pathlib import Path
 from .obs_v2 import DEFAULT_BLOCKS, obs_dim
 from .references import ALL_500KA_SHOTS, EVAL_SHOT, TRAIN_SHOTS
 
+# None keeps the value default_ray derived from the environment: the fixed batch
+# (DINA_TRAIN_BATCH, 6000), fragment = batch / runners, DINA_MINIBATCH, DINA_NUM_EPOCHS.
 PROFILES = {
     "smoke-surrogate": {
         "plant_mode": "surrogate",
@@ -49,14 +51,14 @@ PROFILES = {
         "plant_mode": "native",
         "num_plants": 32,
         "base_max_steps": 200,
-        "full_max_steps": 500,
-        "rollout_fragment_length": 200,
-        "train_batch_size": 6000,
-        "minibatch_size": 200,
-        "num_epochs": 10,
+        "full_max_steps": 400,
+        "rollout_fragment_length": None,
+        "train_batch_size": None,
+        "minibatch_size": None,
+        "num_epochs": None,
         "fcnet_hiddens": [64, 64],
         "num_iters": 30,
-        "curriculum_mode": "perf",
+        "curriculum_mode": "gated",
         "checkpoint_frequency": 10,
         "diag_steps": 200,
         "stop_rules": True,
@@ -65,14 +67,14 @@ PROFILES = {
         "plant_mode": "native",
         "num_plants": 32,
         "base_max_steps": 200,
-        "full_max_steps": 500,
-        "rollout_fragment_length": 200,
-        "train_batch_size": 6000,
-        "minibatch_size": 200,
-        "num_epochs": 10,
+        "full_max_steps": 400,
+        "rollout_fragment_length": None,
+        "train_batch_size": None,
+        "minibatch_size": None,
+        "num_epochs": None,
         "fcnet_hiddens": [64, 64],
         "num_iters": None,
-        "curriculum_mode": "perf",
+        "curriculum_mode": "gated",
         "checkpoint_frequency": 10,
         "diag_steps": 200,
         "stop_rules": True,
@@ -100,6 +102,12 @@ def _plant_count(spec: dict, num_plants: int | None) -> int | None:
     return None if value is None else int(value)
 
 
+def runners_fixed() -> bool:
+    """Multi-node runs size the runners from the endpoint list, not the plant count."""
+    return bool(os.environ.get("DINA_PLANT_ENDPOINTS", "").strip()
+                or os.environ.get("DINA_NUM_ENV_RUNNERS", "").strip())
+
+
 def apply_profile(cfg, profile: str, *, num_plants: int | None = None):
     spec = PROFILES[profile]
     plants = _plant_count(spec, num_plants)
@@ -118,12 +126,25 @@ def apply_profile(cfg, profile: str, *, num_plants: int | None = None):
     sim.stop_rules = bool(spec["stop_rules"])
     runners = cfg.trainer.env_runners
     training = cfg.trainer.training
-    if plants is not None and spec["plant_mode"] != "surrogate":
+    from .default_ray import fixed_train_batch
+    from .multinode import fragment_for
+    if plants is not None and spec["plant_mode"] != "surrogate" and not runners_fixed():
         runners.num_env_runners = max(int(plants) - 2, 1)
-    runners.rollout_fragment_length = int(spec["rollout_fragment_length"])
-    training.train_batch_size = int(spec["train_batch_size"])
-    training.minibatch_size = int(spec["minibatch_size"])
-    training.num_epochs = int(spec["num_epochs"])
+    if spec["rollout_fragment_length"] is not None:
+        runners.rollout_fragment_length = int(spec["rollout_fragment_length"])
+    elif os.environ.get("DINA_FRAGMENT", "").strip():
+        runners.rollout_fragment_length = max(int(os.environ["DINA_FRAGMENT"]), 1)
+    else:
+        runners.rollout_fragment_length = fragment_for(
+            fixed_train_batch(), runners.num_env_runners)
+    if spec["train_batch_size"] is not None:
+        training.train_batch_size = int(spec["train_batch_size"])
+    else:
+        training.train_batch_size = fixed_train_batch()
+    if spec["minibatch_size"] is not None:
+        training.minibatch_size = int(spec["minibatch_size"])
+    if spec["num_epochs"] is not None:
+        training.num_epochs = int(spec["num_epochs"])
     training.model.fcnet_hiddens = list(spec["fcnet_hiddens"])
     cfg.trainer.checkpoint.checkpoint_frequency = int(spec["checkpoint_frequency"])
     cfg.trainer.checkpoint.num_to_keep = None
@@ -166,11 +187,17 @@ def apply_cli(cfg, **kwargs):
             residual["scale_v"] = default_residual_scale(on)
         sim.residual = residual
     pf34 = bool(getattr(sim, "pf34_enabled", True))
-    if str(getattr(sim, "obs_version", "v2")) == "v2":
-        blocks = list(getattr(sim, "obs_blocks", DEFAULT_BLOCKS))
-        cfg.observation_dim = obs_dim(blocks, pf34=pf34)
-    else:
-        cfg.observation_dim = 8
+    from .default_ray import action_bias_enabled, observation_dim_for
+    cfg.observation_dim = observation_dim_for(
+        str(getattr(sim, "obs_version", "v2")),
+        list(getattr(sim, "obs_blocks", DEFAULT_BLOCKS)), pf34)
+    if kwargs.get("action_bias") is not None:
+        sim.action_bias = {"enabled": str(kwargs["action_bias"]).lower() in ("1", "on", "true"),
+                           "missing": "error"}
+    elif kwargs.get("obs_version"):
+        sim.action_bias = {"enabled": action_bias_enabled(str(sim.obs_version)), "missing": "error"}
+    if kwargs.get("cutoff_ms") is not None:
+        sim.cutoff_ms = float(kwargs["cutoff_ms"])
     sim.observation_dim = cfg.observation_dim
     cfg.controller.observation_dim = cfg.observation_dim
     eval_cfg = getattr(cfg.trainer, "evaluation", None)
@@ -181,8 +208,14 @@ def apply_cli(cfg, **kwargs):
             env_config["observation_dim"] = int(cfg.observation_dim)
             env_config["obs_blocks"] = list(getattr(sim, "obs_blocks", []))
             env_config["pf34_enabled"] = pf34
+            env_config["action_bias"] = dict(getattr(sim, "action_bias", {}) or {})
+            env_config["cutoff_ms"] = float(getattr(sim, "cutoff_ms", 1200.0))
     if kwargs.get("target_mode"):
         sim.target_mode = str(kwargs["target_mode"])
+        if sim.target_mode in ("two_phase", "two_phase_only"):
+            from .default_ray import two_phase_target_rand
+            if "p_start_offset" not in dict(sim.target_rand):
+                sim.target_rand = two_phase_target_rand()
     if kwargs.get("ip_scale_l1"):
         lo, hi = _parse_floats(kwargs["ip_scale_l1"])
         rand = dict(sim.target_rand)
@@ -277,6 +310,8 @@ def config_fingerprint(cfg) -> str:
         "dref_tau_ms": sim.get("dref_tau_ms"),
         "terminal_schedule": sim.get("terminal_schedule"),
         "curriculum_mode": sim.get("curriculum_mode"),
+        "action_bias": sim.get("action_bias"),
+        "cutoff_ms": sim.get("cutoff_ms"),
         "train_shots": list(getattr(cfg, "train_shots", [])),
         "eval_shot": int(getattr(cfg, "eval_shot", EVAL_SHOT)),
         "hidden": ((trainer.get("training") or {}).get("model") or {}).get("fcnet_hiddens"),
@@ -399,6 +434,7 @@ def build_config(profile: str = "full", *, seed: int = 0, run_tag: str = "main",
 RUN_META_SIM_KEYS = (
     "obs_version", "obs_blocks", "pf34_enabled", "pf34_res_ohm", "residual",
     "dref_tau_ms", "target_rand", "init_cs_volt", "obs_delay_steps",
+    "action_bias", "cutoff_ms",
 )
 
 
@@ -416,8 +452,11 @@ def apply_run_meta(cfg, run_dir) -> None:
     pf34 = bool(sim_meta.get("pf34_enabled", True))
     cfg.pf34_enabled = pf34
     os.environ["DINA_PF34"] = "1" if pf34 else "0"
-    if str(sim_meta.get("obs_version", "v2")) == "v2":
-        cfg.observation_dim = obs_dim(list(sim_meta.get("obs_blocks") or DEFAULT_BLOCKS), pf34=pf34)
-    else:
-        cfg.observation_dim = 8
+    from .default_ray import observation_dim_for
+    cfg.observation_dim = observation_dim_for(
+        str(sim_meta.get("obs_version", "v1")),
+        list(sim_meta.get("obs_blocks") or DEFAULT_BLOCKS), pf34)
+    if "action_bias" not in sim_meta:
+        # Runs recorded before the start bias existed trained without it.
+        cfg.simulator.action_bias = {"enabled": False}
     cfg.simulator.observation_dim = cfg.observation_dim

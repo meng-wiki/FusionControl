@@ -23,7 +23,7 @@ def _as_dict(value) -> dict:
     return dict(value)
 
 
-def make_engine(config, port: int | None, shot: int):
+def make_engine(config, port: int | None, shot: int, host: str | None = None):
     """native/docker/off talk to plant_server. surrogate stays in-process."""
     mode = os.environ.get("DINA_PLANT_MODE", "native").strip().lower()
     if mode == "surrogate":
@@ -38,6 +38,8 @@ def make_engine(config, port: int | None, shot: int):
     if port is not None:
         predictor["port"] = int(port)
     predictor["shot"] = int(shot)
+    if host:
+        predictor["host"] = str(host)
     predictor.setdefault("host", "127.0.0.1")
     predictor.setdefault("action_dim", 11)
     predictor.setdefault("timeout", 600.0)

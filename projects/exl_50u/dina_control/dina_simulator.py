@@ -9,14 +9,17 @@ from typing import Any, Dict, Optional, Sequence
 
 import numpy as np
 
-from .curriculum import horizon_for
+from .curriculum import horizon_for, level_spec
 from .default_ray import (
     ACTION_MAX, ACTION_MIN, PF34_PAIR, pf34_enabled, pf34_res_ohm, zero_volt_action,
 )
 from .obs_v2 import DEFAULT_BLOCKS, compose_v2, dead_coils, load_ipf_scale, obs_dim
+from .obs_v3 import OBS_V3_DIM, ErrorObservation, load_v3_scales, tracking_error
 from .references import (
-    TEST_SHOT, TRAIN_SHOTS, ReferenceBook, TargetParams, apply_ramp_limits,
+    CUTOFF_MS, TEST_SHOT, TRAIN_SHOTS, TWO_PHASE_MODE, ReferenceBook, TargetParams,
+    TwoPhaseParams, TwoPhaseSampler, apply_ramp_limits, build_two_phase, phase_of,
 )
+from .start_bias import biased_volts, box_normalized, start_bias_volts
 from .rewards import DinaTrackingReward, relative_errors, reward_function_config
 
 # evaluate_suite rolls episodes in threads; concurrent first imports of
@@ -262,11 +265,16 @@ class DinaSimulator(_GymBase):
         self.skip_coils = dead_coils(self.pf34_enabled)
         if self.obs_version == "v2":
             self.observation_dim = obs_dim(self.obs_blocks, pf34=self.pf34_enabled)
+        elif self.obs_version == "v3":
+            self.observation_dim = OBS_V3_DIM
         else:
             self.observation_dim = 8
+        self._err_obs = ErrorObservation(load_v3_scales()) if self.obs_version == "v3" else None
+        self._err_fresh = True
         self.action_dim = int(cfg.get("action_dim", 6))
         self.base_max_steps = int(cfg.get("base_max_steps", cfg.get("max_steps", 200)))
         self.full_max_steps = int(cfg.get("full_max_steps", max(self.base_max_steps, 500)))
+        self.cutoff_ms = float(cfg.get("cutoff_ms") or CUTOFF_MS)
         self.curriculum_level = float(cfg.get("curriculum_level", 0.0))
         start_env = os.environ.get("DINA_CURRICULUM_START", "").strip()
         if start_env:
@@ -274,12 +282,24 @@ class DinaSimulator(_GymBase):
         self.curriculum_level = float(min(max(self.curriculum_level, 0.0), 1.0))
         self.curriculum_file = cfg.get("curriculum_file") or ""
         self.ignore_curriculum_file = bool(cfg.get("ignore_curriculum_file", False))
-        self.max_steps = horizon_for(
-            self.curriculum_level, self.base_max_steps, self.full_max_steps)
-        if "max_steps" in cfg and "base_max_steps" not in cfg and "full_max_steps" not in cfg:
+        # Gated curriculum (plan 4.3): the level table fixes starts, horizon and
+        # physics randomization. Evaluation episodes keep their own settings.
+        gated = str(cfg.get("curriculum_mode", "")).lower() == "gated"
+        self.level_table = bool(cfg.get("level_table", gated)) and not self.is_evaluation
+        self._fixed_max_steps = (
+            "max_steps" in cfg and "base_max_steps" not in cfg and "full_max_steps" not in cfg)
+        self.max_steps = self._horizon()
+        if self._fixed_max_steps:
             self.max_steps = int(cfg["max_steps"])
             self.base_max_steps = self.max_steps
             self.full_max_steps = max(self.full_max_steps, self.max_steps)
+        bias_cfg = cfg.get("action_bias") or {}
+        if isinstance(bias_cfg, (bool, str)):
+            bias_cfg = {"enabled": str(bias_cfg).lower() in ("1", "true", "yes", "on")}
+        self.action_bias = dict(bias_cfg)
+        self.bias_enabled = bool(self.action_bias.get("enabled", False))
+        self.bias_volts = np.zeros(6, dtype=float)
+        self._last_total_volts = np.zeros(6, dtype=float)
         self.time_step = float(cfg.get("time_step", 0.001))
         self.action_low = np.asarray(
             cfg.get("action_low", [-1.0] * self.action_dim), dtype=self.dtype)
@@ -418,10 +438,15 @@ class DinaSimulator(_GymBase):
         if info is not None:
             self.history["info"].append(info)
 
+    def _horizon(self) -> int:
+        if self.level_table:
+            return int(level_spec(self.curriculum_level)["horizon"])
+        return horizon_for(self.curriculum_level, self.base_max_steps, self.full_max_steps)
+
     def set_curriculum_level(self, level: float) -> None:
         self.curriculum_level = float(min(max(level, 0.0), 1.0))
-        self.max_steps = horizon_for(
-            self.curriculum_level, self.base_max_steps, self.full_max_steps)
+        if not self._fixed_max_steps:
+            self.max_steps = self._horizon()
         self._apply_terminal_schedule()
 
     def _apply_terminal_schedule(self) -> None:
@@ -452,10 +477,24 @@ class DinaSimulator(_GymBase):
             self._noise_pipeline.bind_rng(self.rng)
 
     def _level_scale(self) -> float:
+        if self.level_table:
+            amp = float(level_spec(self.curriculum_level)["physics_amp"])
+            return amp * float(self.physics_dr.get("scale", 1.0))
         return float(self.curriculum_level) * float(self.physics_dr.get("scale", 1.0))
 
+    def _physics_spec(self) -> dict:
+        """Configured randomization terms, restricted to the level table when gated."""
+        spec = dict(self.physics_dr or {})
+        if not self.level_table or not spec.get("enabled", False):
+            return spec
+        allowed = set(level_spec(self.curriculum_level)["physics"])
+        for key in ("client", "vs_pid", "variants", "dina"):
+            spec[key] = bool(spec.get(key, key == "client")) and key in allowed
+        spec["enabled"] = any(spec[key] for key in ("client", "vs_pid", "variants", "dina"))
+        return spec
+
     def _sample_physics(self) -> dict:
-        spec = self.physics_dr or {}
+        spec = self._physics_spec()
         if not spec.get("enabled", False):
             return _identity_physics()
         level = self._level_scale()
@@ -523,6 +562,8 @@ class DinaSimulator(_GymBase):
 
     def _voltage_from_normalized(self, action: np.ndarray) -> np.ndarray:
         data = np.asarray(action, dtype=float).ravel()
+        if self.bias_enabled and not self.residual.get("enabled"):
+            return biased_volts(data, self.bias_volts, ACTION_MIN, ACTION_MAX)
         if self.residual.get("enabled") and self.residual.get("base") == "teacher":
             scale = np.asarray(self.residual.get("scale_v") or [150, 40, 30, 30, 60, 60], dtype=float)
             base = self.teacher_volts()
@@ -573,6 +614,11 @@ class DinaSimulator(_GymBase):
 
     def _process_action(self, action: np.ndarray) -> np.ndarray:
         volts = self._voltage_from_normalized(action)
+        total = np.array(volts, dtype=float, copy=True)
+        for idx in self.dead_pairs:
+            if idx < total.size:
+                total[idx] = 0.0
+        self._last_total_volts = total
         volts = self._apply_actuator(volts)
         volts = self._delay_action(volts)
         for idx in self.dead_pairs:
@@ -587,6 +633,10 @@ class DinaSimulator(_GymBase):
 
     def start_ms_choices_for(self, level: float) -> list[int]:
         choices = [int(v) for v in self.start_ms_choices] or [700]
+        if self.level_table:
+            allowed = [int(v) for v in level_spec(level)["start_ms"]]
+            picked = [item for item in choices if item in allowed]
+            return picked or allowed
         if float(level) < 0.5:
             return [700] if 700 in choices else [choices[0]]
         return choices
@@ -599,8 +649,9 @@ class DinaSimulator(_GymBase):
         if override is not None:
             return int(override)
         choices = self.start_ms_choices_for(self.curriculum_level)
-        limit = self._duration_for_shot(self.shot) - 10.0 - float(self.max_steps)
-        feasible = [item for item in choices if item <= limit]
+        end = self._duration_for_shot(self.shot) - 10.0
+        feasible = [item for item in choices
+                    if min(item + float(self.max_steps), self.cutoff_ms) <= end]
         if not feasible:
             feasible = [min(choices)]
         return int(self.rng.choice(np.asarray(feasible, dtype=int)))
@@ -627,6 +678,19 @@ class DinaSimulator(_GymBase):
         if self._target_override:
             params = dict(self._target_override)
             anchor = params.get("anchor")
+            if str(params.get("mode")) == TWO_PHASE_MODE:
+                self.target_params = build_two_phase(
+                    float(params.get("t0_ms", t0)),
+                    tuple(meas0 if anchor is None else anchor),
+                    float(params.get("ip_flat_kA", 500.0)),
+                    tuple(params.get("shape_flat", (0.31, 1.25, 1.9))),
+                    ip_profile=str(params.get("ip_profile", "linear")),
+                    shape_end_ms=params.get("shape_end_ms"),
+                    shape_profile=str(params.get("shape_profile", "linear")),
+                    ip_change=params.get("ip_change"),
+                    shape_change=params.get("shape_change"),
+                    rate=float(self.target_rand.get("ip_rate_max_kA_per_ms", 1.5)))
+                return
             self.target_params = TargetParams(
                 mode=str(params.get("mode", "anchored_random")),
                 t0_ms=float(params.get("t0_ms", t0)),
@@ -648,6 +712,14 @@ class DinaSimulator(_GymBase):
             return
         if self.target_mode in ("table", ""):
             self.target_params = None
+            return
+        if self.target_mode in (TWO_PHASE_MODE, "two_phase_only"):
+            cfg = dict(self.target_rand)
+            if self.target_mode == "two_phase_only":
+                cfg["mode_probs"] = {TWO_PHASE_MODE: 1.0}
+            params = TwoPhaseSampler(cfg, self.rng).sample(
+                self.shot, t0, meas0, level_spec(self.curriculum_level))
+            self.target_params = None if params.mode == "table" else params
             return
         from .references import TargetSampler
         sampler = TargetSampler(self.target_rand, self.rng)
@@ -714,6 +786,15 @@ class DinaSimulator(_GymBase):
                 fixed[:width] = obs[:width]
                 return fixed
             return obs.astype(self.dtype)
+        if self.obs_version == "v3":
+            err = tracking_error(target, delayed)
+            if self._err_fresh:
+                self._err_obs.reset(err)
+                self._err_fresh = False
+            else:
+                self._err_obs.update(err)
+            prev = box_normalized(self._last_total_volts, ACTION_MIN, ACTION_MAX)
+            return self._err_obs.compose(self._target_rate(time_ms), prev).astype(self.dtype)
         obs = np.concatenate([delayed.astype(self.dtype), self.target])
         return scale_policy_obs(obs).astype(self.dtype)
 
@@ -722,6 +803,25 @@ class DinaSimulator(_GymBase):
         if params is None:
             mode = "fixed" if self.shot == TEST_SHOT or self.target_mode == "fixed" else "table"
             return {"mode": mode, "ip_scale": None, "start_ms": self.start_ms}
+        if isinstance(params, TwoPhaseParams):
+            return {
+                "mode": params.mode,
+                "t0_ms": float(params.t0_ms),
+                "anchor": [float(v) for v in params.anchor],
+                "start": [float(v) for v in params.start],
+                "ip_800_kA": float(params.ip_800_kA),
+                "ip_flat_kA": float(params.ip_flat_kA),
+                "shape_flat": [float(v) for v in params.shape_800],
+                "ip_profile": params.ip_profile,
+                "shape_end_ms": float(params.shape_end_ms),
+                "ip_change": None if params.ip_change is None else [float(v) for v in params.ip_change],
+                "shape_change": None if params.shape_change is None else [
+                    float(params.shape_change[0]), float(params.shape_change[1]),
+                    [float(v) for v in params.shape_change[2]]],
+                "catch_up": bool(params.catch_up),
+                "ip_scale": float(params.ip_flat_kA) / 500.0,
+                "start_ms": self.start_ms,
+            }
         return {
             "mode": params.mode,
             "t0_ms": float(params.t0_ms),
@@ -746,6 +846,34 @@ class DinaSimulator(_GymBase):
         else:
             self._pid.reset()
 
+    def _install_start_bias(self) -> None:
+        """Bias from the start row only; zero-volt start when the bias is off."""
+        lo = np.asarray(ACTION_MIN, dtype=float)
+        hi = np.asarray(ACTION_MAX, dtype=float)
+        if self.bias_enabled:
+            try:
+                self.bias_volts = start_bias_volts(self.shot, self.start_ms, lo, hi)
+            except (FileNotFoundError, KeyError):
+                if str(self.action_bias.get("missing", "error")) != "zero":
+                    raise
+                self.bias_volts = np.zeros(lo.size, dtype=float)
+        else:
+            self.bias_volts = np.zeros(lo.size, dtype=float)
+        for idx in self.dead_pairs:
+            self.bias_volts[idx] = 0.0
+        self._last_total_volts = np.array(self.bias_volts, copy=True)
+        if self.obs_version == "v3" and not self.residual.get("enabled"):
+            # v3 prev_action is the normalized total voltage, not the raw action.
+            self.prev_action = box_normalized(self._last_total_volts, lo, hi)
+
+    def zero_volt_policy_action(self) -> np.ndarray:
+        """Normalized action that commands 0 V on every pair under the current mapping."""
+        if self.bias_enabled and not self.residual.get("enabled"):
+            from .start_bias import biased_action
+            return biased_action(np.zeros(len(ACTION_MIN)), self.bias_volts,
+                                 ACTION_MIN, ACTION_MAX).astype(np.float32)
+        return np.asarray(zero_volt_action(), dtype=np.float32)
+
     def reset(self, *, seed: Optional[int] = None, options: Optional[Dict] = None,
               initial_state: Optional[np.ndarray] = None):
         if seed is not None:
@@ -767,6 +895,8 @@ class DinaSimulator(_GymBase):
         self._physics = self._sample_physics()
         self._apply_noise_scale(float(self._physics.get("noise_mult", 1.0)))
         self.start_ms = self._pick_start_ms()
+        self._install_start_bias()
+        self._err_fresh = True
         raw = {}
         if hasattr(self.engine, "reset"):
             reset_kwargs = {
@@ -816,6 +946,11 @@ class DinaSimulator(_GymBase):
         info["terminal_reward"] = float(self.reward_fn.terminal_reward)
         info["obs_v1"] = [float(v) for v in self._last_obs_v1]
         info["pf34_enabled"] = bool(self.pf34_enabled)
+        time_ms = info.get("time_ms")
+        if time_ms is not None:
+            info["phase"] = phase_of(float(time_ms))
+        info["action_bias_v"] = [float(v) for v in self.bias_volts]
+        info["total_volts"] = [float(v) for v in self._last_total_volts]
         if getattr(self, "_last_command", None) is not None and len(self._last_command):
             info["cs_command_v"] = float(self._last_command[0])
         norm = getattr(self, "_last_ipf_norm", None)
@@ -853,10 +988,14 @@ class DinaSimulator(_GymBase):
             target=self.target,
             action=norm,
         )
-        self.prev_action = np.asarray(norm[:self.action_dim], dtype=float)
+        if self.obs_version == "v3" and not self.residual.get("enabled"):
+            self.prev_action = box_normalized(self._last_total_volts, ACTION_MIN, ACTION_MAX)
+        else:
+            self.prev_action = np.asarray(norm[:self.action_dim], dtype=float)
         self.current_step += 1
         self.current_state = obs
-        truncated = self.current_step >= self.max_steps
+        time_ms = float((result or {}).get("time_ms", 0.0) or 0.0) if isinstance(result, dict) else 0.0
+        truncated = self.current_step >= self.max_steps or time_ms >= self.cutoff_ms - 1e-6
         info = self._step_info(result if isinstance(result, dict) else {})
         info["reward_scaled"] = float(reward) * self.reward_scale
         self._record_history(

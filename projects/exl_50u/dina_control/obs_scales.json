@@ -12,5 +12,13 @@
     5390.49162774435,
     5353.584215796406
   ],
+  "v3": {
+    "err_scale": [25.0, 0.020, 0.050, 0.1],
+    "clip": 5.0,
+    "tau_int_ms": 50.0,
+    "diff_ms": 5,
+    "dref_tau_ms": 50.0,
+    "note": "v3 误差观测的固定缩放（Ip kA、Rmin m、Rmax m、κ），训练前写定，不从数据拟合；见 error-obs-retrain-plan 2.1 节。calib_obs_scale.py 不改写这一项。"
+  },
   "note": "各路 |I_PF| 的 99 分位数，由 calib_obs_scale.py 写入。PF3/PF4 两项来自 2026-10-08 的 M0（probes.py，ipf_p99_pf34_on）：v1 教师在 14488、14793、14794、14795 上各 200 步、PF3/PF4 接通且电压为 0 V 时的感应电流 99 分位数（此前单炮 14795 为 2073.1 / 2080.0 A）。"
 }

@@ -40,14 +40,30 @@ def _build_parser() -> argparse.ArgumentParser:
                         choices=["smoke-surrogate", "smoke-dina", "medium", "full"])
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--run-tag", default="main")
-    parser.add_argument("--obs-version", default="v2")
-    parser.add_argument("--obs-blocks", default="err,dref,ref_shape,ipf,prev_action")
-    parser.add_argument("--target-mode", default="mixed")
-    parser.add_argument("--ip-scale-l1", default="0.70,1.10")
-    parser.add_argument("--physics-dr", default="client,vs_pid")
+    parser.add_argument("--obs-version", default=None, choices=["v1", "v2", "v3"],
+                        help="默认 v3（只含误差，22 维）")
+    parser.add_argument("--obs-blocks", default=None, help="只对 v2 有效")
+    parser.add_argument("--target-mode", default=None,
+                        help="默认 two_phase（两段式随机目标 + 表 + 自身实验）")
+    parser.add_argument("--ip-scale-l1", default=None)
+    parser.add_argument("--physics-dr", default=None,
+                        help="默认 client,vs_pid,dina；gated 课程按等级表逐级打开")
     parser.add_argument("--start-ms", default="660,680,700,720,740")
-    parser.add_argument("--curriculum", default=None, choices=["perf", "linear", "off", "fixed"])
-    parser.add_argument("--horizon", default="200,500")
+    parser.add_argument("--curriculum", default=None,
+                        choices=["gated", "perf", "linear", "off", "fixed"])
+    parser.add_argument("--horizon", default=None, help="非 gated 课程的 base,full 步数")
+    parser.add_argument("--action-bias", default=None, choices=["on", "off"],
+                        help="起点单点反演电压偏置；v3 默认 on")
+    parser.add_argument("--cutoff-ms", type=float, default=None, help="回合截停时刻，默认 1200")
+    parser.add_argument("--eval-mode", default=None, choices=["offline", "sync", "off"],
+                        help="offline：训练只存检查点，由评估节点 eval_watcher 验证")
+    parser.add_argument("--plant-endpoints", default="",
+                        help="多节点：host:port 列表或 @登记目录（multinode.py plants 写入）")
+    parser.add_argument("--eval-endpoints", default="")
+    parser.add_argument("--train-batch", type=int, default=None)
+    parser.add_argument("--minibatch", type=int, default=None)
+    parser.add_argument("--fragment", type=int, default=None,
+                        help="默认 ceil(batch / runner 数)")
     parser.add_argument("--residual", default="none", choices=["none", "pid", "teacher"])
     parser.add_argument("--teacher-path", default="",
                         help="v1 教师策略目录（默认 results/DINA_RAY/..._0714/best_eval/policies/default_policy）")
@@ -71,8 +87,25 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _export_env(args) -> None:
+    """Options read by default_ray.get_config are passed through the environment."""
+    pairs = {
+        "DINA_PLANT_ENDPOINTS": args.plant_endpoints,
+        "DINA_EVAL_ENDPOINTS": args.eval_endpoints,
+        "DINA_TRAIN_BATCH": args.train_batch,
+        "DINA_MINIBATCH": args.minibatch,
+        "DINA_FRAGMENT": args.fragment,
+        "DINA_EVAL_MODE": args.eval_mode,
+        "DINA_CURRICULUM": args.curriculum,
+    }
+    for key, value in pairs.items():
+        if value not in (None, ""):
+            os.environ[key] = str(value)
+
+
 def main(argv=None):
     args = _build_parser().parse_args(argv)
+    _export_env(args)
     if args.require_clean:
         from .profiles import git_revision
         revision = git_revision()
@@ -82,7 +115,8 @@ def main(argv=None):
         dina_rev = git_revision(dina_root())
         if dina_rev.get("dirty") or not dina_rev.get("head"):
             raise SystemExit(f"DINA 仓库 {dina_root()} 有改动或不是 git 仓库，--require-clean 拒绝开训")
-    start_plants = not args.no_plants and args.profile != "smoke-surrogate"
+    start_plants = (not args.no_plants and args.profile != "smoke-surrogate"
+                    and not args.plant_endpoints)
     cfg = build_config(
         profile=args.profile,
         seed=args.seed,
@@ -111,9 +145,17 @@ def main(argv=None):
         num_iters=args.num_iters,
         hidden=args.hidden,
         lr=args.lr,
+        action_bias=args.action_bias,
+        cutoff_ms=args.cutoff_ms,
     )
     os.environ["DINA_RUN_DIR"] = str(cfg.run_dir)
     os.environ["DINA_CURRICULUM_FILE"] = str(cfg.simulator.curriculum_file)
+    run_dir_file = os.environ.get("DINA_RUN_DIR_FILE", "").strip()
+    if run_dir_file:
+        # The eval node's checkpoint watcher reads the run directory from here.
+        from pathlib import Path
+        Path(run_dir_file).parent.mkdir(parents=True, exist_ok=True)
+        Path(run_dir_file).write_text(str(cfg.run_dir), encoding="utf-8")
     return run_training(cfg)
 
 

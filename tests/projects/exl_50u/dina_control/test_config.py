@@ -53,10 +53,23 @@ class TestDinaRayConfig(unittest.TestCase):
         cfg = self._get_config(start_docker=False)
         self.assertEqual(list(cfg.train_shots), list(self.TRAIN_SHOTS))
         self.assertEqual(cfg.eval_shot, self.EVAL_SHOT)
-        self.assertEqual(cfg.observation_dim, 28)
+        # v3 error-only observation is the default (plan 2.1).
+        self.assertEqual(cfg.simulator.obs_version, "v3")
+        self.assertEqual(cfg.observation_dim, 22)
         self.assertEqual(cfg.action_dim, 6)
         self.assertEqual(cfg.predictor.action_dim, 11)
         self.assertEqual(cfg.simulator.max_steps, 200)
+        self.assertEqual(cfg.simulator.full_max_steps, 400)
+        self.assertEqual(cfg.simulator.cutoff_ms, 1200.0)
+        self.assertEqual(cfg.simulator.curriculum_mode, "gated")
+        self.assertEqual(cfg.simulator.target_mode, "two_phase")
+        self.assertEqual(cfg.simulator.target_rand["ip_rate_max_kA_per_ms"], 1.5)
+        self.assertTrue(cfg.simulator.action_bias["enabled"])
+        self.assertEqual(cfg.simulator.eval_mode, "offline")
+        env_config = cfg.trainer.evaluation.evaluation_config["env_config"]
+        self.assertEqual(env_config["max_steps"], 500)
+        self.assertEqual(env_config["start_ms_override"], 700)
+        self.assertEqual(env_config["observation_dim"], 22)
         self.assertTrue(cfg.simulator.apply_obs_noise)
         self.assertEqual(cfg.trainer.evaluation.evaluation_config["env_config"]["shot"],
                          self.EVAL_SHOT)
@@ -106,6 +119,7 @@ class TestDinaRayConfig(unittest.TestCase):
             resolved_plant_count, resolved_train_batch_size,
         )
         self.assertEqual(resolved_train_batch_size("native", 46, 1, 200), 6000)
+        self.assertEqual(resolved_train_batch_size("external", 200, 1, 30), 6000)
         self.assertEqual(resolved_train_batch_size("off", 1, 1, 200), 200)
         os.environ["DINA_LR"] = "0.0002"
         os.environ["DINA_NUM_PLANTS"] = "48"
@@ -116,3 +130,28 @@ class TestDinaRayConfig(unittest.TestCase):
         finally:
             del os.environ["DINA_LR"]
             del os.environ["DINA_NUM_PLANTS"]
+
+    def test_plant_endpoints_switch_to_multinode_layout(self):
+        import os
+        os.environ["DINA_PLANT_ENDPOINTS"] = "nodeA:5560-5561,nodeB:5560-5561"
+        os.environ["DINA_EVAL_ENDPOINTS"] = "nodeE:5570"
+        try:
+            cfg = self._get_config(start_docker=False)
+        finally:
+            del os.environ["DINA_PLANT_ENDPOINTS"]
+            del os.environ["DINA_EVAL_ENDPOINTS"]
+        sock = cfg.simulator.socket_config
+        self.assertEqual(len(sock.endpoints), 4)
+        self.assertEqual(list(sock.endpoints[2]), ["nodeB", 5560])
+        self.assertEqual(cfg.predictor.host, "nodeA")
+        self.assertEqual(int(cfg.predictor.port), 5560)
+        self.assertEqual(list(sock.evaluation_endpoint), ["nodeE", 5570])
+        self.assertEqual(cfg.trainer.env_runners.num_env_runners, 4)
+        self.assertEqual(cfg.trainer.training.train_batch_size, 6000)
+        self.assertEqual(cfg.trainer.env_runners.rollout_fragment_length, 1500)
+
+    def test_fragment_follows_runner_count(self):
+        from projects.exl_50u.dina_control.multinode import fragment_for
+        self.assertEqual(fragment_for(6000, 30), 200)
+        self.assertEqual(fragment_for(6000, 200), 30)
+        self.assertEqual(fragment_for(12000, 400), 30)

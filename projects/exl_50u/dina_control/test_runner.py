@@ -105,7 +105,7 @@ def _run_test_body(model_path, port, plant_mode, max_steps, eval_seed, apply_noi
         if system.controller is not None:
             action = system.controller.policy(obs)
         else:
-            action = np.asarray(zero_volt_action(), dtype=np.float32)
+            action = simulator.zero_volt_policy_action()
         obs, reward, terminated, truncated, step_info = simulator.step(action)
         target = np.asarray(step_info.get("target", np.zeros(4)), dtype=float)
         meas = simulator.physical_measurement(step_info)
@@ -146,6 +146,8 @@ def _run_test_body(model_path, port, plant_mode, max_steps, eval_seed, apply_noi
         writer = csv.DictWriter(handle, fieldnames=list(rows[0].keys()) if rows else ["time_ms"])
         writer.writeheader()
         writer.writerows(rows)
+    for row in rows:
+        row.setdefault("start_ms", 700)
     summary = summarize_episode(rows, max_steps=int(max_steps))
     (dest / "summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -154,7 +156,7 @@ def _run_test_body(model_path, port, plant_mode, max_steps, eval_seed, apply_noi
               f"mean_reward={np.mean([row['reward'] for row in rows]):.2f}")
         print(f"Ip_ref range {min(row['Ip_ref'] for row in rows):.1f}–"
               f"{max(row['Ip_ref'] for row in rows):.1f} kA "
-              f"(14079 实验/EFIT，不是 500 kA 表)")
+              f"(14079 的 400 kA 分段目标表)")
     print(f"saved {csv_path}")
     return rows
 

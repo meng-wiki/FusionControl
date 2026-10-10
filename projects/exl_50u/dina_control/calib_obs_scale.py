@@ -106,10 +106,11 @@ def main():
         raise SystemExit("需要 --model-path 或 --from-progress-dir")
     scale = collect_scales(model, args.port, max_steps=args.max_steps)
     path = Path(__file__).with_name("obs_scales.json")
-    payload = {
+    payload = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    payload.update({
         "ipf_scale_A": [float(value) for value in scale],
         "note": "各路 |I_PF| 的 99 分位数，由 calib_obs_scale.py 写入。",
-    }
+    })
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(f"wrote {path}")
 
