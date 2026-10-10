@@ -1,0 +1,66 @@
+# 与同目录 Dockerfile 等价的 Apptainer 定义文件（天河登录节点无 docker 时用）。
+#   module add proxy/proxy apptainer/1.3.6
+#   apptainer build --fakeroot dina_runtime.sif dina_runtime.def
+# 在本目录执行（%files 用相对路径）。修改依赖时两边同步改。
+Bootstrap: docker
+From: docker.m.daocloud.io/library/ubuntu:26.04
+
+%files
+    requirements-runtime.txt /opt/dina_runtime/requirements-runtime.txt
+
+%environment
+    export LANG=C.UTF-8 LC_ALL=C.UTF-8
+    export VIRTUAL_ENV=/opt/venv
+    export PATH=/opt/venv/bin:$PATH
+    export UV_PYTHON_INSTALL_DIR=/opt/python
+    export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+    export DINA_PLANT_WORK_DIR=${DINA_PLANT_WORK_DIR:-/tmp/dina_plant_work}
+    export PYTHONDONTWRITEBYTECODE=1
+    export RAY_USAGE_STATS_ENABLED=0
+
+%post
+    set -e
+    APT_MIRROR=${APT_MIRROR:-http://mirrors.aliyun.com/ubuntu}
+    PIP_INDEX=${PIP_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}
+    TORCH_INDEX=${TORCH_INDEX:-https://download.pytorch.org/whl/cpu}
+    TORCH_VERSION=${TORCH_VERSION:-2.9.1}
+    PYTHON_VERSION=${PYTHON_VERSION:-3.12}
+    export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8
+
+    echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/99sandbox-root
+    sed -i -E "s#https?://(archive|security|ports)\.ubuntu\.com/ubuntu/?#${APT_MIRROR}/#g" \
+        /etc/apt/sources.list.d/ubuntu.sources
+    apt-get update
+    apt-get install -y --no-install-recommends \
+        gcc-15 g++-15 gfortran-15 gcc g++ gfortran make binutils \
+        libgfortran5 \
+        python3 python3-pip \
+        git ca-certificates curl procps iproute2 hostname less numactl
+    rm -rf /var/lib/apt/lists/*
+    gfortran --version | head -1 | grep -q ' 15\.2\.0'
+    gcc --version | head -1 | grep -q ' 15\.2\.0'
+
+    export UV_PYTHON_INSTALL_DIR=/opt/python UV_LINK_MODE=copy UV_NO_CACHE=1
+    pip3 install --break-system-packages --no-cache-dir -i "${PIP_INDEX}" uv
+    uv python install "${PYTHON_VERSION}"
+    uv venv --python "${PYTHON_VERSION}" /opt/venv
+    uv pip install --python /opt/venv/bin/python --index-url "${TORCH_INDEX}" "torch==${TORCH_VERSION}"
+    uv pip install --python /opt/venv/bin/python --index-url "${PIP_INDEX}" \
+        -r /opt/dina_runtime/requirements-runtime.txt
+    uv pip freeze --python /opt/venv/bin/python > /opt/dina_runtime/pip-freeze.txt
+    /opt/venv/bin/python -c "import torch, ray, ray.rllib, gymnasium, numpy, yaml; \
+assert not torch.cuda.is_available(); print('torch', torch.__version__, 'ray', ray.__version__)"
+
+    {
+      echo "dina_runtime"
+      echo "gfortran: $(gfortran --version | head -1)"
+      echo "python:   $(/opt/venv/bin/python --version)"
+      echo "glibc:    $(ldd --version | head -1)"
+    } > /opt/dina_runtime/VERSION
+
+%runscript
+    exec "$@"
+
+%labels
+    org.opencontainers.image.title dina_runtime
+    org.opencontainers.image.source https://github.com/meng-wiki/fusioncontrol
