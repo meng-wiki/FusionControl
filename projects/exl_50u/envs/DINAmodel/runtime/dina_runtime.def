@@ -13,7 +13,7 @@ From: docker.m.daocloud.io/library/ubuntu:26.04
     export VIRTUAL_ENV=/opt/venv
     export PATH=/opt/venv/bin:$PATH
     export UV_PYTHON_INSTALL_DIR=/opt/python
-    export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+    export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
     export DINA_PLANT_WORK_DIR=${DINA_PLANT_WORK_DIR:-/tmp/dina_plant_work}
     export PYTHONDONTWRITEBYTECODE=1
     export RAY_USAGE_STATS_ENABLED=0

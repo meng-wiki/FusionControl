@@ -60,6 +60,7 @@ assert not torch.cuda.is_available(); print('torch', torch.__version__, 'ray', r
 # 容器文件系统只读：plant 会话目录和 Ray 临时目录都要放到可写的绑定目录
 ENV OMP_NUM_THREADS=1 \
     MKL_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
     DINA_PLANT_WORK_DIR=/tmp/dina_plant_work \
     PYTHONDONTWRITEBYTECODE=1 \
     RAY_USAGE_STATS_ENABLED=0

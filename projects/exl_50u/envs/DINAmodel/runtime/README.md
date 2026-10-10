@@ -8,7 +8,8 @@
 | 编译器 | gcc / gfortran 15.2.0（`15.2.0-16ubuntu1`，与 nkuai 编 `libdina.so` 的版本相同） |
 | Python | 3.12（uv 安装的 python-build-standalone），venv 在 `/opt/venv`，已加入 `PATH` |
 | 依赖 | `torch==2.9.1+cpu`、`ray[rllib]==2.52.0` 及 `requirements-runtime.txt`；完整版本见镜像内 `/opt/dina_runtime/pip-freeze.txt` |
-| 默认环境 | `OMP_NUM_THREADS=1`、`DINA_PLANT_WORK_DIR=/tmp/dina_plant_work`、`RAY_USAGE_STATS_ENABLED=0` |
+| 默认环境 | `OMP_NUM_THREADS=1`、`MKL_NUM_THREADS=1`、`OPENBLAS_NUM_THREADS=1`、`DINA_PLANT_WORK_DIR=/tmp/dina_plant_work`、`RAY_USAGE_STATS_ENABLED=0` |
+| 绑核 | 镜像内有 `numactl`。天河是 cgroup v1，`apptainer --cpus` 不可用，绑核在镜像外做 |
 
 `Dockerfile` 和 `dina_runtime.def` 内容等价，改依赖时两边一起改。
 
@@ -53,3 +54,18 @@ apptainer exec --cleanenv -B /fs2 --pwd <fusioncontrol> --env PYTHONPATH=<fusion
 ```
 
 容器内文件系统只读：plant 工作目录、Ray 临时目录都在宿主 `/tmp`（Apptainer 默认绑定），对象存储用宿主 `/dev/shm`。
+
+## 线程与绑核（天河 debug6，2026-10-10）
+
+libdina 不链接 OpenMP/BLAS。numpy 和 torch 会按线程变量开线程，所以镜像默认把 `OMP`、`MKL`、`OPENBLAS` 都设成 1。已发布的 `dina_runtime_20261010b.sif` 是在写入 `OPENBLAS_NUM_THREADS` 之前打的，天河作业脚本会再导出这三个变量。天河 rootless apptainer 不能用 `--cpus`（cgroup v1）。每个 plant 的绑核在镜像外完成：`numactl --physcpubind=<核> --membind=<该核的 NUMA 节点>`，核按两个 NUMA 交替分配，0、1 号核留给 Ray。脚本在 `/fs2/home/mengweiqi/work/tianhe/scripts/plant_bind.sh`，不进这个仓库。
+
+debug6 上 1/28/54 个 plant、各 20 步（14795@700 ms，整步墙钟）：
+
+| plant 数 | 不绑核 | 绑核 |
+|---|---|---|
+| 1（线程=1） | 1.718 s/步 | 1.717 s/步 |
+| 1（不设线程变量） | 1.717 s/步，逐步时间与上两行相同 | — |
+| 28（交替 NUMA） | 2.035 s/步 | 2.024 s/步 |
+| 54 | 2.318 s/步 | 2.300 s/步 |
+
+1 个 plant 时，714 ms 之后约 2.7–3.1 s/步，三种线程/绑核设置的逐步时间重合，所以这段变慢不是线程打出来的。28 个 plant 如果按顺序把核填满 node0，绑核比不绑慢约 9%（2.222 s 对 2.043 s）；改成两路交替后两者一样。54 个 plant 绑核没有收益。满负载比单 plant 慢大约 35%。
