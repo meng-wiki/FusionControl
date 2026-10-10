@@ -1,0 +1,76 @@
+name: notify
+
+on:
+  push:
+    branches: [notify]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: notify
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Post comment to notification issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const { owner, repo } = context.repo;
+            const TITLE = '训练通知';
+            const LABEL = 'notify';
+            const MENTION = '@meng-wiki';
+
+            try {
+              await github.rest.issues.getLabel({ owner, repo, name: LABEL });
+            } catch (e) {
+              if (e.status !== 404) throw e;
+              await github.rest.issues.createLabel({ owner, repo, name: LABEL, color: '1d76db', description: '推送即通知' });
+            }
+
+            const { data: found } = await github.rest.issues.listForRepo({
+              owner, repo, labels: LABEL, state: 'all', per_page: 100,
+            });
+            let issue = found.find(i => i.title === TITLE && !i.pull_request);
+            if (!issue) {
+              issue = (await github.rest.issues.create({
+                owner, repo, title: TITLE, labels: [LABEL],
+                body: `${MENTION} 本 issue 由 \`notify\` 分支的 workflow 自动维护：每次 push 到 \`notify\` 分支都会在这里发一条评论。`,
+              })).data;
+            } else if (issue.state === 'closed') {
+              await github.rest.issues.update({ owner, repo, issue_number: issue.number, state: 'open' });
+            }
+
+            const { data: commit } = await github.rest.repos.getCommit({ owner, repo, ref: context.sha });
+            const message = commit.commit.message.trim();
+            const [subject, ...rest] = message.split('\n');
+            const bodyText = rest.join('\n').trim();
+
+            let latest = '';
+            if (fs.existsSync('notify/latest.md')) {
+              latest = fs.readFileSync('notify/latest.md', 'utf8').trim();
+            }
+
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const parts = [
+              `${MENTION} **${subject}**`,
+              bodyText,
+              latest ? `---\n**notify/latest.md**\n\n${latest}` : '',
+              `---\n<sub>commit [\`${context.sha.slice(0, 7)}\`](${commit.html_url}) · [run](${runUrl})</sub>`,
+            ].filter(Boolean);
+            let body = parts.join('\n\n');
+            if (body.length > 65000) body = body.slice(0, 65000) + '\n\n…（已截断）';
+
+            const { data: comment } = await github.rest.issues.createComment({
+              owner, repo, issue_number: issue.number, body,
+            });
+            core.notice(`issue: ${issue.html_url}`);
+            core.notice(`comment: ${comment.html_url}`);
