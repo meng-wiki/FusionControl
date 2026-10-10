@@ -1,7 +1,8 @@
-误差观测新方案代码已完成，开了 draft PR：https://github.com/meng-wiki/FusionControl/pull/7
+新方案代码在天河 debug6 上用真实 DINA 联调通过，等你决定是否开始 A 阶段训练。
 
-- 22 维纯误差观测，起点单点反演电压偏置，两段随机目标（爬升 <800 ms + 平顶 800–1200 ms），1200 ms 截停
-- PF3/PF4 ±172 V、0.00277 Ω；分段评估与判据；独立评估节点；多节点 Ray
-- 单元测试 120 项通过；本地近似模型冒烟通过；尚未在天河跑 DINA
-- 按天河实测重算：4+1 节点 90 万步约 4.2–5.6 h
-- 下一步：天河 debug6 联调（等绑核基准完成后）
+- PR #7：https://github.com/meng-wiki/FusionControl/pull/7 （draft，未合并）；PR #6 镜像：https://github.com/meng-wiki/FusionControl/pull/6
+- 单节点：120 项测试通过；val/14079/grid 短回合正常（22 维误差观测、截停正确）；1 轮 PPO 29 s
+- 2 节点：跨节点 plant 连接双向可用；1 轮 PPO 28 s
+- 五个起点存点已就绪；RESET 2.0–2.9 s
+- 714 ms 后约 3 s/步与线程无关；绑核收益很小（28 plant 时约 0.5%）
+- cp6 不限时，最多 10 节点
