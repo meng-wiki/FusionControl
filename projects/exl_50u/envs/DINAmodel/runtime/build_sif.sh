@@ -2,7 +2,7 @@
 # 在天河登录节点构建运行时 SIF。
 #   bash build_sif.sh [输出.sif]           # 默认 /fs2/home/$USER/work/images/dina_runtime_<日期>.sif
 #   METHOD=def bash build_sif.sh           # 跳过 podman，直接 apptainer build --fakeroot
-#   METHOD=pull TAG=<版本> bash build_sif.sh  # 从阿里云公开仓库拉取 Meng 推送的镜像
+#   METHOD=pull TAG=<标签> bash build_sif.sh  # 从镜像仓库拉取（REGISTRY_IMAGE 可改）
 #
 # podman 路线：/etc/subuid 里没有本用户，rootless podman 只有单 uid 映射，
 # 默认 overlay 存储解包镜像时 lchown 失败；改用 vfs + ignore_chown_errors，存储放本地盘 /tmp。

@@ -12,16 +12,11 @@
 
 `Dockerfile` 和 `dina_runtime.def` 内容等价，改依赖时两边一起改。
 
-## nkuai（docker）构建并推送到阿里云
+## 有 docker 的机器上构建
 
 ```bash
 cd fusioncontrol/projects/exl_50u/envs/DINAmodel/runtime
-VER=20261010
-REG=crpi-1xpztxg2v2hhh8ly.cn-beijing.personal.cr.aliyuncs.com/mengwq/dina_plant
-docker build -t dina_runtime:$VER .          # 拉不到 daocloud 时加 --build-arg BASE_IMAGE=ubuntu:26.04
-docker tag dina_runtime:$VER $REG:runtime-$VER
-docker login --username=dt_4881761924 crpi-1xpztxg2v2hhh8ly.cn-beijing.personal.cr.aliyuncs.com
-docker push $REG:runtime-$VER
+docker build -t dina_runtime:20261010 .      # 拉不到 daocloud 时加 --build-arg BASE_IMAGE=ubuntu:26.04
 ```
 
 ## 天河构建 SIF
@@ -31,8 +26,18 @@ docker push $REG:runtime-$VER
 ```bash
 bash build_sif.sh                                   # podman build → docker-archive → SIF
 METHOD=def bash build_sif.sh                        # apptainer build --fakeroot（podman 不可用时）
-METHOD=pull TAG=runtime-20261010 bash build_sif.sh  # 从阿里云公开仓库拉 nkuai 推送的镜像
+METHOD=pull TAG=<标签> bash build_sif.sh            # 从镜像仓库拉取（REGISTRY_IMAGE 可改）
 ```
+
+天河实测（2026-10-10）：podman 构建约 9 分钟，转 SIF 约 2 分钟，`.def` 走 `--fakeroot` 约 5 分钟，
+两条路线 `pip-freeze` 相同（`pip-freeze-20261010.txt`）。
+
+**天河运行 SIF 前要装 squashfuse。** 模块版 apptainer 1.3.6 不带 squashfuse，`/fs2` 又是 nosuid，
+默认每次 `apptainer exec` 都会把整个 SIF 解包成临时沙箱（解到模块设定的 `~/.tmp`，Lustre 上要几分钟）。
+把 EPEL8 的 `squashfuse-0.1.104` 和 `squashfuse-libs` 两个 rpm 用 `rpm2cpio | cpio -idm` 解到用户目录，
+再写一个设好 `LD_LIBRARY_PATH` 的 `squashfuse_ll` 包装脚本放进 `PATH`，`exec` 启动即降到约 0.5 s。
+同时把 `APPTAINER_TMPDIR` 设到 `/tmp`。注意：`exec` 的主进程一退出，apptainer 会终止 squashfuse，
+同一次 `exec` 里放到后台的进程（比如 plant_server）随即看不到镜像文件；plant 要和使用它的进程在同一次 `exec` 里。
 
 ## 使用
 
