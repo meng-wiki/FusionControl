@@ -1,8 +1,7 @@
-运行时镜像在天河上验证通过。
+误差观测新方案代码已完成，开了 draft PR：https://github.com/meng-wiki/FusionControl/pull/7
 
-- SIF：/fs2/home/mengweiqi/work/images/dina_runtime_20261010.sif（备份 docker-archive 同目录）
-- 容器内编译的 libdina 与 nkuai 版本开环 Ip 完全一致
-- debug6 单节点：开环、PPO 1 轮、S1 冒烟 31 项通过
-- debug6 2 节点：Ray 跨节点采样通过
-- 注意：天河单 plant 每步约 1.7 s（714 ms 后约 3 s），比 nkuai 慢，算力估计需重算
-- PR：https://github.com/meng-wiki/FusionControl/pull/6
+- 22 维纯误差观测，起点单点反演电压偏置，两段随机目标（爬升 <800 ms + 平顶 800–1200 ms），1200 ms 截停
+- PF3/PF4 ±172 V、0.00277 Ω；分段评估与判据；独立评估节点；多节点 Ray
+- 单元测试 120 项通过；本地近似模型冒烟通过；尚未在天河跑 DINA
+- 按天河实测重算：4+1 节点 90 万步约 4.2–5.6 h
+- 下一步：天河 debug6 联调（等绑核基准完成后）
