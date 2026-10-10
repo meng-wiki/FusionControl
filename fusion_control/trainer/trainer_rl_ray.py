@@ -491,6 +491,27 @@ class TrainerRLRay(TrainerBase):
 
         return algo_config
 
+    def _release_system_plant(self) -> None:
+        """Close the plant socket held by the system simulator's startup reset.
+
+        Multi-node runs point that simulator at a training endpoint, and every
+        endpoint is then assigned to an env runner. The runner cannot RESET a
+        plant whose previous client is still connected.
+        """
+        sim = getattr(self, "simulator", None)
+        cfg = getattr(sim, "config", None)
+        sock = cfg.get("socket_config") if hasattr(cfg, "get") else None
+        endpoints = sock.get("endpoints") if hasattr(sock, "get") else None
+        if not endpoints:
+            return
+        close = getattr(getattr(sim, "engine", None), "close", None)
+        if close is None:
+            return
+        try:
+            close()
+        except Exception:
+            pass
+
     def train(self, num_iters: Optional[int] = None, initial_checkpoint: Optional[str] = None,**kwargs) -> Dict[str, Any]:
         """Execute distributed training using Ray Tune.
         
@@ -532,6 +553,7 @@ class TrainerRLRay(TrainerBase):
             ValueError: If required configuration is missing.
         """
         self.is_training = True
+        self._release_system_plant()
         try:
             cfg: Dict[str, Any] = self.config or {}
             run_cfg: Dict[str, Any] = cfg.get("run") or {}

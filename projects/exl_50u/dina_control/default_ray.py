@@ -639,8 +639,15 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
 
     predictor = config.predictor = ml_collections.ConfigDict()
     predictor.time_step = system.dt
-    predictor.port = 0 if evaluation_port is None else int(evaluation_port) - 1
-    predictor.host = "127.0.0.1"
+    if endpoints:
+        # train_controller resets the system simulator before Ray starts. With
+        # no spare local plant, that reset has to hit a real endpoint; the
+        # trainer drops the socket before workers connect.
+        predictor.host = str(endpoints[0][0])
+        predictor.port = int(endpoints[0][1])
+    else:
+        predictor.port = 0 if evaluation_port is None else int(evaluation_port) - 1
+        predictor.host = "127.0.0.1"
     predictor.action_dim = PLANT_ACTION_DIM
     predictor.observation_dim = config.observation_dim
     predictor.shot = int(TRAIN_SHOTS[0])

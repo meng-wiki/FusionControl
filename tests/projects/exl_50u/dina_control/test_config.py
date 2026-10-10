@@ -143,6 +143,8 @@ class TestDinaRayConfig(unittest.TestCase):
         sock = cfg.simulator.socket_config
         self.assertEqual(len(sock.endpoints), 4)
         self.assertEqual(list(sock.endpoints[2]), ["nodeB", 5560])
+        self.assertEqual(cfg.predictor.host, "nodeA")
+        self.assertEqual(int(cfg.predictor.port), 5560)
         self.assertEqual(list(sock.evaluation_endpoint), ["nodeE", 5570])
         self.assertEqual(cfg.trainer.env_runners.num_env_runners, 4)
         self.assertEqual(cfg.trainer.training.train_batch_size, 6000)

@@ -105,7 +105,8 @@ def wait_registry(registry: Path, nodes: int, timeout_s: float = 900.0) -> list[
 
 def _cmd_plants(args) -> int:
     from .default_ray import launch_plants
-    ports = launch_plants(int(args.base_port), int(args.count), bind_host=args.bind)
+    ports = launch_plants(int(args.base_port), int(args.count), bind_host=args.bind,
+                          stop_existing=not args.keep_existing)
     host = args.host or node_host()
     path = write_registry(Path(args.registry), host, ports)
     print(f"{host}: {len(ports)} 个 plant 已登记到 {path}")
@@ -140,6 +141,9 @@ def main(argv=None) -> int:
     plants.add_argument("--host", default="", help="登记用的主机名，默认本机 hostname")
     plants.add_argument("--registry", required=True)
     plants.add_argument("--hold", action="store_true", help="登记后常驻，作业结束时一起退出")
+    plants.add_argument("--keep-existing", action="store_true",
+                        help="不结束本节点已有的 plant（同一节点再起第二组，如共用节点的评估 plant）；"
+                             "本组端口上的残留仍会清掉")
     plants.set_defaults(func=_cmd_plants)
     wait = sub.add_parser("wait", help="等到指定数量的节点登记完")
     wait.add_argument("--registry", required=True)
