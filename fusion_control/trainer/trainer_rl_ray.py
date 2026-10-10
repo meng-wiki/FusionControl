@@ -117,6 +117,15 @@ def _env_worker_index(env_config: Any) -> int:
     return int(value)
 
 
+RAY_FORWARD_PREFIXES = ("DINA_", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")
+
+
+def ray_forward_env(environ) -> Dict[str, str]:
+    """Environment variables forwarded to Ray workers on other nodes."""
+    return {key: str(value) for key, value in environ.items()
+            if key.startswith(RAY_FORWARD_PREFIXES)}
+
+
 def assign_engine_port(
     engine_cfg: Dict[str, Any],
     env_config: Any,
@@ -126,14 +135,31 @@ def assign_engine_port(
     base_port: int,
     evaluation_port: Optional[int],
     num_env_runners: int,
+    endpoints: Optional[list] = None,
+    evaluation_endpoint: Optional[Any] = None,
+    host_key: str = "host",
 ) -> int:
-    """给本 worker 的 plant 端口赋值。评估和环境名都不依赖训练分支才有的变量。"""
+    """给本 worker 的 plant 端口赋值。评估和环境名都不依赖训练分支才有的变量。
+
+    endpoints 是 (host, port) 列表时，第 i 个训练 worker 连 endpoints[(i-1) % n]，
+    plant 可以在任意节点上；否则沿用本机 base_port 连续端口。
+    """
     worker_index = _env_worker_index(env_config)
     if socket_enabled:
         if env_config.get("port_override"):
             engine_cfg[port_key] = int(env_config["port_override"])
+            if env_config.get("host_override"):
+                engine_cfg[host_key] = str(env_config["host_override"])
+        elif env_config.get("is_evaluation") and evaluation_endpoint:
+            host, port = evaluation_endpoint
+            engine_cfg[host_key] = str(host)
+            engine_cfg[port_key] = int(port)
         elif env_config.get("is_evaluation") and evaluation_port:
             engine_cfg[port_key] = int(evaluation_port)
+        elif endpoints:
+            host, port = endpoints[(worker_index - 1) % len(endpoints)]
+            engine_cfg[host_key] = str(host)
+            engine_cfg[port_key] = int(port)
         else:
             engine_cfg[port_key] = base_port + (
                 (worker_index - 1) % max(num_env_runners, 1))
@@ -238,7 +264,12 @@ class TrainerRLRay(TrainerBase):
         # 初始化 Ray（允许 local_mode 便于调试）
         if not ray.is_initialized():
             local_mode = bool(config.get('local_mode', False))
-            ray.init(ignore_reinit_error=True, local_mode=local_mode)
+            init_kwargs = {}
+            if os.environ.get('RAY_ADDRESS', '').strip():
+                # Workers on other nodes inherit their raylet's environment, not
+                # the driver's; forward the project settings explicitly.
+                init_kwargs['runtime_env'] = {'env_vars': ray_forward_env(os.environ)}
+            ray.init(ignore_reinit_error=True, local_mode=local_mode, **init_kwargs)
 
         # self.setup_simulator(simulator)
         self.simulator = simulator
@@ -301,6 +332,8 @@ class TrainerRLRay(TrainerBase):
         base_port = socket_cfg.get('base_port', 5559)
         port_key = socket_cfg.get('port_key', 'port')
         evaluation_port = socket_cfg.get('evaluation_port', None)
+        endpoints = [tuple(item) for item in (socket_cfg.get('endpoints') or [])]
+        evaluation_endpoint = socket_cfg.get('evaluation_endpoint') or None
         num_env_runners = self.config.get('env_runners', {}).get('num_env_runners', 1)
         
         # 文件锁目录
@@ -331,6 +364,8 @@ class TrainerRLRay(TrainerBase):
                     base_port=base_port,
                     evaluation_port=evaluation_port,
                     num_env_runners=num_env_runners,
+                    endpoints=endpoints,
+                    evaluation_endpoint=evaluation_endpoint,
                 )
 
                 final_config['engine'] = engine_class(config=engine_cfg)

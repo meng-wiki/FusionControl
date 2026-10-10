@@ -13,7 +13,10 @@ from pathlib import Path
 import ml_collections
 
 from .obs_v2 import DEFAULT_BLOCKS, obs_dim
-from .references import EVAL_SHOT, TARGET_KEYS, TRAIN_SHOTS, ka500_target
+from .obs_v3 import OBS_V3_DIM
+from .references import (
+    CUTOFF_MS, EVAL_SHOT, IP_RATE_MAX_KA_PER_MS, TARGET_KEYS, TRAIN_SHOTS, ka500_target,
+)
 from .rewards import TERMINAL_PENALTY, reward_function_config
 
 _TRUE = ("1", "true", "yes", "on")
@@ -108,6 +111,18 @@ DEFAULT_TEACHER = (
 )
 
 
+def results_root() -> Path:
+    """Training output root. DINA_RESULTS_DIR keeps runs out of the repository.
+
+    The default (dina_control/results) is not git-ignored, so long runs there
+    dirty the working tree; on Tianhe point it at /fs2/.../runs.
+    """
+    raw = os.environ.get("DINA_RESULTS_DIR", "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return Path(__file__).resolve().parent / "results"
+
+
 def teacher_path() -> str:
     raw = os.environ.get("DINA_TEACHER", "").strip()
     return str(Path(raw).expanduser()) if raw else str(DEFAULT_TEACHER)
@@ -162,8 +177,42 @@ def _start_ms_from_env():
     return [int(part) for part in raw.split(",") if part.strip()]
 
 
+def observation_dim_for(obs_version: str, obs_blocks, pf34: bool) -> int:
+    if obs_version == "v2":
+        return obs_dim(obs_blocks, pf34=pf34)
+    if obs_version == "v3":
+        return OBS_V3_DIM
+    return 8
+
+
+def action_bias_enabled(obs_version: str) -> bool:
+    """Start-time inverted-voltage bias (plan 3.1). On by default for v3 only."""
+    raw = os.environ.get("DINA_ACTION_BIAS", "").strip().lower()
+    if raw:
+        return raw in _TRUE
+    return obs_version == "v3"
+
+
+def eval_mode() -> str:
+    """offline: an eval node validates saved checkpoints. sync: callback validates."""
+    raw = os.environ.get("DINA_EVAL_MODE", "offline").strip().lower()
+    return raw if raw in ("offline", "sync", "off") else "offline"
+
+
+def two_phase_target_rand() -> dict:
+    rate = float(os.environ.get("DINA_IP_RATE_MAX", "") or IP_RATE_MAX_KA_PER_MS)
+    return {
+        "ip_scale_l0": (0.95, 1.05),
+        "ip_scale_l1": (0.70, 1.10),
+        "mode_probs": {"two_phase": 0.7, "table": 0.15, "own_experiment": 0.15},
+        "ip_rate_max_kA_per_ms": rate,
+        "p_start_offset": 0.3,
+        "shape_ramp_frac": 0.6,
+    }
+
+
 def _horizon_from_env():
-    raw = os.environ.get("DINA_HORIZON", "200,500").strip()
+    raw = os.environ.get("DINA_HORIZON", "200,400").strip()
     parts = [int(part) for part in raw.split(",") if part.strip()]
     if len(parts) == 1:
         return parts[0], parts[0]
@@ -192,6 +241,126 @@ def _stop_plant_servers() -> None:
     time.sleep(1.0)
 
 
+def _listening_inodes(port: int) -> set[str]:
+    """Socket inodes listening on a local TCP port (any address), from /proc/net."""
+    inodes: set[str] = set()
+    for name in ("tcp", "tcp6"):
+        path = Path("/proc/net") / name
+        try:
+            lines = path.read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 10 or parts[3] != "0A":
+                continue
+            if int(parts[1].rsplit(":", 1)[1], 16) == int(port):
+                inodes.add(parts[9])
+    return inodes
+
+
+def _pids_holding(inodes: set[str]) -> list[int]:
+    if not inodes:
+        return []
+    targets = {f"socket:[{inode}]" for inode in inodes}
+    me = os.getpid()
+    pids = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit() or int(entry.name) == me:
+            continue
+        try:
+            for fd in (entry / "fd").iterdir():
+                if os.readlink(fd) in targets:
+                    pids.append(int(entry.name))
+                    break
+        except OSError:
+            continue
+    return pids
+
+
+def port_in_use(port: int) -> bool:
+    if _listening_inodes(port):
+        return True
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.5)
+        return sock.connect_ex(("127.0.0.1", int(port))) == 0
+
+
+def free_ports(ports, timeout: float = 15.0) -> list[int]:
+    """Kill leftover processes still listening on ports. Returns ports that stay busy.
+
+    A plant left over from an earlier job (for example after its Apptainer
+    mount was torn down) still accepts connections but fails on RESET, so a
+    port check alone would connect to a broken plant.
+    """
+    busy = [int(port) for port in ports if port_in_use(port)]
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        if not busy:
+            return []
+        for port in busy:
+            for pid in _pids_holding(_listening_inodes(port)):
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    pass
+        deadline = time.time() + timeout / 2.0
+        while time.time() < deadline:
+            busy = [port for port in busy if port_in_use(port)]
+            if not busy:
+                return []
+            time.sleep(0.2)
+    return busy
+
+
+PLANT_ROOT_SOURCES = (
+    "python/core/dina_core.py",
+    "python/core/controller.py",
+    "python/core/run_config.py",
+)
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def plant_root_mismatches(plant_root: Path, dina: Path | None = None) -> list[str]:
+    """Python sources a DINA_PLANT_ROOT bundle uses instead of the DINA checkout."""
+    dina = dina_root() if dina is None else Path(dina)
+    out = []
+    for rel in PLANT_ROOT_SOURCES:
+        ref = dina / rel
+        copy = Path(plant_root) / rel
+        if not ref.is_file():
+            continue
+        if not copy.is_file():
+            out.append(f"{rel}: plant root 缺少该文件")
+        elif _sha256(copy) != _sha256(ref):
+            out.append(f"{rel}: 与 {ref} 不一致")
+    return out
+
+
+def check_plant_root() -> None:
+    """With DINA_PLANT_ROOT set, plant_server imports dina_core.py from that copy.
+
+    Refuse to start when the copy differs from the DINA checkout, unless
+    DINA_PLANT_ROOT_ALLOW_MISMATCH=1.
+    """
+    raw = os.environ.get("DINA_PLANT_ROOT", "").strip()
+    if not raw:
+        return
+    problems = plant_root_mismatches(Path(raw).expanduser())
+    if not problems:
+        return
+    text = "；".join(problems)
+    if os.environ.get("DINA_PLANT_ROOT_ALLOW_MISMATCH", "").strip().lower() in _TRUE:
+        print(f"警告：DINA_PLANT_ROOT 与 DINA 仓库不一致：{text}", flush=True)
+        return
+    raise RuntimeError(
+        f"DINA_PLANT_ROOT={raw} 的代码拷贝与 DINA 仓库 {dina_root()} 不一致：{text}。"
+        "重新拷贝，或设 DINA_PLANT_ROOT_ALLOW_MISMATCH=1 强制使用")
+
+
 def _wait_port(port: int, timeout: float = 30.0) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -211,11 +380,17 @@ def resolved_plant_count(default: int = NATIVE_PLANT_COUNT) -> int:
     return max(int(raw), 2)
 
 
+def fixed_train_batch() -> int:
+    """DINA_TRAIN_BATCH overrides the fixed 6000-step batch (plan 7.2, option two)."""
+    raw = os.environ.get("DINA_TRAIN_BATCH", "").strip()
+    return max(int(raw), 1) if raw else FIXED_TRAIN_BATCH
+
+
 def resolved_train_batch_size(plant_mode: str, num_env_runners: int,
                               num_envs: int, fragment: int) -> int:
-    """Native sampling stays at 6000 steps. Other modes follow the workers."""
-    if plant_mode == "native":
-        return FIXED_TRAIN_BATCH
+    """Native/multi-node sampling keeps a fixed batch. Other modes follow the workers."""
+    if plant_mode in ("native", "external"):
+        return fixed_train_batch()
     return (max(int(num_env_runners), 1)
             * max(int(num_envs), 1)
             * max(int(fragment), 1))
@@ -233,33 +408,50 @@ def plant_env(base_env) -> dict:
     return env
 
 
-def native_start(base_port: int, num_plants: int = NATIVE_PLANT_COUNT) -> tuple[int, int]:
-    """Launch host DINA plants. Returns (num_plants, evaluation_port)."""
+def launch_plants(base_port: int, num_plants: int, bind_host: str | None = None,
+                  log_dir: Path | None = None, stop_existing: bool = True) -> list[int]:
+    """Start num_plants plant_server processes on this node. Returns the ports.
+
+    bind_host defaults to DINA_PLANT_BIND (127.0.0.1). Multi-node runs bind
+    0.0.0.0 so Ray workers on other nodes can reach the plants.
+    """
     if not _PLANT_SERVER.is_file():
         raise FileNotFoundError(f"找不到 plant_server: {_PLANT_SERVER}")
-    _stop_plant_servers()
-    log_dir = Path("/tmp/dina_plants")
+    check_plant_root()
+    ports = [base_port + i for i in range(num_plants)]
+    if stop_existing:
+        _stop_plant_servers()
+    busy = free_ports(ports)
+    if busy:
+        raise RuntimeError(f"端口仍被占用（可能是别的用户或无法结束的残留 plant）: {busy}")
+    host = bind_host or os.environ.get("DINA_PLANT_BIND", "127.0.0.1").strip() or "127.0.0.1"
+    log_dir = Path(log_dir or os.environ.get("DINA_PLANT_LOG_DIR", "/tmp/dina_plants"))
     log_dir.mkdir(parents=True, exist_ok=True)
     env = plant_env(os.environ)
     env["OMP_NUM_THREADS"] = "1"
     env["MKL_NUM_THREADS"] = "1"
     env["OPENBLAS_NUM_THREADS"] = "1"
     python = os.environ.get("DINA_PLANT_PYTHON", sys.executable)
-    for i in range(num_plants):
-        port = base_port + i
+    for port in ports:
         log_path = log_dir / f"plant_{port}.log"
         logf = open(log_path, "w", encoding="utf-8")
         subprocess.Popen(
-            [python, str(_PLANT_SERVER), "--host", "127.0.0.1",
+            [python, str(_PLANT_SERVER), "--host", host,
              "--port", str(port), "--checkpoint-ms", "700"],
             env=env,
             stdout=logf,
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-    missing = [base_port + i for i in range(num_plants) if not _wait_port(base_port + i)]
+    missing = [port for port in ports if not _wait_port(port)]
     if missing:
         raise RuntimeError(f"plant 未监听: {missing}，日志在 {log_dir}")
+    return ports
+
+
+def native_start(base_port: int, num_plants: int = NATIVE_PLANT_COUNT) -> tuple[int, int]:
+    """Launch host DINA plants. Returns (num_plants, evaluation_port)."""
+    launch_plants(base_port, num_plants)
     evaluation_port = base_port + num_plants - 1
     print(f"DINA 本机 plant 已启动 {num_plants} 个，"
           f"端口 {base_port}–{evaluation_port}，评估端口 {evaluation_port}")
@@ -299,17 +491,17 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     config.train_shots = list(TRAIN_SHOTS)
     config.eval_shot = EVAL_SHOT
     config.observation_keys = list(TARGET_KEYS) + [f"{k}_ref" for k in TARGET_KEYS]
-    obs_version = os.environ.get("DINA_OBS_VERSION", "v2").strip().lower() or "v2"
+    obs_version = os.environ.get("DINA_OBS_VERSION", "v3").strip().lower() or "v3"
     obs_blocks = _obs_blocks_from_env()
     pf34 = pf34_enabled()
     config.pf34_enabled = pf34
-    config.observation_dim = obs_dim(obs_blocks, pf34=pf34) if obs_version == "v2" else 8
+    config.observation_dim = observation_dim_for(obs_version, obs_blocks, pf34)
     config.action_min = list(ACTION_MIN)
     config.action_max = list(ACTION_MAX)
     config.action_dim = len(ACTION_MAX)
 
     system = config.system = ml_collections.ConfigDict()
-    system.save_path = os.path.join(config.path, "results", config.name)
+    system.save_path = str(results_root() / config.name)
     system.plot_results = True
     system.save_results = True
     system.dt = 0.001
@@ -351,18 +543,27 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     delay_env = os.environ.get("DINA_OBS_DELAY", "").strip().lower()
     simulator.apply_obs_delay = delay_env not in ("0", "false", "no", "off") if delay_env else True
     simulator.obs_delay_steps = 4
-    simulator.target_mode = os.environ.get("DINA_TARGET_MODE", "mixed").strip() or "mixed"
-    simulator.target_rand = {
-        "ip_scale_l0": (0.95, 1.05),
-        "ip_scale_l1": (0.70, 1.10),
-        "mode_probs": {"anchored_random": 0.7, "table": 0.15, "own_experiment": 0.15},
-        "ip_rate_max_kA_per_ms": float(os.environ.get("DINA_IP_RATE_MAX", "1.2") or 1.2),
-        "shape_ramp_frac": 0.6,
-    }
-    simulator.physics_dr = parse_physics_dr(None)
+    simulator.target_mode = os.environ.get("DINA_TARGET_MODE", "two_phase").strip() or "two_phase"
+    if simulator.target_mode in ("two_phase", "two_phase_only"):
+        simulator.target_rand = two_phase_target_rand()
+    else:
+        simulator.target_rand = {
+            "ip_scale_l0": (0.95, 1.05),
+            "ip_scale_l1": (0.70, 1.10),
+            "mode_probs": {"anchored_random": 0.7, "table": 0.15, "own_experiment": 0.15},
+            "ip_rate_max_kA_per_ms": float(os.environ.get("DINA_IP_RATE_MAX", "1.2") or 1.2),
+            "shape_ramp_frac": 0.6,
+        }
+    gated = (os.environ.get("DINA_CURRICULUM", "gated").strip() or "gated") == "gated"
+    # Under the gated curriculum the level table switches each term on (plan 4.3).
+    simulator.physics_dr = parse_physics_dr(os.environ.get(
+        "DINA_PHYSICS_DR", "client,vs_pid,dina" if gated else "client,vs_pid"))
     simulator.start_ms_choices = _start_ms_from_env()
     simulator.duration_ms = 1250.0
-    simulator.curriculum_mode = os.environ.get("DINA_CURRICULUM", "perf").strip() or "perf"
+    simulator.cutoff_ms = float(os.environ.get("DINA_CUTOFF_MS", "") or CUTOFF_MS)
+    simulator.action_bias = {"enabled": action_bias_enabled(obs_version), "missing": "error"}
+    simulator.eval_mode = eval_mode()
+    simulator.curriculum_mode = os.environ.get("DINA_CURRICULUM", "gated").strip() or "gated"
     simulator.curriculum_step = 0.25
     simulator.curriculum_score_gate = 65.0
     simulator.curriculum_early_gate = 0.10
@@ -406,7 +607,19 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     socket_config.cpus_per_container = 1
     socket_config.reserve_percentage = 10
 
-    if plant_mode == "docker":
+    from .multinode import endpoints_from_env, fragment_for
+    endpoints = endpoints_from_env("DINA_PLANT_ENDPOINTS")
+    eval_endpoints = endpoints_from_env("DINA_EVAL_ENDPOINTS")
+    socket_config.endpoints = [list(item) for item in endpoints]
+    socket_config.evaluation_endpoint = list(eval_endpoints[0]) if eval_endpoints else None
+    if endpoints and plant_mode != "surrogate":
+        # Plants were started per node (multinode.py); nothing is launched here.
+        plant_mode = "external"
+        num_containers = len(endpoints) + 2
+        evaluation_port = None
+        if eval_endpoints:
+            evaluation_port = int(eval_endpoints[0][1])
+    elif plant_mode == "docker":
         num_containers, evaluation_port = docker_start(
             socket_config.cpus_per_container,
             socket_config.reserve_percentage,
@@ -450,9 +663,19 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
 
     env_runners = trainer.env_runners = ml_collections.ConfigDict()
     env_runners.num_env_runners = max(num_containers - 2, 1)
+    runners_env = os.environ.get("DINA_NUM_ENV_RUNNERS", "").strip()
+    if runners_env:
+        env_runners.num_env_runners = max(int(runners_env), 1)
     env_runners.num_envs_per_env_runner = 1
     env_runners.num_cpus_per_env_runner = 1
-    env_runners.rollout_fragment_length = 200
+    fragment_env = os.environ.get("DINA_FRAGMENT", "").strip()
+    if fragment_env:
+        env_runners.rollout_fragment_length = max(int(fragment_env), 1)
+    elif plant_mode in ("native", "external"):
+        env_runners.rollout_fragment_length = fragment_for(
+            fixed_train_batch(), env_runners.num_env_runners)
+    else:
+        env_runners.rollout_fragment_length = 200
     env_runners.sample_timeout_s = 3600.0
     env_runners.create_env_on_local_worker = False
     env_runners.create_local_env_runner = False
@@ -466,8 +689,8 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
         env_runners.num_envs_per_env_runner,
         env_runners.rollout_fragment_length,
     )
-    training.minibatch_size = 200
-    training.num_epochs = 10
+    training.minibatch_size = int(os.environ.get("DINA_MINIBATCH", "") or 200)
+    training.num_epochs = int(os.environ.get("DINA_NUM_EPOCHS", "") or 10)
     training.gamma = 0.99
     training.lambda_ = 0.95
     training.kl_target = 0.01
@@ -535,13 +758,17 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
             "shot": EVAL_SHOT,
             "fixed_shot": EVAL_SHOT,
             "train_shots": [EVAL_SHOT],
-            "max_steps": 200,
-            "base_max_steps": 200,
-            "full_max_steps": 200,
+            # 14795 table task, 700 -> 1200 ms (plan 5.1).
+            "max_steps": 500,
+            "base_max_steps": 500,
+            "full_max_steps": 500,
+            "start_ms_override": 700,
+            "cutoff_ms": simulator.cutoff_ms,
             "target_mode": "table",
             "physics_dr": {"enabled": False},
             "ignore_curriculum_file": True,
             "pf34_enabled": pf34,
+            "action_bias": dict(simulator.action_bias),
         }
     }
 

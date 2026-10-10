@@ -1,4 +1,8 @@
-"""Exit 0 when a campaign stage meets its bar, otherwise exit 1."""
+"""Exit 0 when a campaign stage meets its bar, otherwise exit 1.
+
+Stages a240k / a900k / b are the error-observation retrain gates (plan section
+6). m1 / cont / m2 / m3 / pick are the earlier teacher-based campaign.
+"""
 from __future__ import annotations
 
 import argparse
@@ -346,6 +350,198 @@ def pick_winner(a_progress: str, b_progress: str, a_episodes: str = "", b_episod
     return "B" if b_clean > a_clean else "A"
 
 
+# ---------------------------------------------------------------------------
+# Error-observation retrain gates (plan section 6). All thresholds are absolute
+# and split into ramp (< 800 ms) and flat top (800-1200 ms). Training windows
+# are counted in environment steps.
+# ---------------------------------------------------------------------------
+
+STEP_COLUMNS = ("num_env_steps_sampled_lifetime", "num_env_steps_sampled", "timesteps_total")
+EARLY_WINDOW_STEPS = 30_000
+ERR_WINDOW_STEPS = 120_000
+# "Not rising": second-half mean of the error window may exceed the first half by this much.
+ERR_RISE_TOL = 0.005
+
+A240K = {"episode_len_min": 120.0, "table_ip_800_900_min": 350.0, "cs_v_mean_max": -100.0}
+
+PHASE_GATES = {
+    "a900k": {
+        "early_max": 0.10, "train_err_ramp": 0.10, "train_err_flat": 0.08,
+        "table_ip_800_900": 450.0, "table_mae_ramp": 0.08, "table_mae_flat": 0.05,
+        "grid_survive_ramp": 0.90, "grid_survive_full": 0.80,
+        "grid_mae_ramp": 0.08, "grid_mae_flat": 0.06,
+        "grid_shape_ramp": (12.0, 50.0, 0.08), "grid_shape_flat": (10.0, 40.0, 0.06),
+    },
+    "b": {
+        "early_max": 0.05, "train_err_ramp": 0.08, "train_err_flat": 0.06,
+        "table_ip_800_900": 480.0, "table_mae_ramp": 0.06, "table_mae_flat": 0.04,
+        "grid_survive_ramp": 0.97, "grid_survive_full": 0.90,
+        "grid_mae_ramp": 0.06, "grid_mae_flat": 0.04,
+        "grid_shape_ramp": (10.0, 45.0, 0.07), "grid_shape_flat": (8.0, 35.0, 0.05),
+    },
+}
+B_EXTRA = {"level": 1.0, "forced_max": 1.0, "vf_min": 0.5, "std_lo": 0.05, "std_hi": 0.35,
+           "seeds_needed": 4}
+_SHAPE_COLS = ("mae_rmin_mm", "mae_rmax_mm", "mae_kappa")
+
+
+def _steps(progress: pd.DataFrame) -> pd.Series:
+    for name in STEP_COLUMNS:
+        if name in progress.columns:
+            return _col(progress, name)
+    return pd.Series(range(1, len(progress) + 1), index=progress.index, dtype=float)
+
+
+def _window(progress: pd.DataFrame, column: str, span: int) -> pd.Series:
+    if progress is None or progress.empty:
+        return pd.Series(dtype=float)
+    steps = _steps(progress)
+    values = _col(progress, column)
+    last = float(steps.max()) if steps.notna().any() else float("nan")
+    if not math.isfinite(last):
+        return values.iloc[0:0]
+    picked = values[steps >= last - float(span)]
+    return picked[np_isfinite(picked)].astype(float)
+
+
+def _not_rising(series: pd.Series, tol: float = ERR_RISE_TOL) -> bool:
+    if len(series) < 2:
+        return False
+    half = len(series) // 2
+    return float(series.iloc[half:].mean()) <= float(series.iloc[:half].mean()) + tol
+
+
+def _mean_col(frame: pd.DataFrame, column: str) -> float:
+    if frame is None or frame.empty or column not in frame.columns:
+        return float("nan")
+    values = pd.to_numeric(frame[column], errors="coerce")
+    values = values[values.notna()]
+    return float(values.mean()) if len(values) else float("nan")
+
+
+def table_rows(episodes: pd.DataFrame, shot: int = 14795) -> pd.DataFrame:
+    if episodes is None or episodes.empty or "target_mode" not in episodes.columns:
+        return pd.DataFrame()
+    rows = episodes[episodes["target_mode"].astype(str) == "table"]
+    if "shot" in rows.columns:
+        rows = rows[pd.to_numeric(rows["shot"], errors="coerce") == shot]
+    return rows
+
+
+def grid_rows(episodes: pd.DataFrame) -> pd.DataFrame:
+    if episodes is None or episodes.empty or "split" not in episodes.columns:
+        return pd.DataFrame()
+    return episodes[episodes["split"].astype(str) == "grid"]
+
+
+def _clean_rows(rows: pd.DataFrame) -> pd.DataFrame:
+    if rows.empty or "apply_noise" not in rows.columns:
+        return rows
+    flag = rows["apply_noise"].astype(str).str.lower().isin(("false", "0", "0.0"))
+    return rows[flag] if flag.any() else rows
+
+
+def phase_detail(progress: pd.DataFrame, episodes: pd.DataFrame) -> dict:
+    """Every number the A-900k and B gates look at."""
+    early = _window(progress, "dina/early_frac", EARLY_WINDOW_STEPS)
+    err_ramp = _window(progress, "dina/err_ip_ramp_two_phase", ERR_WINDOW_STEPS)
+    err_flat = _window(progress, "dina/err_ip_flat_two_phase", ERR_WINDOW_STEPS)
+    table = table_rows(episodes)
+    grid = grid_rows(episodes)
+    survived = pd.to_numeric(table["survive_full"], errors="coerce") if "survive_full" in table.columns else pd.Series(dtype=float)
+    detail = {
+        "early_max": float(early.max()) if len(early) else float("nan"),
+        "train_err_ramp": float(err_ramp.mean()) if len(err_ramp) else float("nan"),
+        "train_err_flat": float(err_flat.mean()) if len(err_flat) else float("nan"),
+        "train_err_ramp_not_rising": _not_rising(err_ramp),
+        "train_err_flat_not_rising": _not_rising(err_flat),
+        "table_episodes": int(len(table)),
+        "table_survived": bool(len(survived) and float(survived.min()) == 1.0),
+        "table_ip_800_900": _mean_col(_clean_rows(table), "ip_800_900"),
+        "table_mae_ramp": _mean_col(table, "mae_ip_rel_ramp"),
+        "table_mae_flat": _mean_col(table, "mae_ip_rel_flat"),
+        "grid_episodes": int(len(grid)),
+        "grid_survive_ramp": _mean_col(grid, "survive_ramp"),
+        "grid_survive_full": _mean_col(grid, "survive_full"),
+        "grid_mae_ramp": _mean_col(grid, "mae_ip_rel_ramp"),
+        "grid_mae_flat": _mean_col(grid, "mae_ip_rel_flat"),
+        "grid_shape_ramp": [_mean_col(grid, f"{name}_ramp") for name in _SHAPE_COLS],
+        "grid_shape_flat": [_mean_col(grid, f"{name}_flat") for name in _SHAPE_COLS],
+        "grid_max_ip_rel_780_840": _mean_col(grid, "max_ip_rel_780_840"),
+    }
+    return detail
+
+
+def _le(value, bound) -> bool:
+    return math.isfinite(float(value)) and float(value) <= float(bound)
+
+
+def _ge(value, bound) -> bool:
+    return math.isfinite(float(value)) and float(value) >= float(bound)
+
+
+def phase_gate_ok(progress: pd.DataFrame, episodes: pd.DataFrame,
+                  stage: str = "a900k") -> tuple[bool, dict]:
+    bar = PHASE_GATES[stage]
+    detail = phase_detail(progress, episodes)
+    checks = {
+        "early": _le(detail["early_max"], bar["early_max"]),
+        "train_err_ramp": _le(detail["train_err_ramp"], bar["train_err_ramp"])
+        and detail["train_err_ramp_not_rising"],
+        "train_err_flat": _le(detail["train_err_flat"], bar["train_err_flat"])
+        and detail["train_err_flat_not_rising"],
+        "table_survived": detail["table_survived"],
+        "table_ip_800_900": _ge(detail["table_ip_800_900"], bar["table_ip_800_900"]),
+        "table_mae_ramp": _le(detail["table_mae_ramp"], bar["table_mae_ramp"]),
+        "table_mae_flat": _le(detail["table_mae_flat"], bar["table_mae_flat"]),
+        "grid_survive_ramp": _ge(detail["grid_survive_ramp"], bar["grid_survive_ramp"]),
+        "grid_survive_full": _ge(detail["grid_survive_full"], bar["grid_survive_full"]),
+        "grid_mae_ramp": _le(detail["grid_mae_ramp"], bar["grid_mae_ramp"]),
+        "grid_mae_flat": _le(detail["grid_mae_flat"], bar["grid_mae_flat"]),
+        "grid_shape_ramp": all(_le(v, b) for v, b in zip(detail["grid_shape_ramp"], bar["grid_shape_ramp"])),
+        "grid_shape_flat": all(_le(v, b) for v, b in zip(detail["grid_shape_flat"], bar["grid_shape_flat"])),
+    }
+    if stage == "b":
+        level = _last_finite(_col(progress, "dina/curriculum_level"))
+        forced = _last_finite(_col(progress, "dina/curriculum_forced"))
+        vf = _last_finite(_col(progress, "info/learner/default_policy/learner_stats/vf_explained_var"))
+        entropy = _col(progress, "info/learner/default_policy/learner_stats/entropy")
+        std = entropy.apply(lambda value: action_std_from_entropy(value)
+                            if math.isfinite(float(value)) else float("nan"))
+        last_std = _last_finite(std)
+        detail.update({"level": level, "forced": forced, "vf": vf, "action_std": last_std})
+        checks.update({
+            "level": _ge(level, B_EXTRA["level"] - 1e-9),
+            "forced": _le(forced, B_EXTRA["forced_max"]),
+            "vf": math.isfinite(vf) and vf > B_EXTRA["vf_min"],
+            "action_std": _ge(last_std, B_EXTRA["std_lo"]) and _le(last_std, B_EXTRA["std_hi"]),
+        })
+    detail["checks"] = checks
+    return bool(all(checks.values())), detail
+
+
+def a240k_ok(progress: pd.DataFrame, episodes: pd.DataFrame | None = None) -> tuple[bool, dict]:
+    length = _last_finite(_col(progress, "env_runners/episode_len_mean"))
+    cs = _last_finite(_col(progress, "dina/cs_v_mean"))
+    table = _clean_rows(table_rows(episodes)) if episodes is not None else pd.DataFrame()
+    ip = _mean_col(table, "ip_800_900")
+    if not math.isfinite(ip):
+        ip = _last_finite(_col(progress, "dina/eval_ip_800_900"))
+    detail = {"episode_len_mean": length, "table_ip_800_900": ip, "cs_v_mean": cs}
+    checks = {
+        "episode_len": _ge(length, A240K["episode_len_min"]),
+        "table_ip_800_900": _ge(ip, A240K["table_ip_800_900_min"]),
+        "cs_v_mean": _le(cs, A240K["cs_v_mean_max"]),
+    }
+    detail["checks"] = checks
+    return bool(all(checks.values())), detail
+
+
+def b_seeds_ok(results: list[bool]) -> tuple[bool, dict]:
+    passed = sum(1 for item in results if item)
+    return passed >= B_EXTRA["seeds_needed"], {"passed": passed, "seeds": len(results)}
+
+
 def _full_teacher(args) -> pd.DataFrame | None:
     """Teacher episodes for cont/M3: --teacher-episodes, else TEACHER_FULL_VAL beside --episodes."""
     path = Path(args.teacher_episodes) if args.teacher_episodes else (
@@ -357,7 +553,10 @@ def _full_teacher(args) -> pd.DataFrame | None:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", required=True, choices=["m1", "cont", "m2", "m3", "pick"])
+    parser.add_argument("--stage", required=True, choices=["m1", "cont", "m2", "m3", "pick",
+                                 "a240k", "a900k", "b", "b-seeds"])
+    parser.add_argument("--seed-results", default="",
+                        help="b-seeds：逗号分隔的各种子 b 判据输出 json")
     parser.add_argument("--progress", default="")
     parser.add_argument("--reference", default="")
     parser.add_argument("--episodes", default="")
@@ -374,9 +573,20 @@ def main(argv=None) -> int:
         winner = pick_winner(args.progress, args.progress_b, args.episodes, args.other_episodes)
         print(winner)
         return 0
+    if args.stage == "b-seeds":
+        flags = []
+        for path in [item for item in args.seed_results.split(",") if item.strip()]:
+            flags.append(bool(json.loads(Path(path).read_text(encoding="utf-8")).get("ok")))
+        ok, detail = b_seeds_ok(flags)
+        print(json.dumps({"ok": ok, "detail": detail}, ensure_ascii=False))
+        return 0 if ok else 1
     progress = load_progress(args.progress) if args.progress else pd.DataFrame()
     episodes = pd.read_csv(args.episodes) if args.episodes else pd.DataFrame()
-    if args.stage == "m1":
+    if args.stage == "a240k":
+        ok, detail = a240k_ok(progress, episodes)
+    elif args.stage in ("a900k", "b"):
+        ok, detail = phase_gate_ok(progress, episodes, args.stage)
+    elif args.stage == "m1":
         reference = load_progress(args.reference) if args.reference else None
         ref_eps = pd.read_csv(args.ref_episodes) if args.ref_episodes else None
         teacher_eps = pd.read_csv(args.teacher_episodes) if args.teacher_episodes else None

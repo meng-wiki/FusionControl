@@ -1,4 +1,8 @@
-"""Multi-scenario validation, the sealed 14079 test, and the generalization grid."""
+"""Validation suite, the sealed 14079 test and the in-distribution grid (plan 5).
+
+Every episode runs to CUTOFF_MS and is summarized separately for the ramp
+(< 800 ms) and the flat top (800-1200 ms).
+"""
 from __future__ import annotations
 
 import json
@@ -6,28 +10,54 @@ from pathlib import Path
 
 import numpy as np
 
-from .references import EVAL_SHOT, TEST_SHOT
+from .references import CUTOFF_MS, EVAL_SHOT, T_FLAT_MS, TEST_SHOT, TWO_PHASE_MODE, phase_of
 
-VAL_SUITE = (
-    {"shot": EVAL_SHOT, "target_mode": "table", "start_ms": 700, "max_steps": 200, "eval_seeds": (0,)},
-    {
-        "shot": EVAL_SHOT, "target_mode": "anchored_random", "ip_scale": 0.8,
-        "shape_flat": (0.29, 1.30, 1.65), "start_ms": 700, "max_steps": 500,
-        "eval_seeds": (0, 1),
-    },
-    {
-        "shot": EVAL_SHOT, "target_mode": "anchored_random", "ip_scale": 0.9,
-        "shape_flat": (0.31, 1.25, 1.80), "start_ms": 680, "max_steps": 500,
-        "eval_seeds": (0, 1),
-    },
-    {
-        "shot": EVAL_SHOT, "target_mode": "own_experiment", "start_ms": 700,
-        "max_steps": 500, "eval_seeds": (0,),
-    },
+STARTS_MS = (660, 680, 700, 720, 740)
+GRID_FLATS_KA = (350.0, 400.0, 450.0, 500.0, 550.0)
+# Three shapes inside SHAPE_RANGES (plan 5.1 item 4): (Rmin, Rmax, kappa).
+GRID_SHAPES = ((0.28, 1.22, 1.55), (0.30, 1.27, 1.70), (0.31, 1.31, 1.85))
+NOISY_SEEDS = (1, 2)
+TRANSITION_WINDOW_MS = (780.0, 840.0)
+
+
+def steps_to_cutoff(start_ms: float) -> int:
+    """Evaluation episodes always run to CUTOFF_MS (460-540 steps for 660-740 ms)."""
+    return int(round(CUTOFF_MS - float(start_ms)))
+
+
+def _two_phase_spec(shot: int, flat: float, shape, start: int, seeds=(0,), noise=False) -> dict:
+    return {
+        "shot": int(shot), "target_mode": TWO_PHASE_MODE, "ip_flat_kA": float(flat),
+        "shape_flat": tuple(shape), "start_ms": int(start),
+        "max_steps": steps_to_cutoff(start), "eval_seeds": tuple(seeds),
+        "apply_noise": bool(noise), "in_dist": True,
+    }
+
+
+def _table_specs(shot: int, target_mode: str, start: int = 700) -> list[dict]:
+    """One noise-free episode plus noisy repeats with different seeds (plan 5.1 item 5)."""
+    base = {"shot": int(shot), "target_mode": target_mode, "start_ms": int(start),
+            "max_steps": steps_to_cutoff(start), "in_dist": True}
+    return [dict(base, eval_seeds=(0,), apply_noise=False),
+            dict(base, eval_seeds=NOISY_SEEDS, apply_noise=True)]
+
+
+VAL_SUITE = tuple(
+    _table_specs(EVAL_SHOT, "table")
+    + [
+        _two_phase_spec(EVAL_SHOT, 450.0, GRID_SHAPES[1], 680),
+        _two_phase_spec(EVAL_SHOT, 400.0, GRID_SHAPES[0], 720),
+        _two_phase_spec(EVAL_SHOT, 500.0, GRID_SHAPES[2], 700),
+        {"shot": EVAL_SHOT, "target_mode": "own_experiment", "start_ms": 700,
+         "max_steps": steps_to_cutoff(700), "eval_seeds": (0,), "in_dist": True},
+    ]
 )
 
-GRID_SCALES = (0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2)
+# Kept for callers that still import it; the grid is in absolute kA now.
+GRID_SCALES = tuple(flat / 500.0 for flat in GRID_FLATS_KA)
 _VOLT_KEYS = ("V_CS", "V_PF12", "V_PF34", "V_PF56", "V_PF78", "V_PF910")
+_SHAPE_KEYS = (("rmin", "Rmin", 1000.0, "mm"), ("rmax", "Rmax", 1000.0, "mm"),
+               ("kappa", "kappa", 1.0, ""))
 
 
 def _finite(value, default=float("nan")) -> float:
@@ -40,45 +70,80 @@ def _finite(value, default=float("nan")) -> float:
     return number
 
 
-def summarize_episode(rows, max_steps: int = 0) -> dict:
-    """Episode metrics in physical units. Ip is kA, radii are converted to mm."""
+def _mean(values) -> float:
+    arr = np.asarray(values, dtype=float)
+    arr = arr[np.isfinite(arr)]
+    return float(arr.mean()) if arr.size else float("nan")
+
+
+def _phase_metrics(prefix: str, mask, ip, ip_ref, shape, shape_ref) -> dict:
+    out = {}
+    rel = np.abs(ip - ip_ref) / np.maximum(np.abs(ip_ref), 1e-6)
+    out[f"mae_ip_rel_{prefix}"] = _mean(rel[mask])
+    out[f"mae_ip_kA_{prefix}"] = _mean(np.abs(ip - ip_ref)[mask])
+    for (name, _key, factor, unit), meas, ref in zip(_SHAPE_KEYS, shape, shape_ref):
+        suffix = f"_{unit}" if unit else ""
+        out[f"mae_{name}{suffix}_{prefix}"] = _mean((np.abs(meas - ref) * factor)[mask])
+    out[f"steps_{prefix}"] = int(np.sum(mask))
+    return out
+
+
+def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) -> dict:
+    """Episode metrics in physical units, split into ramp (< 800 ms) and flat (800-1200 ms).
+
+    Errors count only the steps before a disruption. Ip is kA, radii are mm.
+    """
     rows = list(rows or [])
     steps = len(rows)
     limit = int(max_steps or steps or 1)
+    nan = float("nan")
     if not rows:
-        return {
+        empty = {
             "steps": 0, "max_steps": limit, "survived": 0, "disrupt_ms": None,
-            "mae_ip_rel": float("nan"), "mae_ip_kA": float("nan"),
-            "rmse_ip_kA": float("nan"), "mae_rmin_mm": float("nan"),
-            "mae_rmax_mm": float("nan"), "mae_kappa": float("nan"),
-            "mae_ip_rel_ramp": float("nan"), "mae_ip_rel_flat": float("nan"),
-            "mean_step_score": float("nan"), "sat_frac": float("nan"),
-            "volt_tv": float("nan"), "obs_delay_steps": 0,
+            "disrupt_phase": "", "survive_ramp": nan, "survive_full": 0,
+            "mae_ip_rel": nan, "mae_ip_kA": nan, "rmse_ip_kA": nan, "mae_rmin_mm": nan,
+            "mae_rmax_mm": nan, "mae_kappa": nan, "mean_step_score": nan, "sat_frac": nan,
+            "volt_tv": nan, "obs_delay_steps": 0, "ip_800_900": nan,
+            "max_ip_rel_780_840": nan, "cs_v_mean_ramp": nan,
         }
+        for prefix in ("ramp", "flat"):
+            empty.update(_phase_metrics(prefix, np.zeros(0, dtype=bool), *(np.zeros(0),) * 2,
+                                        (np.zeros(0),) * 3, (np.zeros(0),) * 3))
+        return empty
+    time_ms = np.array([_finite(row.get("time_ms"), 0.0) for row in rows])
+    failure = np.array([bool(row.get("failure")) for row in rows])
     ip = np.array([_finite(row.get("Ip")) for row in rows])
     ip_ref = np.array([_finite(row.get("Ip_ref")) for row in rows])
-    rmin = np.array([_finite(row.get("Rmin")) for row in rows])
-    rmin_ref = np.array([_finite(row.get("Rmin_ref")) for row in rows])
-    rmax = np.array([_finite(row.get("Rmax")) for row in rows])
-    rmax_ref = np.array([_finite(row.get("Rmax_ref")) for row in rows])
-    kappa = np.array([_finite(row.get("kappa")) for row in rows])
-    kappa_ref = np.array([_finite(row.get("kappa_ref")) for row in rows])
+    shape = tuple(np.array([_finite(row.get(key)) for row in rows]) for _n, key, _f, _u in _SHAPE_KEYS)
+    shape_ref = tuple(np.array([_finite(row.get(f"{key}_ref")) for row in rows])
+                      for _n, key, _f, _u in _SHAPE_KEYS)
     reward = np.array([_finite(row.get("reward"), 0.0) for row in rows])
+    alive = ~failure
+    if failure.any():
+        alive[int(np.argmax(failure)):] = False
+    ramp = alive & (time_ms < T_FLAT_MS)
+    flat = alive & (time_ms >= T_FLAT_MS) & (time_ms <= cutoff_ms + 1e-6)
     rel = np.abs(ip - ip_ref) / np.maximum(np.abs(ip_ref), 1e-6)
     ip_err = ip - ip_ref
-    failed = any(bool(row.get("failure")) for row in rows)
-    survived = int(steps >= limit and not failed)
-    disrupt = next((row.get("time_ms") for row in rows if row.get("failure")), None)
-    peak = np.nanmax(ip_ref) if ip_ref.size else 0.0
-    reached = np.where(np.isfinite(ip_ref) & (ip_ref >= 0.98 * peak))[0] if peak else []
-    split = int(reached[0]) if len(reached) else steps
-    ramp = rel[:split] if split else rel[:0]
-    flat = rel[split:] if split < steps else rel[:0]
-
+    failed = bool(failure.any())
+    disrupt = float(time_ms[int(np.argmax(failure))]) if failed else None
+    end_ms = float(time_ms[-1])
+    reached_cutoff = end_ms >= cutoff_ms - 1e-6
+    survive_full = int(not failed and (reached_cutoff or steps >= limit))
+    start_ms = _finite(rows[0].get("start_ms"), end_ms - steps)
+    if start_ms >= T_FLAT_MS:
+        survive_ramp = nan
+    else:
+        survive_ramp = float(not failed or (disrupt is not None and disrupt >= T_FLAT_MS))
+        if not failed and end_ms < T_FLAT_MS:
+            survive_ramp = nan
+    window = alive & (time_ms >= TRANSITION_WINDOW_MS[0]) & (time_ms <= TRANSITION_WINDOW_MS[1])
+    plateau = alive & (time_ms >= 800.0) & (time_ms <= 900.0)
     volts = []
     for key in _VOLT_KEYS:
         if key in rows[0]:
             volts.append([_finite(row.get(key), 0.0) for row in rows])
+    cs_ramp = nan
     if volts:
         from .default_ray import ACTION_MAX, ACTION_MIN
 
@@ -86,36 +151,43 @@ def summarize_episode(rows, max_steps: int = 0) -> dict:
         lo = np.asarray(ACTION_MIN, dtype=float)
         hi = np.asarray(ACTION_MAX, dtype=float)
         width = min(voltage.shape[1], lo.size)
-        near = (
-            np.abs(voltage[:, :width] - lo[:width]) < 1.0
-        ) | (
-            np.abs(voltage[:, :width] - hi[:width]) < 1.0
-        )
+        near = (np.abs(voltage[:, :width] - lo[:width]) < 1.0) | (
+            np.abs(voltage[:, :width] - hi[:width]) < 1.0)
         sat = float(np.mean(np.any(near, axis=1)))
         tv = float(np.sum(np.abs(np.diff(voltage, axis=0)))) if voltage.shape[0] > 1 else 0.0
+        cs_ramp = _mean(voltage[ramp, 0]) if ramp.any() else nan
     else:
-        sat = float("nan")
-        tv = float("nan")
-    return {
+        sat = nan
+        tv = nan
+    out = {
         "steps": steps,
         "max_steps": limit,
-        "survived": survived,
-        "disrupt_ms": None if disrupt is None else float(disrupt),
-        "mae_ip_rel": float(np.nanmean(rel)),
-        "mae_ip_kA": float(np.nanmean(np.abs(ip_err))),
-        "rmse_ip_kA": float(np.sqrt(np.nanmean(ip_err ** 2))),
-        "mae_rmin_mm": float(np.nanmean(np.abs(rmin - rmin_ref)) * 1000.0),
-        "mae_rmax_mm": float(np.nanmean(np.abs(rmax - rmax_ref)) * 1000.0),
-        "mae_kappa": float(np.nanmean(np.abs(kappa - kappa_ref))),
-        "mae_ip_rel_ramp": float(np.nanmean(ramp)) if ramp.size else float("nan"),
-        "mae_ip_rel_flat": float(np.nanmean(flat)) if flat.size else float("nan"),
+        "survived": survive_full,
+        "survive_full": survive_full,
+        "survive_ramp": survive_ramp,
+        "disrupt_ms": disrupt,
+        "disrupt_phase": "" if disrupt is None else phase_of(disrupt),
+        "mae_ip_rel": _mean(rel[alive]),
+        "mae_ip_kA": _mean(np.abs(ip_err)[alive]),
+        "rmse_ip_kA": float(np.sqrt(_mean(ip_err[alive] ** 2))) if alive.any() else nan,
+        "mae_rmin_mm": _mean((np.abs(shape[0] - shape_ref[0]) * 1000.0)[alive]),
+        "mae_rmax_mm": _mean((np.abs(shape[1] - shape_ref[1]) * 1000.0)[alive]),
+        "mae_kappa": _mean(np.abs(shape[2] - shape_ref[2])[alive]),
+        "ip_800_900": _mean(ip[plateau]),
+        "max_ip_rel_780_840": float(np.nanmax(rel[window])) if window.any() else nan,
+        "max_ip_kA_780_840": float(np.nanmax(np.abs(ip_err[window]))) if window.any() else nan,
+        "cs_v_mean_ramp": cs_ramp,
         "mean_step_score": float(np.nanmean(reward) * 100.0),
         "sat_frac": float(sat),
         "volt_tv": tv,
         "obs_delay_steps": int(rows[0].get("obs_delay_steps", 0) or 0),
         "shot": int(rows[0].get("shot", 0) or 0),
-        "time_end_ms": float(rows[-1].get("time_ms", 0.0) or 0.0),
+        "time_end_ms": end_ms,
+        "catch_up": bool(rows[0].get("catch_up", False)),
     }
+    out.update(_phase_metrics("ramp", ramp, ip, ip_ref, shape, shape_ref))
+    out.update(_phase_metrics("flat", flat, ip, ip_ref, shape, shape_ref))
+    return out
 
 
 def _suite_for(split: str, val_shot: int = EVAL_SHOT):
@@ -127,25 +199,16 @@ def _suite_for(split: str, val_shot: int = EVAL_SHOT):
             rows.append(item)
         return rows
     if split == "test":
-        specs = []
-        for seed in range(5):
-            specs.append({
-                "shot": TEST_SHOT, "target_mode": "fixed", "start_ms": 700,
-                "max_steps": 500, "eval_seeds": (seed,), "apply_noise": True,
-            })
-        specs.append({
-            "shot": TEST_SHOT, "target_mode": "fixed", "start_ms": 700,
-            "max_steps": 500, "eval_seeds": (0,), "apply_noise": False,
-        })
-        return specs
+        # 14079, 400 kA table (plan 5.2), 700 -> 1200 ms, 500 steps.
+        return _table_specs(TEST_SHOT, "fixed", 700)
+    if split == "table14795":
+        return _table_specs(EVAL_SHOT, "table", 700)
     if split == "grid":
         specs = []
-        for scale in GRID_SCALES:
-            specs.append({
-                "shot": EVAL_SHOT, "target_mode": "anchored_random",
-                "ip_scale": float(scale), "shape_flat": (0.31, 1.25, 1.9),
-                "start_ms": 700, "max_steps": 500, "eval_seeds": (0, 1),
-            })
+        for flat in GRID_FLATS_KA:
+            for shape in GRID_SHAPES:
+                for start in STARTS_MS:
+                    specs.append(_two_phase_spec(val_shot, flat, shape, start))
         return specs
     raise ValueError(f"未知 split: {split}")
 
@@ -156,6 +219,16 @@ def _override_for(spec: dict) -> dict | None:
         return {"mode": mode}
     if mode == "own_experiment":
         return {"mode": "own_experiment"}
+    if mode == TWO_PHASE_MODE:
+        # Linear ramp, no start offset, no flat-top set-point change (plan 5.1 item 1).
+        return {
+            "mode": TWO_PHASE_MODE,
+            "anchor": None,
+            "ip_flat_kA": float(spec.get("ip_flat_kA", 500.0)),
+            "shape_flat": tuple(spec.get("shape_flat", (0.31, 1.25, 1.9))),
+            "ip_profile": "linear",
+            "shape_profile": "linear",
+        }
     scale = float(spec.get("ip_scale", 1.0))
     return {
         "mode": "anchored_random",
@@ -167,7 +240,7 @@ def _override_for(spec: dict) -> dict | None:
     }
 
 
-def _sim_config(cfg, spec: dict, seed: int, max_steps: int, port: int | None):
+def _sim_config(cfg, spec: dict, seed: int, max_steps: int, port=None):
     base = cfg.simulator.to_dict() if hasattr(cfg.simulator, "to_dict") else dict(cfg.simulator)
     shot = int(spec["shot"])
     base.update({
@@ -183,22 +256,25 @@ def _sim_config(cfg, spec: dict, seed: int, max_steps: int, port: int | None):
         "max_steps": int(max_steps),
         "base_max_steps": int(max_steps),
         "full_max_steps": int(max_steps),
+        "cutoff_ms": float(base.get("cutoff_ms") or CUTOFF_MS),
         "physics_dr": {"enabled": False},
         "seed": int(seed),
         "ignore_curriculum_file": True,
         "curriculum_level": 0.0,
+        "curriculum_mode": "fixed",
     })
     return base
 
 
 def _roll_episode(simulator, action_fn, max_steps: int) -> list[dict]:
-    from .default_ray import zero_volt_action
-
+    """action_fn None commands 0 V; "bias" holds the network output at 0 (bias only)."""
     obs, _info = simulator.reset(seed=int(simulator.config.get("seed", 0)))
     rows = []
     for _ in range(int(max_steps)):
         if action_fn is None:
-            action = np.asarray(zero_volt_action(), dtype=np.float32)
+            action = simulator.zero_volt_policy_action()
+        elif action_fn == "bias":
+            action = np.zeros(simulator.action_dim, dtype=np.float32)
         else:
             action = np.asarray(action_fn(obs), dtype=np.float32).ravel()
         obs, reward, terminated, truncated, info = simulator.step(action)
@@ -226,6 +302,9 @@ def _roll_episode(simulator, action_fn, max_steps: int) -> list[dict]:
             "target_mode": params.get("mode", ""),
             "ip_scale": params.get("ip_scale"),
             "start_ms": int(info.get("start_ms", spec_start(info)) or 0),
+            "phase": info.get("phase", ""),
+            "catch_up": bool(params.get("catch_up", False)),
+            "ip_800_target_kA": params.get("ip_800_kA"),
         }
         for key, index in zip(_VOLT_KEYS, pair_index):
             row[key] = float(volts[index]) if volts.size > index else float("nan")
@@ -246,8 +325,10 @@ def spec_start(info) -> int:
 
 
 def _action_fn(checkpoint, observation_dim: int):
-    if not checkpoint:
+    if not checkpoint or str(checkpoint) == "zero":
         return None
+    if str(checkpoint) == "bias":
+        return "bias"
     if str(checkpoint) == "teacher":
         # Residual-teacher env with a zero residual executes the v1 teacher.
         return lambda _obs: np.zeros(6, dtype=np.float32)
@@ -275,10 +356,26 @@ def _action_fn(checkpoint, observation_dim: int):
     return fn
 
 
+def _endpoint(item):
+    """Port int, (host, port) pair, or "host:port" string -> (host or None, port)."""
+    if item is None:
+        return None, None
+    if isinstance(item, (tuple, list)):
+        return str(item[0]), int(item[1])
+    text = str(item)
+    if ":" in text:
+        host, port = text.rsplit(":", 1)
+        return host, int(port)
+    return None, int(text)
+
+
 def run_suite(cfg, checkpoint=None, split: str = "val", max_steps: int | None = None,
               eval_seeds=None, limit: int | None = None, port: int | None = None,
-              plant_mode: str | None = None, ports=None) -> list[dict]:
-    """Run the requested split. One row per episode, suitable for episodes.csv."""
+              plant_mode: str | None = None, ports=None, action_fn=None) -> list[dict]:
+    """Run the requested split. One row per episode, suitable for episodes.csv.
+
+    ports may hold ints (local plants) or host:port endpoints on other nodes.
+    """
     import os
 
     from .dina_simulator import DinaSimulator
@@ -298,15 +395,17 @@ def run_suite(cfg, checkpoint=None, split: str = "val", max_steps: int | None = 
     if limit is not None:
         episodes = episodes[:int(limit)]
     obs_dim = int(getattr(cfg, "observation_dim", 8))
-    action_fn = _action_fn(checkpoint, obs_dim)
+    if action_fn is None:
+        action_fn = _action_fn(checkpoint, obs_dim)
     host_port = port
     if host_port is None:
         host_port = getattr(cfg, "socket_eval_port", None)
     def one(item):
-        (spec, seed), use_port = item
+        (spec, seed), endpoint = item
+        use_host, use_port = _endpoint(endpoint)
         steps = int(max_steps or spec.get("max_steps", 200))
         sim_cfg = _sim_config(cfg, spec, seed, steps, use_port)
-        sim_cfg["engine"] = make_engine(cfg, use_port, int(spec["shot"]))
+        sim_cfg["engine"] = make_engine(cfg, use_port, int(spec["shot"]), host=use_host)
         simulator = DinaSimulator(name=f"DINA_{split}_{spec['shot']}", config=sim_cfg)
         try:
             trace = _roll_episode(simulator, action_fn, steps)
@@ -317,12 +416,19 @@ def run_suite(cfg, checkpoint=None, split: str = "val", max_steps: int | None = 
                     engine.close()
                 except Exception:
                     pass
-        summary = summarize_episode(trace, max_steps=steps)
+        summary = summarize_episode(trace, max_steps=steps,
+                                    cutoff_ms=float(sim_cfg.get("cutoff_ms") or CUTOFF_MS))
+        shape = spec.get("shape_flat")
         summary.update({
             "split": split,
             "shot": int(spec["shot"]),
             "target_mode": spec.get("target_mode", ""),
             "ip_scale": spec.get("ip_scale"),
+            "ip_flat_kA": spec.get("ip_flat_kA"),
+            "shape_flat": "" if shape is None else "/".join(f"{v:g}" for v in shape),
+            "in_dist": bool(spec.get("in_dist", False)),
+            "apply_noise": bool(spec.get("apply_noise", False)),
+            "label": "800 ms 后补爬" if summary.get("catch_up") else "",
             "start_ms": int(spec.get("start_ms", summary.get("start_ms", 700)) or 700),
             "eval_seed": int(seed),
             "max_steps": steps,
@@ -342,18 +448,27 @@ def run_suite(cfg, checkpoint=None, split: str = "val", max_steps: int | None = 
     return rows
 
 
+EPISODE_FIELDS = (
+    "method", "train_seed", "ckpt", "split", "shot", "target_mode", "ip_scale",
+    "ip_flat_kA", "shape_flat", "in_dist", "catch_up", "label", "apply_noise",
+    "start_ms", "eval_seed", "max_steps", "steps", "survived", "survive_ramp",
+    "survive_full", "disrupt_ms", "disrupt_phase", "time_end_ms",
+    "mae_ip_rel", "mae_ip_kA", "rmse_ip_kA", "mae_rmin_mm", "mae_rmax_mm", "mae_kappa",
+    "mae_ip_rel_ramp", "mae_ip_kA_ramp", "mae_rmin_mm_ramp", "mae_rmax_mm_ramp",
+    "mae_kappa_ramp", "steps_ramp",
+    "mae_ip_rel_flat", "mae_ip_kA_flat", "mae_rmin_mm_flat", "mae_rmax_mm_flat",
+    "mae_kappa_flat", "steps_flat",
+    "ip_800_900", "max_ip_rel_780_840", "max_ip_kA_780_840", "cs_v_mean_ramp",
+    "mean_step_score", "sat_frac", "volt_tv", "obs_delay_steps",
+)
+
+
 def write_episodes(path: Path, rows: list[dict]) -> None:
     import csv
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fields = [
-        "method", "train_seed", "ckpt", "split", "shot", "target_mode", "ip_scale",
-        "start_ms", "eval_seed", "max_steps", "steps", "survived", "disrupt_ms",
-        "mae_ip_rel", "mae_ip_kA", "rmse_ip_kA", "mae_rmin_mm", "mae_rmax_mm",
-        "mae_kappa", "mae_ip_rel_ramp", "mae_ip_rel_flat", "mean_step_score",
-        "sat_frac", "volt_tv", "obs_delay_steps",
-    ]
+    fields = list(EPISODE_FIELDS)
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
@@ -368,8 +483,9 @@ def main():
     from .profiles import build_config
 
     parser = argparse.ArgumentParser(description="Evaluate a checkpoint on val/test/grid")
-    parser.add_argument("--split", default="val")
-    parser.add_argument("--checkpoint", default="")
+    parser.add_argument("--split", default="val", choices=["val", "grid", "test", "table14795"])
+    parser.add_argument("--checkpoint", default="",
+                        help="检查点目录；zero = 全 0 V 基线，bias = 网络输出恒为 0（只施加起点偏置）")
     parser.add_argument("--profile", default="full")
     parser.add_argument("--eval-seeds", default="0")
     parser.add_argument("--max-steps", type=int, default=0)
@@ -381,7 +497,8 @@ def main():
     parser.add_argument("--teacher", action="store_true",
                         help="评估 v1 教师本身（教师残差 + 零残差动作）")
     parser.add_argument("--pf34", default=None, choices=["on", "off"])
-    parser.add_argument("--ports", default="", help="并行评估用的 plant 端口，例如 5560-5569")
+    parser.add_argument("--ports", default="",
+                        help="并行评估用的 plant：端口 5560-5569，或 host:port 列表 / @登记目录")
     args = parser.parse_args()
     if args.plant_mode:
         os.environ["DINA_PLANT_MODE"] = args.plant_mode
@@ -404,11 +521,19 @@ def main():
         eval_seeds=seeds,
         limit=args.limit or None,
         plant_mode=args.plant_mode or None,
-        ports=_parse_seeds(args.ports) if args.ports else None,
+        ports=_parse_ports(args.ports) if args.ports else None,
     )
     out = Path(args.out or "episodes.csv")
     write_episodes(out, rows)
     print(json.dumps({"rows": len(rows), "out": str(out)}, ensure_ascii=False))
+
+
+def _parse_ports(text: str) -> list:
+    raw = str(text).strip()
+    if ":" in raw or raw.startswith("@"):
+        from .multinode import parse_endpoints
+        return [tuple(item) for item in parse_endpoints(raw)]
+    return _parse_seeds(raw)
 
 
 def _parse_seeds(text: str) -> list[int]:

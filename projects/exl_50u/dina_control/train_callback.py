@@ -12,7 +12,7 @@ import numpy as np
 
 from ray.rllib.callbacks.callbacks import RLlibCallback
 
-from .curriculum import CurriculumState, next_level
+from .curriculum import CurriculumState, GatedState, gated_next_level, next_level
 from .monitor import EVAL_INTERVAL, SCORE_PER_REWARD, _num, eval_interval, format_monitor_line
 
 LOG_STD_INIT = math.log(0.2)
@@ -21,10 +21,12 @@ LOG_STD_MIN = math.log(0.05)
 LOG_STD_RESET = math.log(0.15)
 KL_COEFF_MIN = 0.01
 ERR_KEYS = ("err_ip", "err_rmin", "err_rmax", "err_kappa")
+PHASES = ("ramp", "flat")
 # Training-env settings the in-training validation episode must share with the
 # policy; obs_version/obs_blocks/apply_obs_delay are passed separately.
 EVAL_SIM_KEYS = ("residual", "pf34_enabled", "pf34_res_ohm", "dref_tau_ms",
-                 "init_cs_volt", "obs_delay_steps", "action_operators")
+                 "init_cs_volt", "obs_delay_steps", "action_operators",
+                 "action_bias", "cutoff_ms")
 
 
 class DinaTrainCallback(RLlibCallback):
@@ -36,10 +38,14 @@ class DinaTrainCallback(RLlibCallback):
         self.early_history: list[tuple[int, float]] = []
         self.best_eval = float("-inf")
         self.curriculum = CurriculumState()
+        self.gated = GatedState()
         self._hold_until = -1
+        self._last_lifetime_steps = None
         start = os.environ.get("DINA_CURRICULUM_START", "").strip()
         if start:
             self.curriculum.level = float(start)
+            self.gated.level = float(start)
+        restore_gated_state(self.gated, os.environ.get("DINA_CURRICULUM_RESUME", "").strip())
 
     def on_algorithm_init(self, *, algorithm, **kwargs):
         bc_path = str(_env_config(algorithm).get("init_from_bc") or "").strip()
@@ -167,20 +173,26 @@ def apply_mean_bias_(bias, target) -> None:
         bias.copy_(values)
 
 
+def mean_init_target(env_config: dict) -> list[float]:
+    """Initial action mean. With the start bias, action 0 already is the bias voltage."""
+    residual = env_config.get("residual") or {}
+    bias = env_config.get("action_bias") or {}
+    if residual.get("enabled") or (isinstance(bias, dict) and bias.get("enabled")):
+        width = int(env_config.get("action_dim", 6))
+        return [0.0] * width
+    target = list(env_config.get("zero_volt_action") or [])
+    init_cs = env_config.get("init_cs_volt")
+    if target and init_cs is not None and math.isfinite(float(init_cs)):
+        from .default_ray import volt_to_normalized
+        target[0] = volt_to_normalized(float(init_cs))
+    return target
+
+
 def _set_mean_bias(algorithm) -> None:
     env_config = _env_config(algorithm)
     if not env_config.get("init_policy_mean"):
         return
-    residual = env_config.get("residual") or {}
-    if residual.get("enabled"):
-        width = int(env_config.get("action_dim", 6))
-        target = [0.0] * width
-    else:
-        target = list(env_config.get("zero_volt_action") or [])
-        init_cs = env_config.get("init_cs_volt")
-        if target and init_cs is not None and math.isfinite(float(init_cs)):
-            from .default_ray import volt_to_normalized
-            target[0] = volt_to_normalized(float(init_cs))
+    target = mean_init_target(env_config)
     if not target:
         return
     bias = _logits_bias(algorithm)
@@ -374,7 +386,21 @@ def absorb_step_metrics(episode) -> None:
     t0 = float(params.get("t0_ms", info.get("start_ms", 0.0)) or 0.0)
     ramp = float(params.get("ip_ramp_ms") or 0.0)
     time_ms = float(info.get("time_ms") or 0.0)
-    in_ramp = ramp <= 0.0 or time_ms <= t0 + ramp
+    phase = info.get("phase")
+    if phase in PHASES:
+        in_ramp = phase == "ramp"
+    else:
+        in_ramp = ramp <= 0.0 or time_ms <= t0 + ramp
+    rel = info.get("rel_err")
+    if phase in PHASES and rel is not None and not info.get("failure"):
+        values = [abs(float(value)) for value in list(rel)[:4]]
+        if len(values) == 4 and all(math.isfinite(value) for value in values):
+            acc = data.setdefault(f"rel_{phase}_sum", [0.0, 0.0, 0.0, 0.0])
+            for index, value in enumerate(values):
+                acc[index] += value
+            data[f"rel_{phase}_n"] = int(data.get(f"rel_{phase}_n", 0)) + 1
+    if phase == "flat" and not info.get("failure"):
+        data["reached_flat"] = 1.0
     if in_ramp and not info.get("failure") and info.get("cs_command_v") is not None:
         data["cs_v_sum"] = float(data.get("cs_v_sum", 0.0)) + float(info["cs_command_v"])
         data["cs_v_n"] = int(data.get("cs_v_n", 0)) + 1
@@ -405,6 +431,16 @@ def commit_group_metrics(episode) -> None:
         if scale is not None and math.isfinite(float(scale)):
             bucket = int(round(float(scale) * 10.0))
             episode.custom_metrics[f"err_ip_s{bucket:02d}"] = float(acc[0]) / count
+    for phase in PHASES:
+        n_phase = int(data.get(f"rel_{phase}_n", 0))
+        acc_phase = data.get(f"rel_{phase}_sum") or []
+        if n_phase > 0 and len(acc_phase) >= 4:
+            for key, total in zip(ERR_KEYS, acc_phase):
+                value = float(total) / n_phase
+                episode.custom_metrics[f"{key}_{phase}"] = value
+                episode.custom_metrics[f"{key}_{phase}_{mode}"] = value
+    if "disrupted" in data:
+        episode.custom_metrics["survive_800"] = float(data.get("reached_flat", 0.0))
     clean_n = int(data.get("reward_clean_n", 0))
     if clean_n > 0:
         episode.custom_metrics["per_step_clean"] = 100.0 * float(data.get("reward_clean_sum", 0.0)) / clean_n
@@ -477,6 +513,19 @@ def _push_curriculum(callback, algorithm, result: dict, iteration: int) -> None:
     if mode == "fixed":
         level = float(env_config.get("curriculum_level", callback.curriculum.level))
         callback.curriculum.level = level
+    elif mode == "gated":
+        previous = float(callback.gated.level)
+        steps = _iteration_env_steps(callback, result)
+        level = gated_next_level(
+            callback.gated, steps, early_fraction_from_result(result),
+            _mean_metric(result, "err_ip_ramp_two_phase"),
+            _mean_metric(result, "err_ip_flat_two_phase"))
+        callback.curriculum.level = level
+        callback.curriculum.forced = int(callback.gated.forced)
+        if level > previous + 1e-9:
+            callback._hold_until = int(iteration) + 10
+            print(f"curriculum gated level {previous:.2f} -> {level:.2f} "
+                  f"forced={callback.gated.forced}", flush=True)
     else:
         returns = _metric(result, "env_runners/episode_return_mean")
         length = _metric(result, "env_runners/episode_len_mean")
@@ -497,17 +546,67 @@ def _push_curriculum(callback, algorithm, result: dict, iteration: int) -> None:
         )
         if level > previous + 1e-9:
             callback._hold_until = int(iteration) + 10
-    _broadcast_curriculum(algorithm, level, env_config)
+    extra = gated_state_payload(callback.gated) if mode == "gated" else None
+    _broadcast_curriculum(algorithm, level, env_config, extra)
     dina = result.setdefault("dina", {})
     if isinstance(dina, dict):
         dina["curriculum_level"] = float(level)
+        if mode == "gated":
+            dina["curriculum_passes"] = int(callback.gated.passes)
+            dina["curriculum_steps_at_level"] = int(callback.gated.steps_at_level)
+            for phase in PHASES:
+                dina[f"err_ip_{phase}_two_phase"] = _mean_metric(result, f"err_ip_{phase}_two_phase")
         dina["curriculum_forced"] = int(callback.curriculum.forced)
         dina["early_frac"] = early_fraction_from_result(result)
         dina["per_step_clean"] = _mean_metric(result, "per_step_clean")
 
 
-def _broadcast_curriculum(algorithm, level: float, env_config: dict) -> None:
-    payload = json.dumps({"level": float(level)})
+def _iteration_env_steps(callback, result: dict) -> int:
+    """Environment steps sampled in this iteration (gates count env steps, plan 6)."""
+    for key in ("num_env_steps_sampled_this_iter", "env_runners/num_env_steps_sampled"):
+        value = _metric(result, key)
+        if math.isfinite(value) and value > 0:
+            return int(value)
+    lifetime = _metric(result, "num_env_steps_sampled_lifetime")
+    if not math.isfinite(lifetime):
+        lifetime = _metric(result, "num_env_steps_sampled")
+    if not math.isfinite(lifetime):
+        return 0
+    previous = callback._last_lifetime_steps
+    callback._last_lifetime_steps = int(lifetime)
+    return int(lifetime) - int(previous) if previous is not None else int(lifetime)
+
+
+def gated_state_payload(state: GatedState) -> dict:
+    return {"gated": {"level": float(state.level), "passes": int(state.passes),
+                      "steps_at_level": int(state.steps_at_level),
+                      "steps_since_check": int(state.steps_since_check),
+                      "forced": int(state.forced), "history": list(state.history)}}
+
+
+def restore_gated_state(state: GatedState, path: str) -> bool:
+    """Resume the gated curriculum from a previous segment's curriculum.json."""
+    if not path or not Path(path).is_file():
+        return False
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    saved = payload.get("gated") or {"level": payload.get("level", state.level)}
+    state.level = float(saved.get("level", state.level))
+    state.passes = int(saved.get("passes", 0))
+    state.steps_at_level = int(saved.get("steps_at_level", 0))
+    state.steps_since_check = int(saved.get("steps_since_check", 0))
+    state.forced = int(saved.get("forced", 0))
+    state.history = list(saved.get("history") or [])
+    return True
+
+
+def _broadcast_curriculum(algorithm, level: float, env_config: dict,
+                          extra: dict | None = None) -> None:
+    body = {"level": float(level)}
+    body.update(extra or {})
+    payload = json.dumps(body)
     path = env_config.get("curriculum_file") or ""
     if not path:
         run_dir = os.environ.get("DINA_RUN_DIR", "").strip()
@@ -578,7 +677,8 @@ def _monitor_and_store(callback, algorithm, result: dict, iteration: int):
     eval_steps = float("nan")
     eval_errors = None
     ip_plateau = float("nan")
-    if iteration == 1 or (iteration > 0 and iteration % eval_interval() == 0):
+    offline = str(_env_config(algorithm).get("eval_mode", "sync")) in ("offline", "off")
+    if not offline and (iteration == 1 or (iteration > 0 and iteration % eval_interval() == 0)):
         eval_return, eval_steps, eval_errors, ip_plateau = _maybe_evaluate(algorithm)
         _maybe_save_best(callback, algorithm, iteration, eval_return, eval_errors, ip_plateau)
     _store_eval(result, float("nan") if eval_return is None else eval_return, eval_steps)
@@ -596,6 +696,9 @@ def _monitor_and_store(callback, algorithm, result: dict, iteration: int):
         f" per_step_clean={_num(_mean_metric(result, 'per_step_clean'))}"
         f" cs_v_mean={_num(_mean_metric(result, 'cs_v_mean'))}"
         f" err_ip_anchored_random={_num(_mean_metric(result, 'err_ip_anchored_random'))}"
+        f" err_ip_ramp_two_phase={_num(_mean_metric(result, 'err_ip_ramp_two_phase'))}"
+        f" err_ip_flat_two_phase={_num(_mean_metric(result, 'err_ip_flat_two_phase'))}"
+        f" survive_800={_num(_mean_metric(result, 'survive_800'))}"
     )
     print(line, flush=True)
     path = _monitor_log_path(algorithm)
@@ -698,7 +801,8 @@ def _store_errors(result: dict, eval_errors, ip_plateau: float) -> None:
             dina[f"eval_{key}"] = float(eval_errors[index])
     dina["eval_ip_800_900"] = float(ip_plateau)
     for key in ("per_step_clean", "cs_v_mean", "err_ip_anchored_random", "ip_end_kA",
-                "disrupted", "terminal_reward"):
+                "disrupted", "terminal_reward", "survive_800", "err_ip_ramp", "err_ip_flat",
+                "err_ip_ramp_two_phase", "err_ip_flat_two_phase"):
         dina[key] = _mean_metric(result, key)
     clean_sum = _mean_metric(result, "clean_sum")
     clean_n = _mean_metric(result, "clean_n")
@@ -810,5 +914,6 @@ __all__ = [
     "apply_log_std_", "apply_mean_bias_", "apply_kl_coeff_floor_",
     "apply_learning_rate_", "apply_policy_hparams_", "policy_hparams_from_config",
     "warm_start_log_std", "decide_dina_stop",
-    "segment_iteration", "absorb_rel_err", "commit_rel_err",
+    "segment_iteration", "absorb_rel_err", "commit_rel_err", "mean_init_target",
+    "gated_state_payload", "restore_gated_state",
 ]
