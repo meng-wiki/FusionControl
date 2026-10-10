@@ -33,7 +33,7 @@ RUN echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/99sandbox-root \
         gcc-15 g++-15 gfortran-15 gcc g++ gfortran make binutils \
         libgfortran5 \
         python3 python3-pip \
-        git ca-certificates curl procps iproute2 hostname less \
+        git ca-certificates curl procps iproute2 hostname less numactl \
     && rm -rf /var/lib/apt/lists/* \
     && gfortran --version | head -1 | grep -q ' 15\.2\.0' \
     && gcc --version | head -1 | grep -q ' 15\.2\.0'
