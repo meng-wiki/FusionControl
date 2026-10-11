@@ -20,6 +20,7 @@ from projects.exl_50u.dina_control.curriculum import (
 )
 from projects.exl_50u.dina_control.default_ray import ACTION_MAX, ACTION_MIN, dina_root
 from projects.exl_50u.dina_control.dina_simulator import DinaSimulator
+from projects.exl_50u.dina_control.critic_obs import OBS_WITH_CRITIC_DIM
 from projects.exl_50u.dina_control.obs_v3 import OBS_V3_DIM, ErrorObservation, load_v3_scales
 from projects.exl_50u.dina_control.start_bias import (
     biased_action, biased_volts, box_normalized, inverted_voltage_path, pair_bias,
@@ -81,8 +82,9 @@ class TestObsV3(unittest.TestCase):
     def test_dimension_and_blocks(self):
         sim = DinaSimulator("v3", _cfg(ShiftPlant()))
         obs, _ = sim.reset()
-        self.assertEqual(sim.observation_dim, OBS_V3_DIM)
-        self.assertEqual(obs.shape, (22,))
+        self.assertEqual(sim.observation_dim, OBS_WITH_CRITIC_DIM)
+        self.assertEqual(obs.shape, (OBS_WITH_CRITIC_DIM,))
+        self.assertEqual(obs[:OBS_V3_DIM].shape, (22,))
 
     def test_no_target_leak_same_error_same_obs(self):
         """Same error, different target and plant state -> identical observation."""
@@ -111,7 +113,8 @@ class TestObsV3(unittest.TestCase):
             sim = DinaSimulator("ipf", _cfg(ShiftPlant(offset=(5, 0, 0, 0), ipf_scale=scale)))
             sim.reset()
             obs.append(sim.step(np.zeros(6))[0])
-        np.testing.assert_allclose(obs[0], obs[1])
+        np.testing.assert_allclose(obs[0][:OBS_V3_DIM], obs[1][:OBS_V3_DIM])
+        self.assertFalse(np.allclose(obs[0][OBS_V3_DIM:], obs[1][OBS_V3_DIM:]))
 
     def test_error_scale_integral_and_difference(self):
         scales = load_v3_scales()
@@ -170,7 +173,7 @@ class TestStartBias(unittest.TestCase):
         obs, info = sim.reset()
         bias = start_bias_volts(14795, 700)
         np.testing.assert_allclose(info["action_bias_v"], bias)
-        np.testing.assert_allclose(obs[16:], box_normalized(bias, ACTION_MIN, ACTION_MAX), atol=1e-6)
+        np.testing.assert_allclose(obs[16:OBS_V3_DIM], box_normalized(bias, ACTION_MIN, ACTION_MAX), atol=1e-6)
         sim.step(np.zeros(6))
         sent = plant.last_action
         self.assertAlmostEqual(sent[0], bias[0])

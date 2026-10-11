@@ -108,13 +108,14 @@ def _env_steps(checkpoint: Path) -> float:
 
 class Watcher:
     def __init__(self, cfg, run_dir: Path, endpoints, out_dir: Path | None = None,
-                 grid_every: int = 0, run_suite=None):
+                 grid_every: int = 0, run_suite=None, val_split: str = "val"):
         self.cfg = cfg
         self.run_dir = Path(run_dir)
         self.endpoints = list(endpoints or [])
         self.out_dir = Path(out_dir) if out_dir else self.run_dir / "eval_node"
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.grid_every = int(grid_every)
+        self.val_split = str(val_split or "val")
         self.state_path = self.out_dir / "watcher_state.json"
         self.state = self._load_state()
         if run_suite is None:
@@ -140,7 +141,7 @@ class Watcher:
 
         started = time.time()
         dest = self.out_dir / checkpoint.name
-        val_rows = self._run_suite(self.cfg, str(checkpoint), split="val",
+        val_rows = self._run_suite(self.cfg, str(checkpoint), split=self.val_split,
                                    ports=self.endpoints or None)
         write_episodes(dest / "val.csv", val_rows)
         grid_rows = None
@@ -207,6 +208,8 @@ def main(argv=None) -> int:
     parser.add_argument("--out", default="")
     parser.add_argument("--profile", default="full")
     parser.add_argument("--grid-every", type=int, default=0, help="每 N 个检查点加跑一次 grid")
+    parser.add_argument("--val-split", default="val",
+                        help="每个检查点的主评估 split，默认 val；table14795_clean 只跑无噪声 14795 表任务")
     parser.add_argument("--poll-s", type=float, default=60.0)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--all", action="store_true", help="不跳过积压的旧检查点")
@@ -225,7 +228,7 @@ def main(argv=None) -> int:
     cfg = build_config(profile=args.profile, start_plants=False, record=False)
     apply_run_meta(cfg, args.run_dir)
     watcher = Watcher(cfg, Path(args.run_dir), endpoints, Path(args.out) if args.out else None,
-                      grid_every=args.grid_every)
+                      grid_every=args.grid_every, val_split=args.val_split)
     watcher.run(poll_s=args.poll_s, once=args.once, latest_only=not args.all)
     return 0
 
