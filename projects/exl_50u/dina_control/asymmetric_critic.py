@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .critic_obs import POLICY_DIM, VF_HIDDENS
+from .critic_obs import CLIP, POLICY_DIM, VF_HIDDENS, saturate_critic_tensor
 
 CUSTOM_MODEL_NAME = "dina_asymmetric_critic"
 _REGISTERED = False
@@ -86,7 +86,14 @@ def build_model_class():
         def value_function(self):
             if self._last_flat_in is None:
                 raise RuntimeError("must call forward() first")
-            return self._critic(self._last_flat_in).squeeze(1)
+            flat = self._last_flat_in
+            # Policy trunk already consumed ``:policy_dim``. A non-finite
+            # privileged reading must not become a NaN value: GAE would turn
+            # that into a NaN advantage, standardization would poison the
+            # whole batch, and the next minibatch's policy mean would be NaN.
+            priv = saturate_critic_tensor(flat[:, self.policy_dim:])
+            critic_in = torch.cat([flat[:, :self.policy_dim], priv], dim=-1)
+            return self._critic(critic_in).squeeze(1)
 
     _Model.__name__ = "AsymmetricCriticModel"
     _Model.__qualname__ = "AsymmetricCriticModel"

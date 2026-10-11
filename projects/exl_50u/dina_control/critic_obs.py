@@ -72,11 +72,35 @@ def critic_obs_spec() -> dict:
             "noise_mult": NOISE_MULT_SCALE,
             "vs_pid": VS_PID_SCALE,
             "clip": CLIP,
+            "nonfinite": "clip_rail",
             "ipf": "ipf_scale_A",
             "true_err": "v3.err_scale",
             "start_bias": "voltage_box",
         },
     }
+
+
+def saturate_critic(values) -> np.ndarray:
+    """Put a scaled critic block on the fixed clip.
+
+    ``np.clip`` already parks ±inf on the rails. NaN is not a measured zero:
+    it is outside every finite scale, so it sits on the positive rail, the
+    same place as +inf. Callers must not replace it with 0.
+    """
+    data = np.asarray(values, dtype=np.float32).ravel()
+    data = np.clip(data, -CLIP, CLIP)
+    if not np.isfinite(data).all():
+        data = np.where(np.isfinite(data), data, np.float32(CLIP))
+    return data
+
+
+def saturate_critic_tensor(priv):
+    """Torch version of ``saturate_critic`` for the privileged slice only."""
+    import torch
+
+    rail = torch.full_like(priv, CLIP)
+    finite = torch.isfinite(priv)
+    return torch.where(finite, priv, rail).clamp(-CLIP, CLIP)
 
 
 def _pad(values, width: int, fill: float = 0.0) -> np.ndarray:
@@ -121,4 +145,4 @@ def compose_critic(ipf, ipf0, true_err, time_ms: float, step: int, max_steps: in
     out = np.concatenate([np.ravel(part) for part in parts]).astype(np.float32)
     if out.size != CRITIC_DIM:
         raise RuntimeError(f"critic block is {out.size}, expected {CRITIC_DIM}")
-    return np.clip(out, -CLIP, CLIP)
+    return saturate_critic(out)

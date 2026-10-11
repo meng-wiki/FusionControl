@@ -8,7 +8,8 @@ import torch
 
 from projects.exl_50u.dina_control.asymmetric_critic import ensure_registered
 from projects.exl_50u.dina_control.critic_obs import (
-    CRITIC_DIM, OBS_WITH_CRITIC_DIM, POLICY_DIM, critic_obs_spec,
+    CLIP, CRITIC_DIM, OBS_WITH_CRITIC_DIM, POLICY_DIM, compose_critic,
+    critic_obs_spec, critic_offset,
 )
 
 
@@ -78,6 +79,65 @@ class TestPrivilegedBlockDoesNotChangeAction(unittest.TestCase):
         self.assertEqual(model._critic[0]._model[0].in_features, OBS_WITH_CRITIC_DIM)
         self.assertTrue(hasattr(model, "_append_free_log_std"))
         self.assertIsNotNone(model._logits._model[0].bias)
+
+    def test_nonfinite_privileged_does_not_poison_the_next_policy_update(self):
+        """The iter-53 crash: a NaN critic feature made V NaN, GAE/standardize
+        turned the whole advantage batch into NaN, and the next minibatch's
+        policy mean was NaN. Saturation parks that feature on the clip rail.
+        """
+        coils = np.full(11, np.nan)
+        coils[0] = np.inf
+        coils[1] = -np.inf
+        block = compose_critic(
+            coils, np.zeros(11), np.array([np.nan, 0.0, 0.0, 0.0]),
+            700.0, 0, 500, 0.0, {}, np.zeros(6), np.zeros(6), np.ones(6),
+            ipf_scale=np.ones(11), err_scale=np.ones(4))
+        self.assertTrue(np.isfinite(block).all())
+        self.assertLessEqual(float(np.max(np.abs(block))), CLIP)
+        lo, hi = critic_offset("ipf_abs")
+        self.assertEqual(float(block[lo]), CLIP)
+        self.assertEqual(float(block[lo + 1]), -CLIP)
+        err_lo, _ = critic_offset("true_err")
+        self.assertEqual(float(block[err_lo]), CLIP)
+        self.assertNotEqual(float(block[lo + 2]), 0.0)
+
+        model = _model()
+        _pin_policy(model)
+        _pin_critic(model)
+        obs = torch.zeros(32, OBS_WITH_CRITIC_DIM)
+        obs[:, 0] = 0.4
+        poisoned = obs.clone()
+        poisoned[:, POLICY_DIM:] = float("nan")
+        rail = obs.clone()
+        rail[:, POLICY_DIM:] = CLIP
+        action, _ = model({"obs": poisoned})
+        value = model.value_function()
+        with torch.no_grad():
+            action_rail, _ = model({"obs": rail})
+            value_rail = model.value_function()
+            _, _ = model({"obs": obs})
+            value_zero = model.value_function()
+        self.assertTrue(torch.isfinite(action).all())
+        self.assertTrue(torch.isfinite(value).all())
+        self.assertTrue(torch.equal(action.detach(), action_rail))
+        self.assertTrue(torch.allclose(value.detach(), value_rail))
+        self.assertFalse(torch.allclose(value.detach(), value_zero))
+        advantage = -value.detach()
+        mean = action[:, :6]
+        log_std = action[:, 6:]
+        dist = torch.distributions.Normal(mean, log_std.exp())
+        logp = dist.log_prob(mean.detach()).sum(-1)
+        ratio = torch.exp(logp - logp.detach())
+        surrogate = torch.min(advantage * ratio, advantage * ratio.clamp(0.8, 1.2))
+        loss = (-surrogate).mean() + 0.25 * (value ** 2).mean()
+        loss.backward()
+        for param in model.parameters():
+            if param.grad is not None:
+                self.assertTrue(torch.isfinite(param.grad).all())
+        torch.optim.Adam(model.parameters(), lr=3e-4).step()
+        with torch.no_grad():
+            action_after, _ = model({"obs": obs})
+        self.assertTrue(torch.isfinite(action_after).all())
 
     def test_fingerprint_includes_critic_obs(self):
         from projects.exl_50u.dina_control.default_ray import get_config
