@@ -1,11 +1,8 @@
-非对称评论家和早期破裂回放已经在 nkuai 上开训。第 3 轮已完成。预计约 22 小时。
+非对称评论家这次训练在第 53 轮失败退出，没有跑完，也没有重开。
 
-- Draft PR：https://github.com/meng-wiki/FusionControl/pull/9
-- 分支 cursor/asymmetric-critic-9941，提交 3177a01，叠在回放提交 2a55dda 上
-- 策略仍只读 22 维误差。价值网络另看线圈电流、真实误差、剩余步数和起点偏置
-- 测试 134 通过，1 跳过
-- 种子 0，938 轮，900480 步，32 plant，回放概率 0.25
-- 训练日志：/home/nkuai/data/workarea/dina-asym-critic-results/train.log
-- 结果目录：/home/nkuai/data/workarea/dina-asym-critic-results/DINA_RAY/asymcritic_s0_5ec140df
-- 评估在单独 watcher 里，4 台 plant，每个检查点做 14795 和网格。14079 留到结束
-- 没有做平滑正则
+- 墙钟 58 分，停在 49920 步（第 52 轮）
+- 第 53 轮学习时策略均值变成 NaN，Normal 的 loc 全部非法
+- 第 52 轮：early_frac 0.29，爬升 Ip 误差 0.049，平顶 0.032，mid_frac_fresh 0.042，vf_explained_var 0.687
+- 初始检查点的 14795 在 1111 ms 破裂，没活到 1200 ms
+- 结果仍在 /home/nkuai/data/workarea/dina-asym-critic-results/DINA_RAY/asymcritic_s0_5ec140df
+- 正在查 NaN 原因。确认是数值问题后，会用同一配置重开，不改算法
