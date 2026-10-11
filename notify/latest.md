@@ -1,8 +1,9 @@
-第二次评论家训练被原来的停止条件关掉，不是 NaN，也没有重开。938 轮没有跑完。
+新方案已开训：偏置映射改成定斜率。前 3 轮 loss 有限。预计仍约 22 小时，除非再次被早期破裂停止条件关掉。
 
-- 第 62 轮，59520 / 900480 步，墙钟约 1 小时 16 分
-- 停止原因：连续 10 轮早期破裂比例高于 0.3（第 53–62 轮从 0.32 到 0.60）
-- 第 62 轮：early_frac 0.52（fresh 0.47），爬升 Ip 误差 0.055，平顶 0.050，mid_frac_fresh 0.034，vf_explained_var 0.624
-- 初始检查点的 14795 仍在 1111 ms 破裂
-- 结果：/home/nkuai/data/workarea/dina-asym-critic-r2-results/DINA_RAY/asymcritic_s0_dc0bff3f
-- 上次 a900k 跑完了 938 轮，早期破裂最高 0.18，没有触发这条停止
+- 上次第 62 轮被停，是 L0 升到 L1 时的冲击。a900k 在同一次升级也到过早期破裂 0.36
+- 主改动：v = clip(b + a·半框宽, lo, hi)。b 仍是起点单点反演电压
+- 次要：评论家特权输入从 0 开始学
+- 回放和评论家保留。停止规则和 22 维误差观测没改
+- Draft PR：https://github.com/meng-wiki/FusionControl/pull/10
+- 日志：/home/nkuai/data/workarea/dina-fixed-slope-results/train.log
+- 结果：/home/nkuai/data/workarea/dina-fixed-slope-results/DINA_RAY/fixedslope_s0_f6d33952
