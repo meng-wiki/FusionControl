@@ -1,7 +1,11 @@
-算法优化方案已写好。还没有改代码，也没有开训练。
+非对称评论家和早期破裂回放已经在 nkuai 上开训。第 3 轮已完成。预计约 22 小时。
 
-- 第一处仍是 PR #8 的早期破裂回放。它盖不住 14079 的振荡，也盖不住 14795 在 317 步的破裂
-- 第二处建议做非对称评论家：策略仍只看 22 维误差，价值网络额外看线圈电流、真实误差、剩余时间和起点偏置。针对的是占回合约 55% 的中段破裂
-- 第三处留到下次实验之后：若平顶仍振荡，再加策略平滑正则
-- 下一次实验：PR #8 加非对称评论家，其余和这次 a900k 相同，并跑评估
-- 全文：项目文档 algorithm-optimization-proposal.md
+- Draft PR：https://github.com/meng-wiki/FusionControl/pull/9
+- 分支 cursor/asymmetric-critic-9941，提交 3177a01，叠在回放提交 2a55dda 上
+- 策略仍只读 22 维误差。价值网络另看线圈电流、真实误差、剩余步数和起点偏置
+- 测试 134 通过，1 跳过
+- 种子 0，938 轮，900480 步，32 plant，回放概率 0.25
+- 训练日志：/home/nkuai/data/workarea/dina-asym-critic-results/train.log
+- 结果目录：/home/nkuai/data/workarea/dina-asym-critic-results/DINA_RAY/asymcritic_s0_5ec140df
+- 评估在单独 watcher 里，4 台 plant，每个检查点做 14795 和网格。14079 留到结束
+- 没有做平滑正则
