@@ -193,6 +193,12 @@ def action_bias_enabled(obs_version: str) -> bool:
     return obs_version == "v3"
 
 
+def action_bias_config(enabled: bool) -> dict:
+    """Bias stays the start-row inverted voltage; only the action-to-volt slope is fixed."""
+    from .start_bias import FIXED_SLOPE_MAP
+    return {"enabled": bool(enabled), "missing": "error", "map": FIXED_SLOPE_MAP}
+
+
 def eval_mode() -> str:
     """offline: an eval node validates saved checkpoints. sync: callback validates."""
     raw = os.environ.get("DINA_EVAL_MODE", "offline").strip().lower()
@@ -571,7 +577,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     simulator.start_ms_choices = _start_ms_from_env()
     simulator.duration_ms = 1250.0
     simulator.cutoff_ms = float(os.environ.get("DINA_CUTOFF_MS", "") or CUTOFF_MS)
-    simulator.action_bias = {"enabled": action_bias_enabled(obs_version), "missing": "error"}
+    simulator.action_bias = action_bias_config(action_bias_enabled(obs_version))
     simulator.eval_mode = eval_mode()
     simulator.curriculum_mode = os.environ.get("DINA_CURRICULUM", "gated").strip() or "gated"
     simulator.curriculum_step = 0.25

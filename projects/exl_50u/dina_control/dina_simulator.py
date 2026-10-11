@@ -21,7 +21,9 @@ from .references import (
     CUTOFF_MS, TEST_SHOT, TRAIN_SHOTS, TWO_PHASE_MODE, ReferenceBook, TargetParams,
     TwoPhaseParams, TwoPhaseSampler, apply_ramp_limits, build_two_phase, phase_of,
 )
-from .start_bias import biased_volts, box_normalized, start_bias_volts
+from .start_bias import (
+    PIECEWISE_MAP, bias_map_action, bias_map_volts, box_normalized, start_bias_volts,
+)
 from .rewards import DinaTrackingReward, relative_errors, reward_function_config
 
 # evaluate_suite rolls episodes in threads; concurrent first imports of
@@ -315,6 +317,8 @@ class DinaSimulator(_GymBase):
             bias_cfg = {"enabled": str(bias_cfg).lower() in ("1", "true", "yes", "on")}
         self.action_bias = dict(bias_cfg)
         self.bias_enabled = bool(self.action_bias.get("enabled", False))
+        # Run metas written before the fixed-slope map carry no "map" key.
+        self.bias_map = str(self.action_bias.get("map") or PIECEWISE_MAP)
         self.bias_volts = np.zeros(6, dtype=float)
         self._last_total_volts = np.zeros(6, dtype=float)
         self.time_step = float(cfg.get("time_step", 0.001))
@@ -584,7 +588,7 @@ class DinaSimulator(_GymBase):
     def _voltage_from_normalized(self, action: np.ndarray) -> np.ndarray:
         data = np.asarray(action, dtype=float).ravel()
         if self.bias_enabled and not self.residual.get("enabled"):
-            return biased_volts(data, self.bias_volts, ACTION_MIN, ACTION_MAX)
+            return bias_map_volts(self.bias_map, data, self.bias_volts, ACTION_MIN, ACTION_MAX)
         if self.residual.get("enabled") and self.residual.get("base") == "teacher":
             scale = np.asarray(self.residual.get("scale_v") or [150, 40, 30, 30, 60, 60], dtype=float)
             base = self.teacher_volts()
@@ -908,9 +912,8 @@ class DinaSimulator(_GymBase):
     def zero_volt_policy_action(self) -> np.ndarray:
         """Normalized action that commands 0 V on every pair under the current mapping."""
         if self.bias_enabled and not self.residual.get("enabled"):
-            from .start_bias import biased_action
-            return biased_action(np.zeros(len(ACTION_MIN)), self.bias_volts,
-                                 ACTION_MIN, ACTION_MAX).astype(np.float32)
+            return bias_map_action(self.bias_map, np.zeros(len(ACTION_MIN)), self.bias_volts,
+                                   ACTION_MIN, ACTION_MAX).astype(np.float32)
         return np.asarray(zero_volt_action(), dtype=np.float32)
 
     def reset(self, *, seed: Optional[int] = None, options: Optional[Dict] = None,

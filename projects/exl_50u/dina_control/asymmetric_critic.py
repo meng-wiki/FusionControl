@@ -30,6 +30,14 @@ def _slim_stack(sizes, in_size, activation):
     return layers, prev
 
 
+def first_linear(slim_fc):
+    """The nn.Linear inside an RLlib SlimFC."""
+    for module in slim_fc.modules():
+        if module.__class__.__name__ == "Linear":
+            return module
+    raise RuntimeError("SlimFC without a Linear layer")
+
+
 class AsymmetricCriticModel:
     """Placeholder replaced by ``build_model_class`` once torch and RLlib import."""
 
@@ -71,6 +79,12 @@ def build_model_class():
                 initializer=normc_initializer(0.01), activation_fn=None,
             ))
             self._critic = nn.Sequential(*critic)
+            # Physics draws and the curriculum level stay at 0 for all of L0, so
+            # their input weights get no gradient there; a random init would
+            # shift every value estimate the moment a promotion makes them
+            # nonzero. Starting all privileged columns at 0 avoids that.
+            with torch.no_grad():
+                first_linear(self._critic[0]).weight[:, self.policy_dim:].zero_()
             self._last_flat_in = None
 
         def forward(self, input_dict, state, seq_lens):

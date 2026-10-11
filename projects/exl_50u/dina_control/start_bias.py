@@ -107,6 +107,49 @@ def biased_action(volts: np.ndarray, bias: np.ndarray, lo, hi) -> np.ndarray:
     return np.clip(np.where(v >= b, up, down), -1.0, 1.0)
 
 
+PIECEWISE_MAP = "piecewise"
+FIXED_SLOPE_MAP = "fixed_slope"
+
+
+def fixed_slope(lo, hi) -> np.ndarray:
+    """Volts per action unit of the fixed-slope map: half the voltage box."""
+    return 0.5 * (np.asarray(hi, dtype=float).ravel() - np.asarray(lo, dtype=float).ravel())
+
+
+def fixed_slope_volts(action: np.ndarray, bias: np.ndarray, lo, hi) -> np.ndarray:
+    """v = clip(bias + a * (hi - lo) / 2, lo, hi).
+
+    The slope does not depend on the bias, so one action unit is the same
+    number of volts for every shot and start time.
+    """
+    a = np.clip(np.asarray(action, dtype=float).ravel(), -1.0, 1.0)
+    b = np.asarray(bias, dtype=float).ravel()[:a.size]
+    low = np.asarray(lo, dtype=float).ravel()[:a.size]
+    high = np.asarray(hi, dtype=float).ravel()[:a.size]
+    return np.clip(b + a * fixed_slope(low, high), low, high)
+
+
+def fixed_slope_action(volts: np.ndarray, bias: np.ndarray, lo, hi) -> np.ndarray:
+    """Inverse of fixed_slope_volts inside the reachable range."""
+    v = np.asarray(volts, dtype=float).ravel()
+    b = np.asarray(bias, dtype=float).ravel()[:v.size]
+    low = np.asarray(lo, dtype=float).ravel()[:v.size]
+    high = np.asarray(hi, dtype=float).ravel()[:v.size]
+    return np.clip((v - b) / np.maximum(fixed_slope(low, high), 1e-9), -1.0, 1.0)
+
+
+def bias_map_volts(kind: str, action, bias, lo, hi) -> np.ndarray:
+    if str(kind) == FIXED_SLOPE_MAP:
+        return fixed_slope_volts(action, bias, lo, hi)
+    return biased_volts(action, bias, lo, hi)
+
+
+def bias_map_action(kind: str, volts, bias, lo, hi) -> np.ndarray:
+    if str(kind) == FIXED_SLOPE_MAP:
+        return fixed_slope_action(volts, bias, lo, hi)
+    return biased_action(volts, bias, lo, hi)
+
+
 def box_normalized(volts: np.ndarray, lo, hi) -> np.ndarray:
     """Linear voltage-box normalization used for the prev_action observation."""
     v = np.asarray(volts, dtype=float).ravel()

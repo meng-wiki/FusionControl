@@ -187,15 +187,15 @@ def apply_cli(cfg, **kwargs):
             residual["scale_v"] = default_residual_scale(on)
         sim.residual = residual
     pf34 = bool(getattr(sim, "pf34_enabled", True))
-    from .default_ray import action_bias_enabled, observation_dim_for
+    from .default_ray import action_bias_config, action_bias_enabled, observation_dim_for
     cfg.observation_dim = observation_dim_for(
         str(getattr(sim, "obs_version", "v2")),
         list(getattr(sim, "obs_blocks", DEFAULT_BLOCKS)), pf34)
     if kwargs.get("action_bias") is not None:
-        sim.action_bias = {"enabled": str(kwargs["action_bias"]).lower() in ("1", "on", "true"),
-                           "missing": "error"}
+        sim.action_bias = action_bias_config(
+            str(kwargs["action_bias"]).lower() in ("1", "on", "true"))
     elif kwargs.get("obs_version"):
-        sim.action_bias = {"enabled": action_bias_enabled(str(sim.obs_version)), "missing": "error"}
+        sim.action_bias = action_bias_config(action_bias_enabled(str(sim.obs_version)))
     if kwargs.get("cutoff_ms") is not None:
         sim.cutoff_ms = float(kwargs["cutoff_ms"])
     sim.observation_dim = cfg.observation_dim

@@ -61,6 +61,7 @@ def critic_obs_spec() -> dict:
         "vf_hiddens": list(VF_HIDDENS),
         "vf_activation": "tanh",
         "vf_share_layers": False,
+        "privileged_init": "zero",
         "blocks": [name for name, _ in CRITIC_BLOCKS],
         "dims": {name: width for name, width in CRITIC_BLOCKS},
         "scales": {
