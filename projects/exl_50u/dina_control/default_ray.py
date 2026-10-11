@@ -211,6 +211,16 @@ def two_phase_target_rand() -> dict:
     }
 
 
+def early_replay_config() -> dict:
+    """Reset-time replay of episodes that disrupted before 80 steps.
+
+    DINA_EARLY_REPLAY is the replay probability per reset; 0 turns it off.
+    """
+    raw = os.environ.get("DINA_EARLY_REPLAY", "").strip()
+    prob = float(raw) if raw else 0.25
+    return {"enabled": prob > 0.0, "prob": prob, "max_size": 16, "max_tries": 2}
+
+
 def _horizon_from_env():
     raw = os.environ.get("DINA_HORIZON", "200,400").strip()
     parts = [int(part) for part in raw.split(",") if part.strip()]
@@ -571,6 +581,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     simulator.curriculum_level = float(os.environ.get("DINA_CURRICULUM_START", "0") or 0)
     simulator.dref_tau_ms = float(os.environ.get("DINA_DREF_TAU_MS", "50") or 50)
     simulator.terminal_schedule = [-200.0, -1000.0]
+    simulator.early_replay = early_replay_config()
     raw_cs = os.environ.get("DINA_INIT_CS_V", "nan").strip() or "nan"
     simulator.init_cs_volt = float(raw_cs)
     scale_env = os.environ.get("DINA_RESIDUAL_SCALE", "").strip()

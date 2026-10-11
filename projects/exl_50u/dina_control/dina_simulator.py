@@ -1,6 +1,7 @@
 """Gymnasium simulator wrapping the DINA plant with time-varying targets."""
 from __future__ import annotations
 
+import copy
 import os
 import threading
 from collections import deque
@@ -33,6 +34,8 @@ IP_OBS_SCALE = 500.0
 PAIR_TO_COIL = (0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5)
 _BIAS_SCALE = np.array([30.0, 5.0, 5.0, 5.0, 5.0, 5.0])
 _MEAS_BIAS_SCALE = np.array([0.01, 0.003, 0.01, 0.02])
+# Same cut as early_frac: an episode shorter than this many steps is early.
+EARLY_STEPS = 80
 
 
 def scale_policy_obs(obs: np.ndarray) -> np.ndarray:
@@ -280,6 +283,16 @@ class DinaSimulator(_GymBase):
         if start_env:
             self.curriculum_level = float(start_env)
         self.curriculum_level = float(min(max(self.curriculum_level, 0.0), 1.0))
+        # Early-disruption replay: a reset may redraw the shot, start, physics and
+        # target of an episode that disrupted before EARLY_STEPS at this level.
+        replay = dict(cfg.get("early_replay") or {})
+        self.replay_prob = 0.0
+        if replay.get("enabled", False) and not self.is_evaluation and self.fixed_shot is None:
+            self.replay_prob = float(min(max(float(replay.get("prob", 0.0)), 0.0), 1.0))
+        self.replay_tries = int(replay.get("max_tries", 2))
+        self._replay_buf: deque = deque(maxlen=max(int(replay.get("max_size", 16)), 1))
+        self._episode_cond = None
+        self.replayed = False
         self.curriculum_file = cfg.get("curriculum_file") or ""
         self.ignore_curriculum_file = bool(cfg.get("ignore_curriculum_file", False))
         # Gated curriculum (plan 4.3): the level table fixes starts, horizon and
@@ -444,7 +457,11 @@ class DinaSimulator(_GymBase):
         return horizon_for(self.curriculum_level, self.base_max_steps, self.full_max_steps)
 
     def set_curriculum_level(self, level: float) -> None:
-        self.curriculum_level = float(min(max(level, 0.0), 1.0))
+        level = float(min(max(level, 0.0), 1.0))
+        if abs(level - float(self.curriculum_level)) > 1e-9:
+            # Stored conditions were drawn from the previous level's table.
+            self._replay_buf.clear()
+        self.curriculum_level = level
         if not self._fixed_max_steps:
             self.max_steps = self._horizon()
         self._apply_terminal_schedule()
@@ -891,6 +908,46 @@ class DinaSimulator(_GymBase):
             self.prev_action = np.zeros(self.action_dim, dtype=float)
         else:
             self.prev_action = np.asarray(zero_volt_action(), dtype=float)
+        cond_state, tries = self._next_condition()
+        main_rng = self.rng
+        if self.replayed:
+            self.rng = np.random.default_rng()
+            self.rng.bit_generator.state = cond_state
+        try:
+            raw = self._reset_condition()
+        finally:
+            # Observation noise keeps drawing from the main stream, so a replay
+            # repeats the episode conditions but not its noise.
+            self.rng = main_rng
+        self._episode_cond = (cond_state, tries) if self.replay_prob > 0.0 else None
+        obs = self._compose_obs(raw)
+        self.current_state = obs
+        info = self._step_info(raw)
+        self._record_history(observation=obs, info=info)
+        return obs, info
+
+    def _next_condition(self) -> tuple[dict, int]:
+        """RNG state that draws this episode's shot, start, physics and target."""
+        if self._replay_buf and self.rng.random() < self.replay_prob:
+            state, tries = self._replay_buf.popleft()
+            self.replayed = True
+            return state, int(tries) + 1
+        self.replayed = False
+        state = copy.deepcopy(self.rng.bit_generator.state) if self.replay_prob > 0.0 else {}
+        return state, 0
+
+    def _note_disruption(self) -> None:
+        """Queue the episode conditions for replay if it disrupted early."""
+        cond = self._episode_cond
+        self._episode_cond = None
+        if cond is None or self.replay_prob <= 0.0:
+            return
+        state, tries = cond
+        # current_step counts completed steps; the disrupting step is one more.
+        if self.current_step + 1 < EARLY_STEPS and tries < self.replay_tries:
+            self._replay_buf.append((state, tries))
+
+    def _reset_condition(self):
         self.shot = self._select_shot()
         self._physics = self._sample_physics()
         self._apply_noise_scale(float(self._physics.get("noise_mult", 1.0)))
@@ -925,11 +982,7 @@ class DinaSimulator(_GymBase):
         meas0 = self.physical_measurement(raw)
         t0 = float(raw.get("time_ms", self.start_ms) or self.start_ms)
         self._assign_target_params(meas0, t0)
-        obs = self._compose_obs(raw)
-        self.current_state = obs
-        info = self._step_info(raw)
-        self._record_history(observation=obs, info=info)
-        return obs, info
+        return raw
 
     def _step_info(self, result: Dict[str, Any]) -> dict:
         info = dict(result) if isinstance(result, dict) else {}
@@ -939,6 +992,7 @@ class DinaSimulator(_GymBase):
         info["obs_delay_steps"] = int(self.obs_delay_steps)
         info["start_ms"] = int(self.start_ms)
         info["curriculum_level"] = float(self.curriculum_level)
+        info["replayed"] = bool(self.replayed)
         if self.target is not None:
             info["rel_err"] = [
                 float(value) for value in relative_errors(self._meas_ka(result), self.target)
@@ -968,12 +1022,14 @@ class DinaSimulator(_GymBase):
         try:
             result = self.engine.step(processed_action)
         except Exception as exc:
+            self._note_disruption()
             last_obs = (self.history["observation"][-1]
                         if self.history["observation"]
                         else np.zeros(self.observation_dim, dtype=self.dtype))
             return last_obs, -1000.0 * self.reward_scale, True, False, {"error": str(exc)}
 
         if isinstance(result, dict) and result.get("failure"):
+            self._note_disruption()
             last_obs = (self.history["observation"][-1]
                         if self.history["observation"]
                         else np.zeros(self.observation_dim, dtype=self.dtype))

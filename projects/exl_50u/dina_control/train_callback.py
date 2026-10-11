@@ -409,6 +409,8 @@ def absorb_step_metrics(episode) -> None:
         peaks[index] = max(float(peaks[index]), float(value))
     data["ip_end_kA"] = float(info.get("Ip", data.get("ip_end_kA", float("nan"))) or 0.0) / 1000.0
     data["disrupted"] = 1.0 if info.get("failure") else 0.0
+    if "replayed" in info:
+        data["replayed"] = 1.0 if info["replayed"] else 0.0
     if info.get("terminal_reward") is not None:
         data["terminal_reward"] = float(info["terminal_reward"])
     data["target_mode"] = str(params.get("mode") or data.get("target_mode") or "table")
@@ -451,6 +453,13 @@ def commit_group_metrics(episode) -> None:
         episode.custom_metrics["ip_end_kA"] = float(data["ip_end_kA"])
     if "disrupted" in data:
         episode.custom_metrics["disrupted"] = float(data["disrupted"])
+    if "replayed" in data:
+        replayed = float(data["replayed"])
+        episode.custom_metrics["replayed"] = replayed
+        length = getattr(episode, "length", None)
+        if not replayed and length is not None:
+            # early_frac counts replays too; this keeps the fresh-draw rate visible.
+            episode.custom_metrics["early_fresh"] = float(int(length) < 80)
     # Ratio of means below gives a step-weighted clean score across episodes.
     episode.custom_metrics["clean_sum"] = 100.0 * float(data.get("reward_clean_sum", 0.0))
     episode.custom_metrics["clean_n"] = float(clean_n)
@@ -558,6 +567,8 @@ def _push_curriculum(callback, algorithm, result: dict, iteration: int) -> None:
                 dina[f"err_ip_{phase}_two_phase"] = _mean_metric(result, f"err_ip_{phase}_two_phase")
         dina["curriculum_forced"] = int(callback.curriculum.forced)
         dina["early_frac"] = early_fraction_from_result(result)
+        dina["early_frac_fresh"] = _mean_metric(result, "early_fresh")
+        dina["replay_frac"] = _mean_metric(result, "replayed")
         dina["per_step_clean"] = _mean_metric(result, "per_step_clean")
 
 
