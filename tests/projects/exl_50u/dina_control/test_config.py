@@ -53,9 +53,15 @@ class TestDinaRayConfig(unittest.TestCase):
         cfg = self._get_config(start_docker=False)
         self.assertEqual(list(cfg.train_shots), list(self.TRAIN_SHOTS))
         self.assertEqual(cfg.eval_shot, self.EVAL_SHOT)
-        # v3 error-only observation is the default (plan 2.1).
+        # v3 error observation plus the critic-only block (policy still reads 22).
+        from projects.exl_50u.dina_control.critic_obs import OBS_WITH_CRITIC_DIM, POLICY_DIM
         self.assertEqual(cfg.simulator.obs_version, "v3")
-        self.assertEqual(cfg.observation_dim, 22)
+        self.assertEqual(POLICY_DIM, 22)
+        self.assertEqual(cfg.observation_dim, OBS_WITH_CRITIC_DIM)
+        self.assertEqual(cfg.trainer.training.model.custom_model, "dina_asymmetric_critic")
+        self.assertEqual(list(cfg.trainer.training.model.fcnet_hiddens), [64, 64])
+        self.assertFalse(cfg.trainer.training.model.vf_share_layers)
+        self.assertIn("critic_obs", cfg.simulator.to_dict())
         self.assertEqual(cfg.action_dim, 6)
         self.assertEqual(cfg.predictor.action_dim, 11)
         self.assertEqual(cfg.simulator.max_steps, 200)
@@ -69,7 +75,7 @@ class TestDinaRayConfig(unittest.TestCase):
         env_config = cfg.trainer.evaluation.evaluation_config["env_config"]
         self.assertEqual(env_config["max_steps"], 500)
         self.assertEqual(env_config["start_ms_override"], 700)
-        self.assertEqual(env_config["observation_dim"], 22)
+        self.assertEqual(env_config["observation_dim"], OBS_WITH_CRITIC_DIM)
         self.assertTrue(cfg.simulator.apply_obs_noise)
         self.assertEqual(cfg.trainer.evaluation.evaluation_config["env_config"]["shot"],
                          self.EVAL_SHOT)

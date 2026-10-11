@@ -14,8 +14,9 @@ from .curriculum import horizon_for, level_spec
 from .default_ray import (
     ACTION_MAX, ACTION_MIN, PF34_PAIR, pf34_enabled, pf34_res_ohm, zero_volt_action,
 )
+from .critic_obs import OBS_WITH_CRITIC_DIM, compose_critic
 from .obs_v2 import DEFAULT_BLOCKS, compose_v2, dead_coils, load_ipf_scale, obs_dim
-from .obs_v3 import OBS_V3_DIM, ErrorObservation, load_v3_scales, tracking_error
+from .obs_v3 import ErrorObservation, load_v3_scales, tracking_error
 from .references import (
     CUTOFF_MS, TEST_SHOT, TRAIN_SHOTS, TWO_PHASE_MODE, ReferenceBook, TargetParams,
     TwoPhaseParams, TwoPhaseSampler, apply_ramp_limits, build_two_phase, phase_of,
@@ -269,10 +270,13 @@ class DinaSimulator(_GymBase):
         if self.obs_version == "v2":
             self.observation_dim = obs_dim(self.obs_blocks, pf34=self.pf34_enabled)
         elif self.obs_version == "v3":
-            self.observation_dim = OBS_V3_DIM
+            # 22-d policy observation plus the critic-only block. The policy
+            # trunk slices the first 22 entries and ignores the rest.
+            self.observation_dim = OBS_WITH_CRITIC_DIM
         else:
             self.observation_dim = 8
         self._err_obs = ErrorObservation(load_v3_scales()) if self.obs_version == "v3" else None
+        self._ipf0 = np.zeros(11, dtype=float)
         self._err_fresh = True
         self.action_dim = int(cfg.get("action_dim", 6))
         self.base_max_steps = int(cfg.get("base_max_steps", cfg.get("max_steps", 200)))
@@ -777,7 +781,14 @@ class DinaSimulator(_GymBase):
         backward = self._lookup_target(time_ms - 1.0)
         return (forward - backward) / 2.0
 
-    def _compose_obs(self, raw: Dict[str, Any]) -> np.ndarray:
+    def _coil_current(self, raw: Dict[str, Any]) -> np.ndarray:
+        """11 coil currents from the plant, before observation noise and delay."""
+        ipf = np.asarray(raw.get("I_PF", np.zeros(12)), dtype=float).ravel()
+        if ipf.size < 11:
+            ipf = np.pad(ipf, (0, 11 - ipf.size))
+        return ipf[:11]
+
+    def _compose_obs(self, raw: Dict[str, Any], step_index: int | None = None) -> np.ndarray:
         self._last_raw = raw if isinstance(raw, dict) else {}
         time_ms = float(raw.get("time_ms", 0.0) or 0.0)
         target = self._lookup_target(time_ms)
@@ -805,13 +816,24 @@ class DinaSimulator(_GymBase):
             return obs.astype(self.dtype)
         if self.obs_version == "v3":
             err = tracking_error(target, delayed)
+            coils = self._coil_current(raw if isinstance(raw, dict) else {})
             if self._err_fresh:
                 self._err_obs.reset(err)
+                self._ipf0 = np.array(coils, copy=True)
                 self._err_fresh = False
             else:
                 self._err_obs.update(err)
             prev = box_normalized(self._last_total_volts, ACTION_MIN, ACTION_MAX)
-            return self._err_obs.compose(self._target_rate(time_ms), prev).astype(self.dtype)
+            policy = self._err_obs.compose(self._target_rate(time_ms), prev)
+            step = self.current_step if step_index is None else int(step_index)
+            true_err = tracking_error(target, self.physical_measurement(
+                raw if isinstance(raw, dict) else {}))
+            critic = compose_critic(
+                coils, self._ipf0, true_err, time_ms, step, int(self.max_steps),
+                float(self.curriculum_level), self._physics, self.bias_volts,
+                ACTION_MIN, ACTION_MAX, ipf_scale=self.ipf_scale,
+                err_scale=self._err_obs.scale)
+            return np.concatenate([policy, critic]).astype(self.dtype)
         obs = np.concatenate([delayed.astype(self.dtype), self.target])
         return scale_policy_obs(obs).astype(self.dtype)
 
@@ -1038,7 +1060,7 @@ class DinaSimulator(_GymBase):
             info["reward_scaled"] = float(self.reward_fn.terminal_reward) * self.reward_scale
             return last_obs, info["reward_scaled"], True, False, info
 
-        obs = self._compose_obs(result)
+        obs = self._compose_obs(result, step_index=self.current_step + 1)
         reward = self.reward_fn(
             observation=self._meas_ka(result),
             target=self.target,
@@ -1057,3 +1079,15 @@ class DinaSimulator(_GymBase):
         self._record_history(
             observation=obs, action=processed_action, reward=reward, info=info)
         return obs, float(reward) * self.reward_scale, False, truncated, info
+
+
+def _register_asymmetric_critic() -> None:
+    """Workers unpickle this module before they build the policy."""
+    try:
+        from .asymmetric_critic import ensure_registered
+        ensure_registered()
+    except Exception as exc:
+        print(f"asymmetric critic registration skipped: {exc}", flush=True)
+
+
+_register_asymmetric_critic()

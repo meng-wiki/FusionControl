@@ -190,6 +190,12 @@ class TestReplayMetrics(unittest.TestCase):
         long = _Episode(300, False)
         commit_group_metrics(long)
         self.assertEqual(long.custom_metrics["early_fresh"], 0.0)
+        self.assertEqual(fresh.custom_metrics["disrupted_fresh"], 1.0)
+        self.assertEqual(fresh.custom_metrics["mid_fresh"], 0.0)
+        self.assertNotIn("disrupted_fresh", replay.custom_metrics)
+        self.assertNotIn("mid_fresh", replay.custom_metrics)
+        self.assertEqual(long.custom_metrics["disrupted_fresh"], 1.0)
+        self.assertEqual(long.custom_metrics["mid_fresh"], 1.0)
 
 
 class TestReplayConfig(unittest.TestCase):

@@ -310,6 +310,7 @@ def config_fingerprint(cfg) -> str:
         "dref_tau_ms": sim.get("dref_tau_ms"),
         "terminal_schedule": sim.get("terminal_schedule"),
         "early_replay": sim.get("early_replay"),
+        "critic_obs": sim.get("critic_obs"),
         "curriculum_mode": sim.get("curriculum_mode"),
         "action_bias": sim.get("action_bias"),
         "cutoff_ms": sim.get("cutoff_ms"),
