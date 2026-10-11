@@ -1,8 +1,5 @@
-按 A 阶段结果改了一处算法：复位时按 0.25 的概率回放曾经在 80 步内破裂的工况。奖励、观测、目标和判据都没动。还没有重新训练。
+最终控制器已对 14795 和 14079 做完 700–1200 ms 闭环。诊断图在聊天里。
 
-- 分支 cursor/early-disruption-fix-25ac，提交 2a55dda
-- 原因：L2 里早期破裂回合只占 1.7% 的训练步，每个 batch 平均 0.34 个破裂终止；最后 3 万步 early_frac 最大 0.18，门槛是 0.10
-- 两段 Ip 误差已经过关（爬升 0.055、平顶 0.047），这次不改跟踪目标
-- 测试 132 通过，1 跳过
-- Draft PR：https://github.com/meng-wiki/FusionControl/pull/8
-- 要不要用这个分支跑下一次训练，等你决定
+- 14795：703–1018 ms 破裂。结束时 Ip 229 kA，目标 500 kA。750 ms 起 κ 目标 1.9
+- 14079：703–1200 ms 没有破裂。结束时 Ip 367 kA，目标 400 kA。750 ms 起 κ 目标 1.7
+- 图：media/a900k-14795-control.png、media/a900k-14079-control.png，分支 cursor/a900k-control-plots
