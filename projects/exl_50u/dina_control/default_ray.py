@@ -13,7 +13,6 @@ from pathlib import Path
 import ml_collections
 
 from .obs_v2 import DEFAULT_BLOCKS, obs_dim
-from .obs_v3 import OBS_V3_DIM
 from .references import (
     CUTOFF_MS, EVAL_SHOT, IP_RATE_MAX_KA_PER_MS, TARGET_KEYS, TRAIN_SHOTS, ka500_target,
 )
@@ -181,7 +180,8 @@ def observation_dim_for(obs_version: str, obs_blocks, pf34: bool) -> int:
     if obs_version == "v2":
         return obs_dim(obs_blocks, pf34=pf34)
     if obs_version == "v3":
-        return OBS_V3_DIM
+        from .critic_obs import OBS_WITH_CRITIC_DIM
+        return OBS_WITH_CRITIC_DIM
     return 8
 
 
@@ -209,6 +209,16 @@ def two_phase_target_rand() -> dict:
         "p_start_offset": 0.3,
         "shape_ramp_frac": 0.6,
     }
+
+
+def early_replay_config() -> dict:
+    """Reset-time replay of episodes that disrupted before 80 steps.
+
+    DINA_EARLY_REPLAY is the replay probability per reset; 0 turns it off.
+    """
+    raw = os.environ.get("DINA_EARLY_REPLAY", "").strip()
+    prob = float(raw) if raw else 0.25
+    return {"enabled": prob > 0.0, "prob": prob, "max_size": 16, "max_tries": 2}
 
 
 def _horizon_from_env():
@@ -571,6 +581,10 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     simulator.curriculum_level = float(os.environ.get("DINA_CURRICULUM_START", "0") or 0)
     simulator.dref_tau_ms = float(os.environ.get("DINA_DREF_TAU_MS", "50") or 50)
     simulator.terminal_schedule = [-200.0, -1000.0]
+    simulator.early_replay = early_replay_config()
+    if obs_version == "v3":
+        from .critic_obs import critic_obs_spec
+        simulator.critic_obs = critic_obs_spec()
     raw_cs = os.environ.get("DINA_INIT_CS_V", "nan").strip() or "nan"
     simulator.init_cs_volt = float(raw_cs)
     scale_env = os.environ.get("DINA_RESIDUAL_SCALE", "").strip()
@@ -722,6 +736,17 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     # 旧 API 的 FullyConnectedNetwork 读这个键，把 log_std 从网络输出里拆成独立参数。
     # 默认初始值是 0（标准差 1）。建好算法后由 DinaTrainCallback 改成 log(0.2) 并夹住。
     model.free_log_std = True
+    if obs_version == "v3":
+        from .asymmetric_critic import CUSTOM_MODEL_NAME, ensure_registered
+        from .critic_obs import POLICY_DIM, VF_HIDDENS
+        ensure_registered()
+        # Policy trunk stays 64×64 tanh on the first 22 dims. The value trunk
+        # is a separate 128×128 tanh net on the full observation.
+        model.custom_model = CUSTOM_MODEL_NAME
+        model.custom_model_config = {
+            "policy_dim": POLICY_DIM,
+            "vf_hiddens": list(VF_HIDDENS),
+        }
 
     run = trainer.run = ml_collections.ConfigDict()
     run.stop_iters = trainer.num_iters

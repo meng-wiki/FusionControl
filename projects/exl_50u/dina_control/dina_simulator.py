@@ -1,6 +1,7 @@
 """Gymnasium simulator wrapping the DINA plant with time-varying targets."""
 from __future__ import annotations
 
+import copy
 import os
 import threading
 from collections import deque
@@ -13,8 +14,9 @@ from .curriculum import horizon_for, level_spec
 from .default_ray import (
     ACTION_MAX, ACTION_MIN, PF34_PAIR, pf34_enabled, pf34_res_ohm, zero_volt_action,
 )
+from .critic_obs import OBS_WITH_CRITIC_DIM, compose_critic
 from .obs_v2 import DEFAULT_BLOCKS, compose_v2, dead_coils, load_ipf_scale, obs_dim
-from .obs_v3 import OBS_V3_DIM, ErrorObservation, load_v3_scales, tracking_error
+from .obs_v3 import ErrorObservation, load_v3_scales, tracking_error
 from .references import (
     CUTOFF_MS, TEST_SHOT, TRAIN_SHOTS, TWO_PHASE_MODE, ReferenceBook, TargetParams,
     TwoPhaseParams, TwoPhaseSampler, apply_ramp_limits, build_two_phase, phase_of,
@@ -33,6 +35,8 @@ IP_OBS_SCALE = 500.0
 PAIR_TO_COIL = (0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5)
 _BIAS_SCALE = np.array([30.0, 5.0, 5.0, 5.0, 5.0, 5.0])
 _MEAS_BIAS_SCALE = np.array([0.01, 0.003, 0.01, 0.02])
+# Same cut as early_frac: an episode shorter than this many steps is early.
+EARLY_STEPS = 80
 
 
 def scale_policy_obs(obs: np.ndarray) -> np.ndarray:
@@ -266,10 +270,13 @@ class DinaSimulator(_GymBase):
         if self.obs_version == "v2":
             self.observation_dim = obs_dim(self.obs_blocks, pf34=self.pf34_enabled)
         elif self.obs_version == "v3":
-            self.observation_dim = OBS_V3_DIM
+            # 22-d policy observation plus the critic-only block. The policy
+            # trunk slices the first 22 entries and ignores the rest.
+            self.observation_dim = OBS_WITH_CRITIC_DIM
         else:
             self.observation_dim = 8
         self._err_obs = ErrorObservation(load_v3_scales()) if self.obs_version == "v3" else None
+        self._ipf0 = np.zeros(11, dtype=float)
         self._err_fresh = True
         self.action_dim = int(cfg.get("action_dim", 6))
         self.base_max_steps = int(cfg.get("base_max_steps", cfg.get("max_steps", 200)))
@@ -280,6 +287,16 @@ class DinaSimulator(_GymBase):
         if start_env:
             self.curriculum_level = float(start_env)
         self.curriculum_level = float(min(max(self.curriculum_level, 0.0), 1.0))
+        # Early-disruption replay: a reset may redraw the shot, start, physics and
+        # target of an episode that disrupted before EARLY_STEPS at this level.
+        replay = dict(cfg.get("early_replay") or {})
+        self.replay_prob = 0.0
+        if replay.get("enabled", False) and not self.is_evaluation and self.fixed_shot is None:
+            self.replay_prob = float(min(max(float(replay.get("prob", 0.0)), 0.0), 1.0))
+        self.replay_tries = int(replay.get("max_tries", 2))
+        self._replay_buf: deque = deque(maxlen=max(int(replay.get("max_size", 16)), 1))
+        self._episode_cond = None
+        self.replayed = False
         self.curriculum_file = cfg.get("curriculum_file") or ""
         self.ignore_curriculum_file = bool(cfg.get("ignore_curriculum_file", False))
         # Gated curriculum (plan 4.3): the level table fixes starts, horizon and
@@ -444,7 +461,11 @@ class DinaSimulator(_GymBase):
         return horizon_for(self.curriculum_level, self.base_max_steps, self.full_max_steps)
 
     def set_curriculum_level(self, level: float) -> None:
-        self.curriculum_level = float(min(max(level, 0.0), 1.0))
+        level = float(min(max(level, 0.0), 1.0))
+        if abs(level - float(self.curriculum_level)) > 1e-9:
+            # Stored conditions were drawn from the previous level's table.
+            self._replay_buf.clear()
+        self.curriculum_level = level
         if not self._fixed_max_steps:
             self.max_steps = self._horizon()
         self._apply_terminal_schedule()
@@ -760,7 +781,14 @@ class DinaSimulator(_GymBase):
         backward = self._lookup_target(time_ms - 1.0)
         return (forward - backward) / 2.0
 
-    def _compose_obs(self, raw: Dict[str, Any]) -> np.ndarray:
+    def _coil_current(self, raw: Dict[str, Any]) -> np.ndarray:
+        """11 coil currents from the plant, before observation noise and delay."""
+        ipf = np.asarray(raw.get("I_PF", np.zeros(12)), dtype=float).ravel()
+        if ipf.size < 11:
+            ipf = np.pad(ipf, (0, 11 - ipf.size))
+        return ipf[:11]
+
+    def _compose_obs(self, raw: Dict[str, Any], step_index: int | None = None) -> np.ndarray:
         self._last_raw = raw if isinstance(raw, dict) else {}
         time_ms = float(raw.get("time_ms", 0.0) or 0.0)
         target = self._lookup_target(time_ms)
@@ -788,13 +816,24 @@ class DinaSimulator(_GymBase):
             return obs.astype(self.dtype)
         if self.obs_version == "v3":
             err = tracking_error(target, delayed)
+            coils = self._coil_current(raw if isinstance(raw, dict) else {})
             if self._err_fresh:
                 self._err_obs.reset(err)
+                self._ipf0 = np.array(coils, copy=True)
                 self._err_fresh = False
             else:
                 self._err_obs.update(err)
             prev = box_normalized(self._last_total_volts, ACTION_MIN, ACTION_MAX)
-            return self._err_obs.compose(self._target_rate(time_ms), prev).astype(self.dtype)
+            policy = self._err_obs.compose(self._target_rate(time_ms), prev)
+            step = self.current_step if step_index is None else int(step_index)
+            true_err = tracking_error(target, self.physical_measurement(
+                raw if isinstance(raw, dict) else {}))
+            critic = compose_critic(
+                coils, self._ipf0, true_err, time_ms, step, int(self.max_steps),
+                float(self.curriculum_level), self._physics, self.bias_volts,
+                ACTION_MIN, ACTION_MAX, ipf_scale=self.ipf_scale,
+                err_scale=self._err_obs.scale)
+            return np.concatenate([policy, critic]).astype(self.dtype)
         obs = np.concatenate([delayed.astype(self.dtype), self.target])
         return scale_policy_obs(obs).astype(self.dtype)
 
@@ -891,6 +930,46 @@ class DinaSimulator(_GymBase):
             self.prev_action = np.zeros(self.action_dim, dtype=float)
         else:
             self.prev_action = np.asarray(zero_volt_action(), dtype=float)
+        cond_state, tries = self._next_condition()
+        main_rng = self.rng
+        if self.replayed:
+            self.rng = np.random.default_rng()
+            self.rng.bit_generator.state = cond_state
+        try:
+            raw = self._reset_condition()
+        finally:
+            # Observation noise keeps drawing from the main stream, so a replay
+            # repeats the episode conditions but not its noise.
+            self.rng = main_rng
+        self._episode_cond = (cond_state, tries) if self.replay_prob > 0.0 else None
+        obs = self._compose_obs(raw)
+        self.current_state = obs
+        info = self._step_info(raw)
+        self._record_history(observation=obs, info=info)
+        return obs, info
+
+    def _next_condition(self) -> tuple[dict, int]:
+        """RNG state that draws this episode's shot, start, physics and target."""
+        if self._replay_buf and self.rng.random() < self.replay_prob:
+            state, tries = self._replay_buf.popleft()
+            self.replayed = True
+            return state, int(tries) + 1
+        self.replayed = False
+        state = copy.deepcopy(self.rng.bit_generator.state) if self.replay_prob > 0.0 else {}
+        return state, 0
+
+    def _note_disruption(self) -> None:
+        """Queue the episode conditions for replay if it disrupted early."""
+        cond = self._episode_cond
+        self._episode_cond = None
+        if cond is None or self.replay_prob <= 0.0:
+            return
+        state, tries = cond
+        # current_step counts completed steps; the disrupting step is one more.
+        if self.current_step + 1 < EARLY_STEPS and tries < self.replay_tries:
+            self._replay_buf.append((state, tries))
+
+    def _reset_condition(self):
         self.shot = self._select_shot()
         self._physics = self._sample_physics()
         self._apply_noise_scale(float(self._physics.get("noise_mult", 1.0)))
@@ -925,11 +1004,7 @@ class DinaSimulator(_GymBase):
         meas0 = self.physical_measurement(raw)
         t0 = float(raw.get("time_ms", self.start_ms) or self.start_ms)
         self._assign_target_params(meas0, t0)
-        obs = self._compose_obs(raw)
-        self.current_state = obs
-        info = self._step_info(raw)
-        self._record_history(observation=obs, info=info)
-        return obs, info
+        return raw
 
     def _step_info(self, result: Dict[str, Any]) -> dict:
         info = dict(result) if isinstance(result, dict) else {}
@@ -939,6 +1014,7 @@ class DinaSimulator(_GymBase):
         info["obs_delay_steps"] = int(self.obs_delay_steps)
         info["start_ms"] = int(self.start_ms)
         info["curriculum_level"] = float(self.curriculum_level)
+        info["replayed"] = bool(self.replayed)
         if self.target is not None:
             info["rel_err"] = [
                 float(value) for value in relative_errors(self._meas_ka(result), self.target)
@@ -968,12 +1044,14 @@ class DinaSimulator(_GymBase):
         try:
             result = self.engine.step(processed_action)
         except Exception as exc:
+            self._note_disruption()
             last_obs = (self.history["observation"][-1]
                         if self.history["observation"]
                         else np.zeros(self.observation_dim, dtype=self.dtype))
             return last_obs, -1000.0 * self.reward_scale, True, False, {"error": str(exc)}
 
         if isinstance(result, dict) and result.get("failure"):
+            self._note_disruption()
             last_obs = (self.history["observation"][-1]
                         if self.history["observation"]
                         else np.zeros(self.observation_dim, dtype=self.dtype))
@@ -982,7 +1060,7 @@ class DinaSimulator(_GymBase):
             info["reward_scaled"] = float(self.reward_fn.terminal_reward) * self.reward_scale
             return last_obs, info["reward_scaled"], True, False, info
 
-        obs = self._compose_obs(result)
+        obs = self._compose_obs(result, step_index=self.current_step + 1)
         reward = self.reward_fn(
             observation=self._meas_ka(result),
             target=self.target,
@@ -1001,3 +1079,15 @@ class DinaSimulator(_GymBase):
         self._record_history(
             observation=obs, action=processed_action, reward=reward, info=info)
         return obs, float(reward) * self.reward_scale, False, truncated, info
+
+
+def _register_asymmetric_critic() -> None:
+    """Workers unpickle this module before they build the policy."""
+    try:
+        from .asymmetric_critic import ensure_registered
+        ensure_registered()
+    except Exception as exc:
+        print(f"asymmetric critic registration skipped: {exc}", flush=True)
+
+
+_register_asymmetric_critic()
