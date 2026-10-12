@@ -1,7 +1,14 @@
-定斜率训练还在跑。第 523/938 轮，约 56%，预计还要约 9 小时。
+定斜率训练已经停止。allstarts 还在跑。没有改代码，也没有重开。
 
-- 已跑约 12 小时 15 分。课程在 L2（第 112 轮升上去的）
-- 当前 early_frac 0.15（新抽回合 0.088）。升到 L2 之后的峰值是 0.29（第 239 轮），没有触发连续 10 轮高于 0.3 的停止
-- 爬升 Ip 误差 0.071，平顶 0.024
-- 没有 Traceback，dina_stop 仍是 0
-- 日志：/home/nkuai/data/workarea/dina-fixed-slope-results/train.log
+定斜率：
+- 第 574/938 轮被停止，原因是连续 10 轮 early_frac 高于 0.3（最后 10 轮 0.31–0.34）
+- 墙钟 13 小时 19 分（10-11 14:05 到 10-12 03:24）
+- 爬升 Ip 误差 0.076，平顶 0.022
+- 结果：/home/nkuai/data/workarea/dina-fixed-slope-results/DINA_RAY/fixedslope_s0_f6d33952
+
+allstarts（当前还在跑）：
+- 第 437/938 轮，约 47%，课程 L2
+- early_frac 0.01
+- 爬升 Ip 误差 0.030，平顶 0.020
+- 已跑 8 小时 53 分，预计还要约 9 小时
+- 日志：/home/nkuai/data/workarea/dina-allstarts-results/train.log
