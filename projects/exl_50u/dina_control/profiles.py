@@ -289,6 +289,11 @@ def apply_cli(cfg, **kwargs):
     return cfg
 
 
+def _curriculum_levels() -> list:
+    from .curriculum import LEVELS
+    return [dict(spec) for spec in LEVELS]
+
+
 def config_fingerprint(cfg) -> str:
     sim = cfg.simulator.to_dict() if hasattr(cfg.simulator, "to_dict") else dict(cfg.simulator)
     trainer = cfg.trainer.to_dict() if hasattr(cfg.trainer, "to_dict") else dict(cfg.trainer)
@@ -312,6 +317,7 @@ def config_fingerprint(cfg) -> str:
         "early_replay": sim.get("early_replay"),
         "critic_obs": sim.get("critic_obs"),
         "curriculum_mode": sim.get("curriculum_mode"),
+        "curriculum_levels": _curriculum_levels(),
         "action_bias": sim.get("action_bias"),
         "cutoff_ms": sim.get("cutoff_ms"),
         "train_shots": list(getattr(cfg, "train_shots", [])),

@@ -237,8 +237,8 @@ class TestTwoPhaseTargets(unittest.TestCase):
                                        start_ms_choices=[660, 680, 700, 720, 740]))
         sim.config.pop("start_ms_override")
         self.assertEqual(sim.max_steps, 200)
-        starts = {sim.reset()[1]["start_ms"] for _ in range(10)}
-        self.assertEqual(starts, {700})
+        starts = {sim.reset()[1]["start_ms"] for _ in range(20)}
+        self.assertTrue(starts.issubset({660, 680, 700, 720, 740}) and len(starts) > 2)
         self.assertEqual(sim._params_dict()["mode"], "two_phase")
         sim.set_curriculum_level(1.0)
         self.assertEqual(sim.max_steps, 400)
@@ -314,7 +314,8 @@ class TestGatedCurriculum(unittest.TestCase):
 
     def test_level_table(self):
         self.assertEqual(level_spec(0.0)["horizon"], 200)
-        self.assertEqual(level_spec(0.5)["start_ms"], (680, 700, 720))
+        for level in (0.0, 0.5, 1.0):
+            self.assertEqual(level_spec(level)["start_ms"], (660, 680, 700, 720, 740))
         self.assertEqual(level_spec(1.0)["horizon"], 400)
         self.assertIn("dina", level_spec(1.0)["physics"])
         for spec in (level_spec(0.0), level_spec(0.5), level_spec(1.0)):
