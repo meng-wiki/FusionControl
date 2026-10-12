@@ -14,6 +14,14 @@ from .critic_obs import CLIP, POLICY_DIM, VF_HIDDENS, saturate_critic_tensor
 
 CUSTOM_MODEL_NAME = "dina_asymmetric_critic"
 _REGISTERED = False
+# Local smoothness of the policy mean (CAPS spatial term): coeff * E|mu(s) - mu(s + eps)|^2,
+# eps ~ N(0, sigma^2) on the policy observation only. coeff 0 turns it off.
+SMOOTH_COEFF = 2.0
+SMOOTH_SIGMA = 0.05
+
+
+def smooth_config(coeff: float = SMOOTH_COEFF, sigma: float = SMOOTH_SIGMA) -> dict:
+    return {"coeff": float(coeff), "sigma": float(sigma)}
 
 
 def _slim_stack(sizes, in_size, activation):
@@ -86,16 +94,40 @@ def build_model_class():
             with torch.no_grad():
                 first_linear(self._critic[0]).weight[:, self.policy_dim:].zero_()
             self._last_flat_in = None
+            smooth = dict(custom.get("smooth") or {})
+            self.smooth_coeff = float(smooth.get("coeff", 0.0))
+            self.smooth_sigma = float(smooth.get("sigma", SMOOTH_SIGMA))
+            self._smooth_penalty = None
+
+        def policy_mean(self, policy_obs):
+            return self._logits(self._hidden_layers(policy_obs))
 
         def forward(self, input_dict, state, seq_lens):
             obs = input_dict["obs_flat"].float()
             flat = obs.reshape(obs.shape[0], -1)
             self._last_flat_in = flat
-            features = self._hidden_layers(flat[..., :self.policy_dim])
-            logits = self._logits(features)
+            logits = self.policy_mean(flat[..., :self.policy_dim])
             if self.free_log_std:
                 logits = self._append_free_log_std(logits)
             return logits, state
+
+        def custom_loss(self, policy_loss, loss_inputs):
+            if self.smooth_coeff <= 0.0:
+                return policy_loss
+            obs = loss_inputs["obs"].float()
+            policy_obs = obs.reshape(obs.shape[0], -1)[:, :self.policy_dim]
+            noisy = policy_obs + self.smooth_sigma * torch.randn_like(policy_obs)
+            diff = self.policy_mean(policy_obs) - self.policy_mean(noisy)
+            penalty = diff.pow(2).sum(dim=-1).mean()
+            self._smooth_penalty = penalty.detach()
+            if isinstance(policy_loss, (list, tuple)):
+                return [loss + self.smooth_coeff * penalty for loss in policy_loss]
+            return policy_loss + self.smooth_coeff * penalty
+
+        def metrics(self):
+            if self._smooth_penalty is None:
+                return {}
+            return {"smooth_penalty": float(self._smooth_penalty)}
 
         def value_function(self):
             if self._last_flat_in is None:

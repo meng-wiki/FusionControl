@@ -743,7 +743,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     # 默认初始值是 0（标准差 1）。建好算法后由 DinaTrainCallback 改成 log(0.2) 并夹住。
     model.free_log_std = True
     if obs_version == "v3":
-        from .asymmetric_critic import CUSTOM_MODEL_NAME, ensure_registered
+        from .asymmetric_critic import CUSTOM_MODEL_NAME, ensure_registered, smooth_config
         from .critic_obs import POLICY_DIM, VF_HIDDENS
         ensure_registered()
         # Policy trunk stays 64×64 tanh on the first 22 dims. The value trunk
@@ -752,6 +752,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
         model.custom_model_config = {
             "policy_dim": POLICY_DIM,
             "vf_hiddens": list(VF_HIDDENS),
+            "smooth": smooth_config(),
         }
 
     run = trainer.run = ml_collections.ConfigDict()

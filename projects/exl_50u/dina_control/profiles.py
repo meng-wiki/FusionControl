@@ -317,6 +317,8 @@ def config_fingerprint(cfg) -> str:
         "train_shots": list(getattr(cfg, "train_shots", [])),
         "eval_shot": int(getattr(cfg, "eval_shot", EVAL_SHOT)),
         "hidden": ((trainer.get("training") or {}).get("model") or {}).get("fcnet_hiddens"),
+        "policy_smooth": (((trainer.get("training") or {}).get("model") or {})
+                          .get("custom_model_config") or {}).get("smooth"),
         "lr": (trainer.get("training") or {}).get("lr"),
         "seed": (trainer.get("debugging") or {}).get("seed"),
         "profile": getattr(cfg, "profile_name", ""),
