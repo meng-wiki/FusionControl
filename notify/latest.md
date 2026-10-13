@@ -1,8 +1,10 @@
-allstarts 的算法、训练过程和 best 控制器诊断图已推到 git。
+优化方案 r5 已写好，没有改代码，也没有开训练。
 
-- 分支 cursor/allstarts-results-report，提交 7d84b417
-- 文档：docs/allstarts-training-report.md
-- 验证集图：docs/allstarts-14795-control.png（14795，到 1200 ms，未破裂）
-- 测试集图：docs/allstarts-14079-control.png（14079，到 1200 ms，未破裂）
-- 这次 run 的早期破裂回放是关的。网格没有算进验证集，没有另补
-- 链接：https://github.com/meng-wiki/FusionControl/blob/cursor/allstarts-results-report/docs/allstarts-training-report.md
+下一处建议把观测里的“误差积分”改成真积分。现在的 50 ms 泄漏积分实际是一阶低通，稳态等于误差本身，策略里没有积分作用。
+
+- 新积分：时间常数 50 ms，泄漏 1000 ms，状态截断 ±5
+- 维数仍是 22，仍然只由误差算出
+- 要改善的是平顶 κ、Rmin 的稳态偏差，以及 14079 的 Ip 慢慢偏低
+- 可能伤害爬升段过冲
+- 全文在项目文档 algorithm-optimization-proposal-r5.md
+- 需要 Meng 确认后才改代码
