@@ -1,9 +1,6 @@
-allstarts 训练已跑完并自行退出。没有改代码，也没有重开。
+allstarts 的 best 控制器已对 14795 和 14079 做完 700–1200 ms 闭环。两炮都没有破裂。诊断图在聊天里。
 
-- 938/938 轮，900480 步。墙钟约 18 小时 36 分，结束于 2026-10-13 00:39 UTC
-- early_frac 0.10
-- 爬升段 Ip 误差 0.049，平顶段 0.020
-- 课程等级 1.0
-- 约第 300 轮的检查点上，14795 活到了 1200 ms。最终检查点还在评估，没有停评估进程
-- 结果：/home/nkuai/data/workarea/dina-allstarts-results/DINA_RAY/allstarts_s0_05b5c207
-- 定斜率此前已在第 574 轮停止，这期间没有重新启动
+- best 就是 checkpoint_000093，和 latest 是同一份
+- 14795：498 步，到 1200 ms。结束时 Ip 392 kA，目标 375 kA。平顶段 Ip 贴着约 500 kA 的目标
+- 14079：498 步，到 1200 ms。结束时 Ip 373 kA，目标 400 kA。750 ms 起 κ 目标 1.7
+- 图：media/allstarts-14795-control.png、media/allstarts-14079-control.png，分支 cursor/allstarts-best-plots
