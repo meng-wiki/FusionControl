@@ -1,3 +1,11 @@
-还不能按方案 r5 开训：nkuai 的 worker 不在线，目前只有天河登录节点连着。训练要在 nkuai 上跑，代码还没改。
+误差积分已改成真积分，新训练已开跑。第 1 轮 loss 有限。
 
-请在 nkuai 上重新执行 agent worker start，看到 Worker is now running 后说一声。我会用 Grok 4.7 extra high 把误差积分改成真积分并开新一轮训练。
+- Draft PR：https://github.com/meng-wiki/FusionControl/pull/11
+- 分支 cursor/error-integral-obs-63f9，提交 444c012
+- 积分时间常数 50 ms，泄漏 1000 ms，状态截断 ±5。维数仍是 22
+- 测试 157 通过，1 跳过
+- 种子 0，938 轮，32 plant，回放关闭，定斜率
+- 训练 tmux dina-integral-train，pid 458916
+- 日志：/home/nkuai/data/workarea/dina-integral-results/train.log
+- 结果：/home/nkuai/data/workarea/dina-integral-results/DINA_RAY/integral_s0_d7eb801a
+- 评估做 14795，网格每 5 个检查点一次。14079 这次训练期间不跑
