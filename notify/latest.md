@@ -1,11 +1,8 @@
-误差积分已改成真积分，新训练已开跑。第 1 轮 loss 有限。
+真积分训练还在跑。监督 agent 也在正常盯日志。
 
-- Draft PR：https://github.com/meng-wiki/FusionControl/pull/11
-- 分支 cursor/error-integral-obs-63f9，提交 444c012
-- 积分时间常数 50 ms，泄漏 1000 ms，状态截断 ±5。维数仍是 22
-- 测试 157 通过，1 跳过
-- 种子 0，938 轮，32 plant，回放关闭，定斜率
-- 训练 tmux dina-integral-train，pid 458916
+- 第 158/938 轮，约 17%，已跑 3 小时 44 分，预计还要约 18–20 小时
+- 课程已到 L2。early_frac 0.05
+- 爬升 Ip 误差 0.055，平顶 0.046，κ 相对误差 0.076
+- 没有 Traceback，停止条件未触发
+- 最新 14795 评估（checkpoint_000004）在 1062 ms 破裂，没活到 1200 ms
 - 日志：/home/nkuai/data/workarea/dina-integral-results/train.log
-- 结果：/home/nkuai/data/workarea/dina-integral-results/DINA_RAY/integral_s0_d7eb801a
-- 评估做 14795，网格每 5 个检查点一次。14079 这次训练期间不跑
