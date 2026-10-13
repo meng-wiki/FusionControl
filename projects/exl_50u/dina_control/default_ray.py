@@ -591,6 +591,12 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     if obs_version == "v3":
         from .critic_obs import critic_obs_spec
         simulator.critic_obs = critic_obs_spec()
+    from .obs_v3 import load_v3_scales
+    v3_scales = load_v3_scales()
+    simulator.int_mode = str(v3_scales.get("int_mode") or "lowpass")
+    simulator.tau_int_ms = float(v3_scales.get("tau_int_ms", 50.0))
+    leak_ms = v3_scales.get("tau_leak_ms")
+    simulator.tau_leak_ms = None if leak_ms in (None, "") else float(leak_ms)
     raw_cs = os.environ.get("DINA_INIT_CS_V", "nan").strip() or "nan"
     simulator.init_cs_volt = float(raw_cs)
     scale_env = os.environ.get("DINA_RESIDUAL_SCALE", "").strip()
@@ -808,6 +814,9 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
             "ignore_curriculum_file": True,
             "pf34_enabled": pf34,
             "action_bias": dict(simulator.action_bias),
+            "int_mode": simulator.int_mode,
+            "tau_int_ms": simulator.tau_int_ms,
+            "tau_leak_ms": simulator.tau_leak_ms,
         }
     }
 

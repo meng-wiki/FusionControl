@@ -4,7 +4,11 @@ e = target - measurement, with the measurement delayed and noisy as in v2.
 Blocks, each scaled by the fixed constants in obs_scales.json and clipped:
 
     e        4  absolute error
-    e_int    4  leaky integral of e (time constant tau_int), same units as e
+    e_int    4  error integral. int_mode=integral (obs_scales.json):
+                I <- clip(I*(1-dt/tau_leak) + (dt/T_I)*e, ±clip*scale)
+                T_I = tau_int_ms, tau_leak = tau_leak_ms. Output is clip(I/scale, ±clip).
+                A config with no int_mode keeps the old low-pass
+                I <- I + (dt/tau_int)*(e - I), whose steady state is e itself.
     e_diff   4  e(t) - e(t - diff_ms)
     dref     4  dref_tau_ms x target rate, fixed scale (not divided by target)
     prev     6  previous total voltage, normalized on the voltage box
@@ -50,6 +54,10 @@ class ErrorObservation:
         self.scale = np.asarray(cfg["err_scale"], dtype=float)
         self.clip = float(cfg["clip"])
         self.tau_int_ms = float(cfg["tau_int_ms"])
+        # Missing int_mode is the pre-integral low-pass, so an old run_meta
+        # that never recorded the key still evaluates the way it trained.
+        self.int_mode = str(cfg.get("int_mode") or "lowpass").strip().lower()
+        self.tau_leak_ms = float(cfg.get("tau_leak_ms") or 1000.0)
         self.diff_ms = int(cfg["diff_ms"])
         self.dref_tau_ms = float(cfg["dref_tau_ms"])
         self.dt_ms = float(dt_ms)
@@ -64,8 +72,14 @@ class ErrorObservation:
 
     def update(self, err) -> None:
         err = np.asarray(err, dtype=float).ravel()[:4]
-        alpha = min(self.dt_ms / max(self.tau_int_ms, 1e-9), 1.0)
-        self._int = self._int + alpha * (err - self._int)
+        if self.int_mode == "integral":
+            leak = self.dt_ms / max(self.tau_leak_ms, 1e-9)
+            gain = self.dt_ms / max(self.tau_int_ms, 1e-9)
+            limit = self.clip * self.scale
+            self._int = np.clip(self._int * (1.0 - leak) + gain * err, -limit, limit)
+        else:
+            alpha = min(self.dt_ms / max(self.tau_int_ms, 1e-9), 1.0)
+            self._int = self._int + alpha * (err - self._int)
         self._hist.append(err.copy())
 
     def blocks(self, target_rate_per_ms, prev_action) -> dict:

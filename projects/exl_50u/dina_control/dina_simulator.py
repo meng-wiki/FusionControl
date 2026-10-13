@@ -277,7 +277,16 @@ class DinaSimulator(_GymBase):
             self.observation_dim = OBS_WITH_CRITIC_DIM
         else:
             self.observation_dim = 8
-        self._err_obs = ErrorObservation(load_v3_scales()) if self.obs_version == "v3" else None
+        scales = load_v3_scales()
+        # An explicit mode wins over obs_scales.json. Old run_meta has no
+        # int_mode; apply_run_meta then sets lowpass before the env is built.
+        if "int_mode" in cfg:
+            scales["int_mode"] = str(cfg.get("int_mode") or "lowpass")
+        if cfg.get("tau_leak_ms") not in (None, ""):
+            scales["tau_leak_ms"] = float(cfg["tau_leak_ms"])
+        if cfg.get("tau_int_ms") not in (None, ""):
+            scales["tau_int_ms"] = float(cfg["tau_int_ms"])
+        self._err_obs = ErrorObservation(scales) if self.obs_version == "v3" else None
         self._ipf0 = np.zeros(11, dtype=float)
         self._err_fresh = True
         self.action_dim = int(cfg.get("action_dim", 6))

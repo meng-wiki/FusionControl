@@ -26,7 +26,8 @@ PHASES = ("ramp", "flat")
 # policy; obs_version/obs_blocks/apply_obs_delay are passed separately.
 EVAL_SIM_KEYS = ("residual", "pf34_enabled", "pf34_res_ohm", "dref_tau_ms",
                  "init_cs_volt", "obs_delay_steps", "action_operators",
-                 "action_bias", "cutoff_ms")
+                 "action_bias", "cutoff_ms", "int_mode", "tau_int_ms",
+                 "tau_leak_ms")
 
 
 class DinaTrainCallback(RLlibCallback):

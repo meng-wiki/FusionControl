@@ -210,6 +210,7 @@ def apply_cli(cfg, **kwargs):
             env_config["pf34_enabled"] = pf34
             env_config["action_bias"] = dict(getattr(sim, "action_bias", {}) or {})
             env_config["cutoff_ms"] = float(getattr(sim, "cutoff_ms", 1200.0))
+            stamp_obs_integral(env_config, sim)
     if kwargs.get("target_mode"):
         sim.target_mode = str(kwargs["target_mode"])
         if sim.target_mode in ("two_phase", "two_phase_only"):
@@ -320,6 +321,9 @@ def config_fingerprint(cfg) -> str:
         "curriculum_levels": _curriculum_levels(),
         "action_bias": sim.get("action_bias"),
         "cutoff_ms": sim.get("cutoff_ms"),
+        "int_mode": sim.get("int_mode", "lowpass"),
+        "tau_int_ms": sim.get("tau_int_ms"),
+        "tau_leak_ms": sim.get("tau_leak_ms"),
         "train_shots": list(getattr(cfg, "train_shots", [])),
         "eval_shot": int(getattr(cfg, "eval_shot", EVAL_SHOT)),
         "hidden": ((trainer.get("training") or {}).get("model") or {}).get("fcnet_hiddens"),
@@ -397,6 +401,9 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
         "observation_dim": int(getattr(cfg, "observation_dim", sim.get("observation_dim", 8))),
         "obs_version": sim.get("obs_version", "v1"),
         "obs_blocks": sim.get("obs_blocks"),
+        "int_mode": sim.get("int_mode", "lowpass"),
+        "tau_int_ms": sim.get("tau_int_ms"),
+        "tau_leak_ms": sim.get("tau_leak_ms"),
         "diag_steps": int(sim.get("diag_steps", sim.get("max_steps", 200))),
         "plant_mode": os.environ.get("DINA_PLANT_MODE", ""),
         "train_shots": list(getattr(cfg, "train_shots", TRAIN_SHOTS)),
@@ -444,8 +451,21 @@ def build_config(profile: str = "full", *, seed: int = 0, run_tag: str = "main",
 RUN_META_SIM_KEYS = (
     "obs_version", "obs_blocks", "pf34_enabled", "pf34_res_ohm", "residual",
     "dref_tau_ms", "target_rand", "init_cs_volt", "obs_delay_steps",
-    "action_bias", "cutoff_ms",
+    "action_bias", "cutoff_ms", "int_mode", "tau_int_ms", "tau_leak_ms",
 )
+
+
+def stamp_obs_integral(env_config, sim) -> None:
+    """Copy the e_int definition onto an evaluation env config."""
+    if not isinstance(env_config, dict):
+        return
+    env_config["int_mode"] = str(getattr(sim, "int_mode", "lowpass") or "lowpass")
+    tau = getattr(sim, "tau_int_ms", None)
+    if tau not in (None, ""):
+        env_config["tau_int_ms"] = float(tau)
+    leak = getattr(sim, "tau_leak_ms", None)
+    if leak not in (None, ""):
+        env_config["tau_leak_ms"] = float(leak)
 
 
 def apply_run_meta(cfg, run_dir) -> None:
@@ -469,4 +489,18 @@ def apply_run_meta(cfg, run_dir) -> None:
     if "action_bias" not in sim_meta:
         # Runs recorded before the start bias existed trained without it.
         cfg.simulator.action_bias = {"enabled": False}
+    # Runs recorded before e_int became a real integrator have no int_mode.
+    # They trained with the 50 ms low-pass, so evaluation must keep that.
+    recorded_mode = sim_meta.get("int_mode", meta.get("int_mode"))
+    if recorded_mode in (None, ""):
+        cfg.simulator.int_mode = "lowpass"
+    elif "int_mode" not in sim_meta:
+        cfg.simulator.int_mode = str(recorded_mode)
+    for key in ("tau_int_ms", "tau_leak_ms"):
+        if key not in sim_meta and meta.get(key) not in (None, ""):
+            setattr(cfg.simulator, key, meta[key])
     cfg.simulator.observation_dim = cfg.observation_dim
+    eval_cfg = getattr(cfg.trainer, "evaluation", None)
+    if eval_cfg is not None:
+        env_config = eval_cfg.evaluation_config.get("env_config")
+        stamp_obs_integral(env_config, cfg.simulator)
