@@ -1,6 +1,8 @@
-allstarts 的 best 控制器已对 14795 和 14079 做完 700–1200 ms 闭环。两炮都没有破裂。诊断图在聊天里。
+allstarts 的算法、训练过程和 best 控制器诊断图已推到 git。
 
-- best 就是 checkpoint_000093，和 latest 是同一份
-- 14795：498 步，到 1200 ms。结束时 Ip 392 kA，目标 375 kA。平顶段 Ip 贴着约 500 kA 的目标
-- 14079：498 步，到 1200 ms。结束时 Ip 373 kA，目标 400 kA。750 ms 起 κ 目标 1.7
-- 图：media/allstarts-14795-control.png、media/allstarts-14079-control.png，分支 cursor/allstarts-best-plots
+- 分支 cursor/allstarts-results-report，提交 7d84b417
+- 文档：docs/allstarts-training-report.md
+- 验证集图：docs/allstarts-14795-control.png（14795，到 1200 ms，未破裂）
+- 测试集图：docs/allstarts-14079-control.png（14079，到 1200 ms，未破裂）
+- 这次 run 的早期破裂回放是关的。网格没有算进验证集，没有另补
+- 链接：https://github.com/meng-wiki/FusionControl/blob/cursor/allstarts-results-report/docs/allstarts-training-report.md
