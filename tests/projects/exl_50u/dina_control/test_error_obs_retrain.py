@@ -20,6 +20,7 @@ from projects.exl_50u.dina_control.curriculum import (
 )
 from projects.exl_50u.dina_control.default_ray import ACTION_MAX, ACTION_MIN, dina_root
 from projects.exl_50u.dina_control.dina_simulator import DinaSimulator
+from projects.exl_50u.dina_control.critic_obs import OBS_WITH_CRITIC_DIM
 from projects.exl_50u.dina_control.obs_v3 import OBS_V3_DIM, ErrorObservation, load_v3_scales
 from projects.exl_50u.dina_control.start_bias import (
     biased_action, biased_volts, box_normalized, inverted_voltage_path, pair_bias,
@@ -81,8 +82,9 @@ class TestObsV3(unittest.TestCase):
     def test_dimension_and_blocks(self):
         sim = DinaSimulator("v3", _cfg(ShiftPlant()))
         obs, _ = sim.reset()
-        self.assertEqual(sim.observation_dim, OBS_V3_DIM)
-        self.assertEqual(obs.shape, (22,))
+        self.assertEqual(sim.observation_dim, OBS_WITH_CRITIC_DIM)
+        self.assertEqual(obs.shape, (OBS_WITH_CRITIC_DIM,))
+        self.assertEqual(obs[:OBS_V3_DIM].shape, (22,))
 
     def test_no_target_leak_same_error_same_obs(self):
         """Same error, different target and plant state -> identical observation."""
@@ -111,7 +113,8 @@ class TestObsV3(unittest.TestCase):
             sim = DinaSimulator("ipf", _cfg(ShiftPlant(offset=(5, 0, 0, 0), ipf_scale=scale)))
             sim.reset()
             obs.append(sim.step(np.zeros(6))[0])
-        np.testing.assert_allclose(obs[0], obs[1])
+        np.testing.assert_allclose(obs[0][:OBS_V3_DIM], obs[1][:OBS_V3_DIM])
+        self.assertFalse(np.allclose(obs[0][OBS_V3_DIM:], obs[1][OBS_V3_DIM:]))
 
     def test_error_scale_integral_and_difference(self):
         scales = load_v3_scales()
@@ -124,12 +127,125 @@ class TestObsV3(unittest.TestCase):
         for _ in range(int(scales["tau_int_ms"])):
             eo.update([25.0, 0.0, 0.0, 0.0])
         later = eo.blocks(np.zeros(4), np.zeros(6))
-        self.assertGreater(later["e_int"][0], 0.6)
-        self.assertLess(later["e_int"][0], 0.7)
+        # obs_scales.json now selects the true integrator. 50 ms of a constant
+        # one-scale error is about 0.976, not the old low-pass value ~0.636.
+        self.assertEqual(scales["int_mode"], "integral")
+        self.assertAlmostEqual(later["e_int"][0], 20.0 * (1.0 - 0.999 ** 50), places=5)
         eo.update([50.0, 0, 0, 0])
         self.assertAlmostEqual(eo.blocks(np.zeros(4), np.zeros(6))["e_diff"][0], 1.0)
         clipped = eo.blocks(np.array([10.0, 0, 0, 0]), np.zeros(6))
         self.assertEqual(clipped["dref"][0], scales["clip"])
+
+
+def _closed_form(error, steps, dt=1.0, t_i=50.0, tau_leak=1000.0):
+    """Closed form of I <- I*(1-dt/tau_leak) + (dt/T_I)*e, before the state clip."""
+    decay = 1.0 - dt / tau_leak
+    gain = dt / t_i
+    return (gain / (1.0 - decay)) * error * (1.0 - decay ** steps)
+
+
+class TestTrueIntegral(unittest.TestCase):
+    """e_int is a clipped leaky integrator. Missing int_mode stays the old low-pass."""
+
+    def _integral(self, error, steps=0):
+        scales = load_v3_scales()
+        eo = ErrorObservation(scales)
+        eo.reset(error)
+        for _ in range(steps):
+            eo.update(error)
+        return eo
+
+    def test_constant_error_at_50_and_200_ms(self):
+        error = [25.0, 0.02, -0.05, 0.1]
+        scale = np.asarray(load_v3_scales()["err_scale"], dtype=float)
+        for steps, expect_ip in ((50, 0.9758874360593728), (200, 3.627023410427288)):
+            eo = self._integral(error, steps)
+            got = eo.blocks(np.zeros(4), np.zeros(6))["e_int"]
+            state = _closed_form(np.asarray(error, dtype=float), steps)
+            np.testing.assert_allclose(eo._int, state, rtol=0, atol=1e-9)
+            np.testing.assert_allclose(got, state / scale, rtol=0, atol=1e-6)
+            self.assertAlmostEqual(got[0], expect_ip, places=6)
+        # Block position is unchanged: e_int is dimensions 5-8 (indices 4:8).
+        packed = eo.compose(np.zeros(4), np.zeros(6))
+        np.testing.assert_allclose(packed[4:8], got, atol=1e-6)
+        self.assertEqual(packed.shape, (22,))
+
+    def test_state_is_clipped_and_can_unwind(self):
+        scales = load_v3_scales()
+        limit = float(scales["clip"]) * float(scales["err_scale"][0])
+        eo = ErrorObservation(scales)
+        eo.reset([0.0, 0, 0, 0])
+        eo.update([1.0e6, 0, 0, 0])
+        self.assertAlmostEqual(eo._int[0], limit)
+        self.assertEqual(eo.blocks(np.zeros(4), np.zeros(6))["e_int"][0], scales["clip"])
+        eo.update([-1.0e6, 0, 0, 0])
+        self.assertAlmostEqual(eo._int[0], -limit)
+        # One modest step of the opposite sign leaves the rail immediately.
+        eo.update([1.0e6, 0, 0, 0])
+        eo.update([-25.0, 0, 0, 0])
+        self.assertAlmostEqual(eo._int[0], limit * 0.999 + 0.02 * (-25.0))
+        self.assertLess(eo.blocks(np.zeros(4), np.zeros(6))["e_int"][0], scales["clip"])
+
+    def test_reset_clears_integral_state(self):
+        eo = self._integral([25.0, 0, 0, 0], 200)
+        self.assertGreater(abs(eo._int[0]), 1.0)
+        eo.reset([25.0, 0, 0, 0])
+        np.testing.assert_array_equal(eo._int, np.zeros(4))
+        self.assertEqual(eo.blocks(np.zeros(4), np.zeros(6))["e_int"][0], 0.0)
+        eo.update([25.0, 0, 0, 0])
+        self.assertAlmostEqual(eo._int[0], 0.02 * 25.0)
+
+    def test_missing_int_mode_stays_lowpass(self):
+        scales = load_v3_scales()
+        scales.pop("int_mode", None)
+        scales.pop("tau_leak_ms", None)
+        eo = ErrorObservation(scales)
+        self.assertEqual(eo.int_mode, "lowpass")
+        eo.reset([25.0, 0, 0, 0])
+        for _ in range(50):
+            eo.update([25.0, 0, 0, 0])
+        got = eo.blocks(np.zeros(4), np.zeros(6))["e_int"][0]
+        self.assertAlmostEqual(got, 1.0 - 0.98 ** 50, places=5)
+        self.assertGreater(got, 0.6)
+        self.assertLess(got, 0.7)
+
+    def test_config_fingerprint_run_meta_and_old_eval(self):
+        from projects.exl_50u.dina_control.default_ray import get_config
+        from projects.exl_50u.dina_control.profiles import (
+            apply_run_meta, config_fingerprint, write_run_meta,
+        )
+
+        cfg = get_config(start_docker=False)
+        self.assertEqual(cfg.simulator.int_mode, "integral")
+        self.assertEqual(float(cfg.simulator.tau_leak_ms), 1000.0)
+        self.assertEqual(float(cfg.simulator.tau_int_ms), 50.0)
+        integral_hash = config_fingerprint(cfg)
+        cfg.simulator.int_mode = "lowpass"
+        self.assertNotEqual(integral_hash, config_fingerprint(cfg))
+        cfg.simulator.int_mode = "integral"
+        with tempfile.TemporaryDirectory() as tmp:
+            write_run_meta(cfg, Path(tmp), 0, "integral")
+            meta = json.loads((Path(tmp) / "run_meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["int_mode"], "integral")
+            self.assertEqual(float(meta["tau_leak_ms"]), 1000.0)
+            self.assertEqual(meta["simulator"]["int_mode"], "integral")
+            self.assertEqual(float(meta["simulator"]["tau_leak_ms"]), 1000.0)
+            self.assertEqual(meta["cfghash"], integral_hash)
+            old = {"simulator": {"obs_version": "v3", "pf34_enabled": True,
+                                 "action_bias": {"enabled": False}}}
+            (Path(tmp) / "run_meta.json").write_text(json.dumps(old), encoding="utf-8")
+            apply_run_meta(cfg, tmp)
+        self.assertEqual(str(cfg.simulator.int_mode), "lowpass")
+        plant = ShiftPlant(offset=(-25.0, 0.0, 0.0, 0.0))
+        sim_cfg = cfg.simulator.to_dict()
+        sim_cfg.update(_cfg(plant, int_mode="lowpass", action_bias={"enabled": False}))
+        sim = DinaSimulator("oldmeta", sim_cfg)
+        self.assertEqual(sim._err_obs.int_mode, "lowpass")
+        sim.reset()
+        obs = None
+        for _ in range(50):
+            obs = sim.step(np.zeros(6))[0]
+        self.assertAlmostEqual(float(obs[4]), 1.0 - 0.98 ** 50, places=4)
 
 
 class TestStartBias(unittest.TestCase):
@@ -170,7 +286,7 @@ class TestStartBias(unittest.TestCase):
         obs, info = sim.reset()
         bias = start_bias_volts(14795, 700)
         np.testing.assert_allclose(info["action_bias_v"], bias)
-        np.testing.assert_allclose(obs[16:], box_normalized(bias, ACTION_MIN, ACTION_MAX), atol=1e-6)
+        np.testing.assert_allclose(obs[16:OBS_V3_DIM], box_normalized(bias, ACTION_MIN, ACTION_MAX), atol=1e-6)
         sim.step(np.zeros(6))
         sent = plant.last_action
         self.assertAlmostEqual(sent[0], bias[0])
@@ -234,8 +350,8 @@ class TestTwoPhaseTargets(unittest.TestCase):
                                        start_ms_choices=[660, 680, 700, 720, 740]))
         sim.config.pop("start_ms_override")
         self.assertEqual(sim.max_steps, 200)
-        starts = {sim.reset()[1]["start_ms"] for _ in range(10)}
-        self.assertEqual(starts, {700})
+        starts = {sim.reset()[1]["start_ms"] for _ in range(20)}
+        self.assertTrue(starts.issubset({660, 680, 700, 720, 740}) and len(starts) > 2)
         self.assertEqual(sim._params_dict()["mode"], "two_phase")
         sim.set_curriculum_level(1.0)
         self.assertEqual(sim.max_steps, 400)
@@ -311,7 +427,8 @@ class TestGatedCurriculum(unittest.TestCase):
 
     def test_level_table(self):
         self.assertEqual(level_spec(0.0)["horizon"], 200)
-        self.assertEqual(level_spec(0.5)["start_ms"], (680, 700, 720))
+        for level in (0.0, 0.5, 1.0):
+            self.assertEqual(level_spec(level)["start_ms"], (660, 680, 700, 720, 740))
         self.assertEqual(level_spec(1.0)["horizon"], 400)
         self.assertIn("dina", level_spec(1.0)["physics"])
         for spec in (level_spec(0.0), level_spec(0.5), level_spec(1.0)):

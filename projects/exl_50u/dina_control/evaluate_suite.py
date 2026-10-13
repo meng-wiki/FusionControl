@@ -203,6 +203,10 @@ def _suite_for(split: str, val_shot: int = EVAL_SHOT):
         return _table_specs(TEST_SHOT, "fixed", 700)
     if split == "table14795":
         return _table_specs(EVAL_SHOT, "table", 700)
+    if split == "table14795_clean":
+        # 14795 table, 700 -> 1200 ms, one episode, no noise. Physics
+        # randomization is already off in _sim_config.
+        return [_table_specs(EVAL_SHOT, "table", 700)[0]]
     if split == "grid":
         specs = []
         for flat in GRID_FLATS_KA:
@@ -483,7 +487,8 @@ def main():
     from .profiles import build_config
 
     parser = argparse.ArgumentParser(description="Evaluate a checkpoint on val/test/grid")
-    parser.add_argument("--split", default="val", choices=["val", "grid", "test", "table14795"])
+    parser.add_argument("--split", default="val",
+                        choices=["val", "grid", "test", "table14795", "table14795_clean"])
     parser.add_argument("--checkpoint", default="",
                         help="检查点目录；zero = 全 0 V 基线，bias = 网络输出恒为 0（只施加起点偏置）")
     parser.add_argument("--profile", default="full")

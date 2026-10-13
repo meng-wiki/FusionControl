@@ -26,7 +26,8 @@ PHASES = ("ramp", "flat")
 # policy; obs_version/obs_blocks/apply_obs_delay are passed separately.
 EVAL_SIM_KEYS = ("residual", "pf34_enabled", "pf34_res_ohm", "dref_tau_ms",
                  "init_cs_volt", "obs_delay_steps", "action_operators",
-                 "action_bias", "cutoff_ms")
+                 "action_bias", "cutoff_ms", "int_mode", "tau_int_ms",
+                 "tau_leak_ms")
 
 
 class DinaTrainCallback(RLlibCallback):
@@ -409,6 +410,8 @@ def absorb_step_metrics(episode) -> None:
         peaks[index] = max(float(peaks[index]), float(value))
     data["ip_end_kA"] = float(info.get("Ip", data.get("ip_end_kA", float("nan"))) or 0.0) / 1000.0
     data["disrupted"] = 1.0 if info.get("failure") else 0.0
+    if "replayed" in info:
+        data["replayed"] = 1.0 if info["replayed"] else 0.0
     if info.get("terminal_reward") is not None:
         data["terminal_reward"] = float(info["terminal_reward"])
     data["target_mode"] = str(params.get("mode") or data.get("target_mode") or "table")
@@ -451,6 +454,20 @@ def commit_group_metrics(episode) -> None:
         episode.custom_metrics["ip_end_kA"] = float(data["ip_end_kA"])
     if "disrupted" in data:
         episode.custom_metrics["disrupted"] = float(data["disrupted"])
+    if "replayed" in data:
+        replayed = float(data["replayed"])
+        episode.custom_metrics["replayed"] = replayed
+        length = getattr(episode, "length", None)
+        if not replayed and length is not None:
+            # early_frac counts replays too; these keep the fresh-draw rates visible.
+            n_steps = int(length)
+            episode.custom_metrics["early_fresh"] = float(n_steps < 80)
+            if "disrupted" in data:
+                disrupted = float(data["disrupted"])
+                episode.custom_metrics["disrupted_fresh"] = disrupted
+                # 80–400 steps, the band early replay does not touch.
+                episode.custom_metrics["mid_fresh"] = float(
+                    disrupted >= 0.5 and 80 <= n_steps <= 400)
     # Ratio of means below gives a step-weighted clean score across episodes.
     episode.custom_metrics["clean_sum"] = 100.0 * float(data.get("reward_clean_sum", 0.0))
     episode.custom_metrics["clean_n"] = float(clean_n)
@@ -558,6 +575,10 @@ def _push_curriculum(callback, algorithm, result: dict, iteration: int) -> None:
                 dina[f"err_ip_{phase}_two_phase"] = _mean_metric(result, f"err_ip_{phase}_two_phase")
         dina["curriculum_forced"] = int(callback.curriculum.forced)
         dina["early_frac"] = early_fraction_from_result(result)
+        dina["early_frac_fresh"] = _mean_metric(result, "early_fresh")
+        dina["disrupted_fresh"] = _mean_metric(result, "disrupted_fresh")
+        dina["mid_frac_fresh"] = _mean_metric(result, "mid_fresh")
+        dina["replay_frac"] = _mean_metric(result, "replayed")
         dina["per_step_clean"] = _mean_metric(result, "per_step_clean")
 
 
@@ -801,9 +822,11 @@ def _store_errors(result: dict, eval_errors, ip_plateau: float) -> None:
             dina[f"eval_{key}"] = float(eval_errors[index])
     dina["eval_ip_800_900"] = float(ip_plateau)
     for key in ("per_step_clean", "cs_v_mean", "err_ip_anchored_random", "ip_end_kA",
-                "disrupted", "terminal_reward", "survive_800", "err_ip_ramp", "err_ip_flat",
+                "disrupted", "disrupted_fresh", "terminal_reward", "survive_800",
+                "err_ip_ramp", "err_ip_flat",
                 "err_ip_ramp_two_phase", "err_ip_flat_two_phase"):
         dina[key] = _mean_metric(result, key)
+    dina["mid_frac_fresh"] = _mean_metric(result, "mid_fresh")
     clean_sum = _mean_metric(result, "clean_sum")
     clean_n = _mean_metric(result, "clean_n")
     if math.isfinite(clean_sum) and math.isfinite(clean_n) and clean_n > 0:

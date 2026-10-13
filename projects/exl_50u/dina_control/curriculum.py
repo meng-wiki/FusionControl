@@ -21,15 +21,19 @@ def horizon_for(level: float, base: int = 200, full: int = 500) -> int:
 # Plan section 4.3. Every episode starts mid-ramp, crosses 800 ms and holds
 # part of the flat top. Physics amplitude multiplies the per-term ranges in
 # DinaSimulator._sample_physics.
+# Every level uses all five start times: each start has its own single-row
+# bias, and a level that adds unseen starts adds unseen biases on top of its
+# physics and target changes.
+ALL_STARTS = (660, 680, 700, 720, 740)
 LEVELS = (
     {"name": "L0", "level": 0.0, "ip_scale": (0.95, 1.05), "shape_frac": 0.3,
-     "start_ms": (700,), "horizon": 200, "p_ip_change": 0.0, "p_shape_change": 0.0,
+     "start_ms": ALL_STARTS, "horizon": 200, "p_ip_change": 0.0, "p_shape_change": 0.0,
      "physics": (), "physics_amp": 0.0},
     {"name": "L1", "level": 0.5, "ip_scale": (0.80, 1.10), "shape_frac": 0.6,
-     "start_ms": (680, 700, 720), "horizon": 200, "p_ip_change": 0.5, "p_shape_change": 0.3,
+     "start_ms": ALL_STARTS, "horizon": 200, "p_ip_change": 0.5, "p_shape_change": 0.3,
      "physics": ("client",), "physics_amp": 0.5},
     {"name": "L2", "level": 1.0, "ip_scale": (0.70, 1.10), "shape_frac": 1.0,
-     "start_ms": (660, 680, 700, 720, 740), "horizon": 400, "p_ip_change": 0.5,
+     "start_ms": ALL_STARTS, "horizon": 400, "p_ip_change": 0.5,
      "p_shape_change": 0.3, "physics": ("client", "vs_pid", "dina"), "physics_amp": 1.0},
 )
 LEVEL_STEP = 0.5
