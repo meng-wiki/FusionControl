@@ -1,14 +1,9 @@
-定斜率训练已经停止。allstarts 还在跑。没有改代码，也没有重开。
+allstarts 训练已跑完并自行退出。没有改代码，也没有重开。
 
-定斜率：
-- 第 574/938 轮被停止，原因是连续 10 轮 early_frac 高于 0.3（最后 10 轮 0.31–0.34）
-- 墙钟 13 小时 19 分（10-11 14:05 到 10-12 03:24）
-- 爬升 Ip 误差 0.076，平顶 0.022
-- 结果：/home/nkuai/data/workarea/dina-fixed-slope-results/DINA_RAY/fixedslope_s0_f6d33952
-
-allstarts（当前还在跑）：
-- 第 437/938 轮，约 47%，课程 L2
-- early_frac 0.01
-- 爬升 Ip 误差 0.030，平顶 0.020
-- 已跑 8 小时 53 分，预计还要约 9 小时
-- 日志：/home/nkuai/data/workarea/dina-allstarts-results/train.log
+- 938/938 轮，900480 步。墙钟约 18 小时 36 分，结束于 2026-10-13 00:39 UTC
+- early_frac 0.10
+- 爬升段 Ip 误差 0.049，平顶段 0.020
+- 课程等级 1.0
+- 约第 300 轮的检查点上，14795 活到了 1200 ms。最终检查点还在评估，没有停评估进程
+- 结果：/home/nkuai/data/workarea/dina-allstarts-results/DINA_RAY/allstarts_s0_05b5c207
+- 定斜率此前已在第 574 轮停止，这期间没有重新启动
