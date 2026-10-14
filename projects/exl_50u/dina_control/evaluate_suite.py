@@ -373,6 +373,60 @@ def _endpoint(item):
     return None, int(text)
 
 
+def run_episode(cfg, spec: dict, seed: int, endpoint, action_fn, split: str,
+                max_steps: int | None = None) -> dict:
+    """Roll one suite episode on one plant endpoint and return its summary row."""
+    from .dina_simulator import DinaSimulator
+    from .engine_factory import make_engine
+
+    use_host, use_port = _endpoint(endpoint)
+    steps = int(max_steps or spec.get("max_steps", 200))
+    sim_cfg = _sim_config(cfg, spec, seed, steps, use_port)
+    sim_cfg["engine"] = make_engine(cfg, use_port, int(spec["shot"]), host=use_host)
+    simulator = DinaSimulator(name=f"DINA_{split}_{spec['shot']}", config=sim_cfg)
+    try:
+        trace = _roll_episode(simulator, action_fn, steps)
+    finally:
+        engine = sim_cfg.get("engine")
+        if hasattr(engine, "close"):
+            try:
+                engine.close()
+            except Exception:
+                pass
+    summary = summarize_episode(trace, max_steps=steps,
+                                cutoff_ms=float(sim_cfg.get("cutoff_ms") or CUTOFF_MS))
+    shape = spec.get("shape_flat")
+    summary.update({
+        "split": split,
+        "shot": int(spec["shot"]),
+        "target_mode": spec.get("target_mode", ""),
+        "ip_scale": spec.get("ip_scale"),
+        "ip_flat_kA": spec.get("ip_flat_kA"),
+        "shape_flat": "" if shape is None else "/".join(f"{v:g}" for v in shape),
+        "in_dist": bool(spec.get("in_dist", False)),
+        "apply_noise": bool(spec.get("apply_noise", False)),
+        "label": "800 ms 后补爬" if summary.get("catch_up") else "",
+        "start_ms": int(spec.get("start_ms", summary.get("start_ms", 700)) or 700),
+        "eval_seed": int(seed),
+        "max_steps": steps,
+        "obs_delay_steps": int(summary.get("obs_delay_steps", 0) or 0),
+    })
+    return summary
+
+
+def suite_episodes(cfg, split: str, eval_seeds=None) -> list[tuple[dict, int]]:
+    """(spec, seed) pairs of a split, in the fixed order run_suite uses."""
+    val_shot = int(getattr(cfg, "eval_shot", EVAL_SHOT))
+    episodes = []
+    for spec in _suite_for(split, val_shot=val_shot):
+        seeds = list(spec.get("eval_seeds", (0,)))
+        if eval_seeds is not None:
+            seeds = list(eval_seeds)
+        for seed in seeds:
+            episodes.append((spec, int(seed)))
+    return episodes
+
+
 def run_suite(cfg, checkpoint=None, split: str = "val", max_steps: int | None = None,
               eval_seeds=None, limit: int | None = None, port: int | None = None,
               plant_mode: str | None = None, ports=None, action_fn=None) -> list[dict]:
@@ -382,20 +436,9 @@ def run_suite(cfg, checkpoint=None, split: str = "val", max_steps: int | None = 
     """
     import os
 
-    from .dina_simulator import DinaSimulator
-    from .engine_factory import make_engine
-
     if plant_mode:
         os.environ["DINA_PLANT_MODE"] = plant_mode
-    val_shot = int(getattr(cfg, "eval_shot", EVAL_SHOT))
-    specs = _suite_for(split, val_shot=val_shot)
-    episodes = []
-    for spec in specs:
-        seeds = list(spec.get("eval_seeds", (0,)))
-        if eval_seeds is not None:
-            seeds = list(eval_seeds)
-        for seed in seeds:
-            episodes.append((spec, int(seed)))
+    episodes = suite_episodes(cfg, split, eval_seeds)
     if limit is not None:
         episodes = episodes[:int(limit)]
     obs_dim = int(getattr(cfg, "observation_dim", 8))
@@ -406,39 +449,7 @@ def run_suite(cfg, checkpoint=None, split: str = "val", max_steps: int | None = 
         host_port = getattr(cfg, "socket_eval_port", None)
     def one(item):
         (spec, seed), endpoint = item
-        use_host, use_port = _endpoint(endpoint)
-        steps = int(max_steps or spec.get("max_steps", 200))
-        sim_cfg = _sim_config(cfg, spec, seed, steps, use_port)
-        sim_cfg["engine"] = make_engine(cfg, use_port, int(spec["shot"]), host=use_host)
-        simulator = DinaSimulator(name=f"DINA_{split}_{spec['shot']}", config=sim_cfg)
-        try:
-            trace = _roll_episode(simulator, action_fn, steps)
-        finally:
-            engine = sim_cfg.get("engine")
-            if hasattr(engine, "close"):
-                try:
-                    engine.close()
-                except Exception:
-                    pass
-        summary = summarize_episode(trace, max_steps=steps,
-                                    cutoff_ms=float(sim_cfg.get("cutoff_ms") or CUTOFF_MS))
-        shape = spec.get("shape_flat")
-        summary.update({
-            "split": split,
-            "shot": int(spec["shot"]),
-            "target_mode": spec.get("target_mode", ""),
-            "ip_scale": spec.get("ip_scale"),
-            "ip_flat_kA": spec.get("ip_flat_kA"),
-            "shape_flat": "" if shape is None else "/".join(f"{v:g}" for v in shape),
-            "in_dist": bool(spec.get("in_dist", False)),
-            "apply_noise": bool(spec.get("apply_noise", False)),
-            "label": "800 ms 后补爬" if summary.get("catch_up") else "",
-            "start_ms": int(spec.get("start_ms", summary.get("start_ms", 700)) or 700),
-            "eval_seed": int(seed),
-            "max_steps": steps,
-            "obs_delay_steps": int(summary.get("obs_delay_steps", 0) or 0),
-        })
-        return summary
+        return run_episode(cfg, spec, seed, endpoint, action_fn, split, max_steps)
 
     port_list = list(ports or []) or [host_port]
     items = [(ep, port_list[i % len(port_list)]) for i, ep in enumerate(episodes)]

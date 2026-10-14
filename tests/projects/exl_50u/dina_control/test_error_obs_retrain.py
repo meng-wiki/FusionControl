@@ -690,6 +690,65 @@ class TestEvalWatcher(unittest.TestCase):
             self.assertTrue((run / "eval_node" / "val_history.csv").is_file())
             self.assertEqual(watcher.pending(), [])
 
+    def test_iteration_comes_from_algorithm_state_not_directory_index(self):
+        import pickle
+
+        from projects.exl_50u.dina_control.eval_watcher import _env_steps, _iteration_of
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt = Path(tmp) / "checkpoint_000020"
+            ckpt.mkdir()
+            self.assertEqual(_iteration_of(ckpt), 20)
+            with (ckpt / "algorithm_state.pkl").open("wb") as handle:
+                pickle.dump({"training_iteration": 210,
+                             "counters": {"num_env_steps_sampled": 201600}}, handle)
+            self.assertEqual(_iteration_of(ckpt), 210)
+            self.assertEqual(_env_steps(ckpt), 201600.0)
+
+
+class TestEvalSweep(unittest.TestCase):
+    def test_sweep_runs_every_episode_once_resumes_and_ranks(self):
+        from unittest import mock
+
+        from projects.exl_50u.dina_control import eval_sweep
+        from projects.exl_50u.dina_control import evaluate_suite as ev
+        calls = []
+
+        def fake_episode(cfg, spec, seed, endpoint, action_fn, split, max_steps=None):
+            calls.append((action_fn(None), split, spec.get("start_ms"), endpoint))
+            err = 0.05 if action_fn(None).endswith("20") else 0.08
+            return {"split": split, "target_mode": spec.get("target_mode"),
+                    "apply_noise": bool(spec.get("apply_noise")), "survive_full": 1,
+                    "survive_ramp": 1.0, "mae_ip_rel_ramp": err, "mae_ip_rel_flat": err,
+                    "ip_800_900": 500.0}
+
+        class Cfg:
+            observation_dim = 73
+            eval_shot = refs.EVAL_SHOT
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            for name in ("checkpoint_000010", "checkpoint_000020"):
+                (run / "trial" / name / "policies" / "default_policy").mkdir(parents=True)
+                time.sleep(0.01)
+            ckpts = eval_sweep.resolve_checkpoints(run, "all", include_latest=False)
+            out = run / "sweep"
+            with mock.patch.object(ev, "run_episode", fake_episode), \
+                    mock.patch.object(ev, "_action_fn", lambda key, dim: (lambda _o: key)):
+                eval_sweep.sweep(Cfg, ckpts, ["table14795_clean", "grid"],
+                                 [("h", 1), ("h", 2), ("h", 3)], out, log=lambda _m: None)
+                self.assertEqual(len(calls), 2 * (1 + 75))
+                self.assertEqual({c[3] for c in calls}, {("h", 1), ("h", 2), ("h", 3)})
+                summaries = eval_sweep.sweep(Cfg, ckpts, ["table14795_clean", "grid"],
+                                             [("h", 1)], out, log=lambda _m: None)
+            self.assertEqual(len(calls), 2 * 76)
+            self.assertEqual([s["checkpoint"] for s in summaries],
+                             ["checkpoint_000020", "checkpoint_000010"])
+            self.assertEqual(summaries[0]["episodes"], 76)
+            best = json.loads((out / "best.json").read_text())
+            self.assertEqual(best["checkpoint"], "checkpoint_000020")
+            self.assertEqual(eval_sweep._ranked(out)[0], "checkpoint_000020")
+            self.assertTrue((out / "checkpoint_000020" / "grid.csv").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -42,7 +42,32 @@ def find_checkpoints(run_dir: Path) -> list[Path]:
     return sorted(found, key=lambda item: (item.stat().st_mtime, item.name))
 
 
+def _algorithm_counters(path: Path) -> tuple[int, float]:
+    """(training_iteration, env steps sampled) stored in algorithm_state.pkl, or (-1, nan)."""
+    state_file = Path(path) / "algorithm_state.pkl"
+    if not state_file.is_file():
+        return -1, float("nan")
+    try:
+        import pickle
+
+        with state_file.open("rb") as handle:
+            state = pickle.load(handle)
+        iteration = int(state.get("training_iteration", -1))
+        steps = (state.get("counters") or {}).get("num_env_steps_sampled", float("nan"))
+        return iteration, float(steps)
+    except Exception:
+        return -1, float("nan")
+
+
 def _iteration_of(path: Path) -> int:
+    """Training iteration of a checkpoint.
+
+    The directory index is not the iteration: with checkpoint_frequency 10,
+    checkpoint_000020 holds iteration 210.
+    """
+    iteration, _steps = _algorithm_counters(path)
+    if iteration >= 0:
+        return iteration
     try:
         return int(path.name.rsplit("_", 1)[-1])
     except ValueError:
@@ -89,8 +114,11 @@ def selection_key(summary: dict) -> tuple:
 
 
 def _env_steps(checkpoint: Path) -> float:
-    """num_env_steps_sampled_lifetime of the progress.csv row for this iteration, if any."""
-    iteration = _iteration_of(checkpoint)
+    """Env steps sampled up to this checkpoint (algorithm state, else progress.csv)."""
+    stored_iteration, steps = _algorithm_counters(checkpoint)
+    if math.isfinite(steps):
+        return steps
+    iteration = stored_iteration if stored_iteration >= 0 else _iteration_of(checkpoint)
     for parent in [checkpoint.parent, *checkpoint.parents][:4]:
         progress = parent / "progress.csv"
         if not progress.is_file():
