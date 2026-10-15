@@ -1,5 +1,11 @@
-开训前检查做完了。限流表和目标曲线都没有改。训练还没开。
+训练已经跑起来。
 
-电流超限预估用真积分第 790 轮控制器，在 36 台 plant 上跑验证集 7 条（无物理随机，按现有评估协议）。7 条全部会碰到新限值，而且第一次越限都在第 80 步之前，会算进早期破裂。步数里超过 90% 限值的比例平均 0.95。峰值：PF7 19.1 kA、PF8 18.9 kA（限值 12 kA），CS 有一条到 30.7 kA（限值 30 kA）。结果在 `dina-r6-results/precheck/coil_limit_probe.json`。
+tmux：`dina-r6-train`（评估 `dina-r6-eval`，诊断图 `dina-r6-dash`）。没有动 `cursor-worker`。
 
-每个课程级别抽了 20 条两段目标，另加该级电流和拉长比边界上的表变体。拉长比落在 L0 1.50–1.70、L1 1.40–1.80、L2 1.30–1.90 里面，L2 抽到 1.315 和 1.897。从各自起点（660–740 ms）算，电流斜率都不超过 1.5 kA/ms。700 ms 之后的表变体，550 kA 时最大斜率 1.375 kA/ms。图：`targets_L0.png`、`targets_L1.png`、`targets_L2.png`。
+日志：`/home/nkuai/data/workarea/dina-r6-results/logs/train.log`
+
+结果目录：`/home/nkuai/data/workarea/dina-r6-results/DINA_RAY/r6_s0_fb8fff90`
+
+种子 0，938 轮，32 台 plant（127.0.0.1:5620–5651）。训练中评估用 5660–5663，每次只跑最新检查点的 4 条。检查点每 5 轮。
+
+第一轮启动时策略均值变成了 NaN，已经修好（缺测电流不再把优势写坏）并重新从零开训。现在第 2 轮已过，熵和解释方差都正常。分支 `cursor/algorithm-r6-impl-0346`，提交 `697b72d`。
