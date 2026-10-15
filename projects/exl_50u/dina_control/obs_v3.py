@@ -1,19 +1,17 @@
-"""Observation v3: tracking error only (plan section 2.1).
+"""Observation v3 for the r6 policy: 20 values, no error integral and no error difference.
 
-e = target - measurement, with the measurement delayed and noisy as in v2.
-Blocks, each scaled by the fixed constants in obs_scales.json and clipped:
+Blocks, each clipped:
 
-    e        4  absolute error
-    e_int    4  error integral. int_mode=integral (obs_scales.json):
-                I <- clip(I*(1-dt/tau_leak) + (dt/T_I)*e, ±clip*scale)
-                T_I = tau_int_ms, tau_leak = tau_leak_ms. Output is clip(I/scale, ±clip).
-                A config with no int_mode keeps the old low-pass
-                I <- I + (dt/tau_int)*(e - I), whose steady state is e itself.
-    e_diff   4  e(t) - e(t - diff_ms)
-    dref     4  dref_tau_ms x target rate, fixed scale (not divided by target)
-    prev     6  previous total voltage, normalized on the voltage box
+    e        4  target - measurement, delayed and noisy as in v2.
+                Scaled by obs_scales.json and clipped to ±clip.
+    dref     4  50 ms x target rate, same scale, clipped to ±clip.
+    prev     6  previous total voltage, position inside the voltage box, ±1.
+    coil     6  one current per coil pair. The sample with the larger absolute
+                value, sign kept, divided by the hardware limit, clipped to ±1.2.
+                Delayed 4 ms with 1% relative noise, same as the other measurements.
+                The critic still sees the raw coil currents, without that noise.
 
-No target, no absolute measurement, no coil current. 22 values in total.
+Hardware limits (r6, decided): CS 30 kA, PF1–PF2 14 kA, PF3–PF10 12 kA.
 """
 from __future__ import annotations
 
@@ -23,8 +21,21 @@ from pathlib import Path
 
 import numpy as np
 
-OBS_V3_DIM = 22
-BLOCKS_V3 = ("e", "e_int", "e_diff", "dref", "prev_action")
+OBS_V3_DIM = 20
+BLOCKS_V3 = ("e", "dref", "prev_action", "coil")
+COIL_CLIP = 1.2
+# Amperes. Index order is CS, PF1, PF2, ..., PF10. The 12th plant channel (VS) is unused.
+COIL_LIMIT_A = np.array([
+    30000.0,
+    14000.0, 14000.0,
+    12000.0, 12000.0, 12000.0, 12000.0,
+    12000.0, 12000.0, 12000.0, 12000.0,
+], dtype=float)
+PAIR_COILS = ((0,), (1, 2), (3, 4), (5, 6), (7, 8), (9, 10))
+PAIR_LIMIT_A = np.array([30000.0, 14000.0, 12000.0, 12000.0, 12000.0, 12000.0], dtype=float)
+# Half-width of each voltage box. Δu = ΔV / this, which is the normalized-action step
+# under the fixed-slope map. CS box is about 1600 V wide.
+VOLT_HALF_RANGE_V = np.array([800.0, 230.0, 172.0, 172.0, 348.0, 348.0], dtype=float)
 _SCALE_FILE = Path(__file__).with_name("obs_scales.json")
 _DEFAULTS = {
     "err_scale": [25.0, 0.020, 0.050, 0.1],
@@ -46,8 +57,50 @@ def load_v3_scales(path: Path | None = None) -> dict:
     return out
 
 
+def _coil_vector(ipf) -> np.ndarray:
+    coils = np.asarray(ipf, dtype=float).ravel()
+    if coils.size < 11:
+        coils = np.pad(coils, (0, 11 - coils.size))
+    return coils[:11]
+
+
+def coil_utilization(ipf) -> np.ndarray:
+    """|I| / hardware limit for the 11 controlled coils. 1.0 is the limit."""
+    return np.abs(_coil_vector(ipf)) / COIL_LIMIT_A
+
+
+def pair_coil_obs(ipf) -> np.ndarray:
+    """Six pair currents: larger |I| in the pair, sign kept, / limit, clip ±1.2."""
+    coils = _coil_vector(ipf)
+    out = np.zeros(6, dtype=float)
+    for index, members in enumerate(PAIR_COILS):
+        vals = coils[list(members)]
+        chosen = vals[int(np.argmax(np.abs(vals)))]
+        out[index] = chosen / PAIR_LIMIT_A[index]
+    return np.clip(out, -COIL_CLIP, COIL_CLIP)
+
+
+def current_limit_factor(ipf) -> tuple[float, bool]:
+    """Tracking-score multiplier, and whether any coil is strictly over its limit.
+
+    From 90% to 100% the multiplier falls linearly from 1 to 0. Over 100% the
+    caller ends the episode; the multiplier is 0.
+    """
+    util = coil_utilization(ipf)
+    worst = float(np.max(util)) if util.size else 0.0
+    if worst > 1.0:
+        return 0.0, True
+    if worst <= 0.9:
+        return 1.0, False
+    return float((1.0 - worst) / 0.1), False
+
+
 class ErrorObservation:
-    """Per-episode error state. Call reset() at episode start, then update() each step."""
+    """Per-episode error state. Call reset() at episode start, then update() each step.
+
+    The integrator and the difference are still computed so an old run can be
+    inspected, but compose() does not put them in the policy observation.
+    """
 
     def __init__(self, scales: dict | None = None, dt_ms: float = 1.0):
         cfg = dict(scales or load_v3_scales())
@@ -82,13 +135,16 @@ class ErrorObservation:
             self._int = self._int + alpha * (err - self._int)
         self._hist.append(err.copy())
 
-    def blocks(self, target_rate_per_ms, prev_action) -> dict:
+    def blocks(self, target_rate_per_ms, prev_action, coil_obs=None) -> dict:
         err = self._hist[-1]
         oldest = self._hist[0]
         rate = np.asarray(target_rate_per_ms, dtype=float).ravel()[:4]
         action = np.asarray(prev_action, dtype=float).ravel()
         if action.size < 6:
             action = np.pad(action, (0, 6 - action.size))
+        coil = np.zeros(6) if coil_obs is None else np.asarray(coil_obs, dtype=float).ravel()
+        if coil.size < 6:
+            coil = np.pad(coil, (0, 6 - coil.size))
         c = self.clip
         return {
             "e": np.clip(err / self.scale, -c, c),
@@ -96,10 +152,11 @@ class ErrorObservation:
             "e_diff": np.clip((err - oldest) / self.scale, -c, c),
             "dref": np.clip(self.dref_tau_ms * rate / self.scale, -c, c),
             "prev_action": np.clip(action[:6], -1.0, 1.0),
+            "coil": np.clip(coil[:6], -COIL_CLIP, COIL_CLIP),
         }
 
-    def compose(self, target_rate_per_ms, prev_action) -> np.ndarray:
-        parts = self.blocks(target_rate_per_ms, prev_action)
+    def compose(self, target_rate_per_ms, prev_action, coil_obs=None) -> np.ndarray:
+        parts = self.blocks(target_rate_per_ms, prev_action, coil_obs)
         return np.concatenate([parts[name] for name in BLOCKS_V3]).astype(np.float32)
 
 

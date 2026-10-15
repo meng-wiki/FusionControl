@@ -83,6 +83,12 @@ class DinaTrainCallback(RLlibCallback):
         except Exception as exc:
             print(f"policy hparam override failed: {exc}", flush=True)
 
+    def on_postprocess_trajectory(self, *, postprocessed_batch=None, **kwargs):
+        try:
+            _attach_prev_policy_obs(postprocessed_batch)
+        except Exception as exc:
+            print(f"temporal pair failed: {exc}", flush=True)
+
     def on_episode_step(self, *, episode, **kwargs):
         try:
             absorb_rel_err(episode)
@@ -128,6 +134,14 @@ class DinaTrainCallback(RLlibCallback):
             reason = ""
         if reason:
             print(f"dina_stop=1 reason={reason}", flush=True)
+        try:
+            _set_completed_iters(algorithm, iteration)
+        except Exception as exc:
+            print(f"temporal coeff schedule failed: {exc}", flush=True)
+        try:
+            _append_diagnostics(algorithm, result, iteration)
+        except Exception as exc:
+            print(f"diagnostics row failed: {exc}", flush=True)
 
 
 def segment_iteration(result: dict) -> int:
@@ -374,6 +388,165 @@ def absorb_rel_err(episode) -> None:
     episode.user_data["rel_abs_n"] = count + 1
 
 
+def _attach_prev_policy_obs(batch) -> None:
+    """Store the previous policy observation on each row so a shuffled minibatch
+    can still penalize adjacent policy means. Episode boundaries are masked."""
+    if batch is None or "obs" not in batch:
+        return
+    obs = np.asarray(batch["obs"])
+    if obs.ndim != 2 or obs.shape[0] == 0:
+        return
+    from .obs_v3 import OBS_V3_DIM
+    width = min(int(OBS_V3_DIM), int(obs.shape[1]))
+    prev = np.zeros((obs.shape[0], width), dtype=np.float32)
+    if obs.shape[0] > 1:
+        prev[1:] = obs[:-1, :width]
+    mask = np.ones(obs.shape[0], dtype=np.float32)
+    mask[0] = 0.0
+    dones = batch["dones"] if "dones" in batch else None
+    if dones is not None:
+        flags = np.asarray(dones).astype(np.float32).reshape(-1)
+        if flags.shape[0] == obs.shape[0] and obs.shape[0] > 1:
+            mask[1:] = 1.0 - flags[:-1]
+    batch["prev_policy_obs"] = prev
+    batch["temporal_mask"] = mask
+
+
+def _set_completed_iters(algorithm, iteration: int) -> None:
+    policy = algorithm.get_policy()
+    model = getattr(policy, "model", None)
+    if model is not None and hasattr(model, "completed_iters"):
+        model.completed_iters = int(iteration)
+
+
+def _absorb_voltage(data: dict, info: dict) -> None:
+    volts = info.get("total_volts")
+    if volts is None:
+        return
+    from .default_ray import ACTION_MAX, ACTION_MIN
+    from .obs_v3 import VOLT_HALF_RANGE_V
+    volts = np.asarray(volts, dtype=float).ravel()[:6]
+    if volts.size < 6:
+        return
+    prev = data.get("prev_total_volts")
+    if prev is not None:
+        du = (volts - np.asarray(prev, dtype=float).ravel()[:6]) / VOLT_HALF_RANGE_V
+        data["du2_sum"] = float(data.get("du2_sum", 0.0)) + float(np.mean(du ** 2))
+        data["du_n"] = int(data.get("du_n", 0)) + 1
+    lo = np.asarray(ACTION_MIN, dtype=float)
+    hi = np.asarray(ACTION_MAX, dtype=float)
+    near = (np.abs(volts - lo) < 1.0) | (np.abs(volts - hi) < 1.0)
+    sat = data.setdefault("sat_sum", [0.0] * 6)
+    for index in range(6):
+        sat[index] = float(sat[index]) + float(near[index])
+    data["sat_n"] = int(data.get("sat_n", 0)) + 1
+    data["prev_total_volts"] = [float(value) for value in volts]
+
+
+def _absorb_kappa_bucket(data: dict, info: dict, phase) -> None:
+    if phase not in PHASES or info.get("failure"):
+        return
+    target = info.get("target")
+    rel = info.get("rel_err")
+    if target is None or rel is None:
+        return
+    try:
+        kappa = float(np.asarray(target, dtype=float).ravel()[3])
+        error = abs(float(list(rel)[3]))
+    except (TypeError, ValueError, IndexError):
+        return
+    if not math.isfinite(kappa) or not math.isfinite(error):
+        return
+    if kappa < 1.5:
+        bucket = "lo"
+    elif kappa < 1.7:
+        bucket = "mid"
+    else:
+        bucket = "hi"
+    key = f"kappa_{phase}_{bucket}"
+    data[f"{key}_sum"] = float(data.get(f"{key}_sum", 0.0)) + error
+    data[f"{key}_n"] = int(data.get(f"{key}_n", 0)) + 1
+
+
+def _learner_stat(result: dict, name: str) -> float:
+    return _metric(result, f"info/learner/default_policy/learner_stats/{name}")
+
+
+def _append_diagnostics(algorithm, result: dict, iteration: int) -> None:
+    from .diagnostics import append_row
+    run_dir = os.environ.get("DINA_RUN_DIR", "").strip()
+    if not run_dir:
+        return
+    stds = [float("nan")] * 6
+    try:
+        param = _log_std_parameter(algorithm)
+        if param is not None:
+            values = np.exp(param.detach().cpu().numpy()).ravel()
+            for index, value in enumerate(values[:6]):
+                stds[index] = float(value)
+    except Exception:
+        pass
+    model = getattr(algorithm.get_policy(), "model", None)
+    temporal_penalty = float("nan")
+    temporal_coeff = float("nan")
+    smooth_penalty = float("nan")
+    if model is not None and hasattr(model, "metrics"):
+        stats = model.metrics() or {}
+        temporal_penalty = float(stats.get("temporal_penalty", float("nan")))
+        temporal_coeff = float(stats.get("temporal_coeff", float("nan")))
+        smooth_penalty = float(stats.get("smooth_penalty", float("nan")))
+    if not math.isfinite(temporal_coeff) and model is not None and hasattr(model, "temporal_coeff_now"):
+        temporal_coeff = float(model.temporal_coeff_now())
+    sat_channels = [_mean_metric(result, f"sat_{index}") for index in range(6)]
+    finite_sat = [value for value in sat_channels if math.isfinite(value)]
+    coil_peaks = [_mean_metric(result, f"coil_util_max_{index}") for index in range(11)]
+    finite_coil = [value for value in coil_peaks if math.isfinite(value)]
+    row = {
+        "iteration": int(iteration),
+        "env_steps": _metric(result, "num_env_steps_sampled_lifetime"),
+        "time_s": _metric(result, "time_this_iter_s"),
+        "return_mean": _metric(result, "env_runners/episode_return_mean"),
+        "len_mean": _metric(result, "env_runners/episode_len_mean"),
+        "per_step": _mean_metric(result, "per_step_clean"),
+        "kl": _learner_stat(result, "kl"),
+        "kl_coeff": _learner_stat(result, "cur_kl_coeff"),
+        "entropy": _learner_stat(result, "entropy"),
+        "explained_var": _learner_stat(result, "vf_explained_var"),
+        "policy_loss": _learner_stat(result, "policy_loss"),
+        "vf_loss": _learner_stat(result, "vf_loss"),
+        "grad_gnorm": _metric(result, "info/learner/default_policy/learner_stats/grad_gnorm"),
+        "clip_frac": float("nan"),
+        "temporal_coeff": temporal_coeff,
+        "temporal_penalty": temporal_penalty,
+        "smooth_penalty": smooth_penalty,
+        "curriculum_level": _metric(result, "dina/curriculum_level"),
+        "early_frac": early_fraction_from_result(result),
+        "early_disrupt": _mean_metric(result, "end_early_disrupt"),
+        "mid_disrupt": _mean_metric(result, "end_mid_disrupt"),
+        "overlimit": _mean_metric(result, "end_overlimit"),
+        "err_ip_ramp": _mean_metric(result, "err_ip_ramp"),
+        "err_ip_flat": _mean_metric(result, "err_ip_flat"),
+        "err_rmin_ramp": _mean_metric(result, "err_rmin_ramp"),
+        "err_rmin_flat": _mean_metric(result, "err_rmin_flat"),
+        "err_rmax_ramp": _mean_metric(result, "err_rmax_ramp"),
+        "err_rmax_flat": _mean_metric(result, "err_rmax_flat"),
+        "err_kappa_ramp": _mean_metric(result, "err_kappa_ramp"),
+        "err_kappa_flat": _mean_metric(result, "err_kappa_flat"),
+        "err_kappa_flat_two_phase": _mean_metric(result, "err_kappa_flat_two_phase"),
+        "err_kappa_flat_table": _mean_metric(result, "err_kappa_flat_table"),
+        "err_kappa_flat_table_variant": _mean_metric(result, "err_kappa_flat_table_variant"),
+        "err_kappa_flat_lo": _mean_metric(result, "err_kappa_flat_lo"),
+        "err_kappa_flat_mid": _mean_metric(result, "err_kappa_flat_mid"),
+        "err_kappa_flat_hi": _mean_metric(result, "err_kappa_flat_hi"),
+        "du_rms": _mean_metric(result, "du_rms"),
+        "sat_mean": float(np.mean(finite_sat)) if finite_sat else float("nan"),
+        "coil_util_max": float(np.max(finite_coil)) if finite_coil else float("nan"),
+    }
+    for index, value in enumerate(stds):
+        row[f"std_{index}"] = value
+    append_row(run_dir, row)
+
+
 def absorb_step_metrics(episode) -> None:
     """Accumulate non-terminal reward, ramp CS voltage, and coil-norm peaks."""
     info = episode.last_info_for() if hasattr(episode, "last_info_for") else None
@@ -408,6 +581,13 @@ def absorb_step_metrics(episode) -> None:
     peaks = data.setdefault("ipf_absmax", [0.0] * 11)
     for index, value in enumerate(list(info.get("ipf_norm_abs") or [])[:11]):
         peaks[index] = max(float(peaks[index]), float(value))
+    util_peak = data.setdefault("coil_util_max", [0.0] * 11)
+    for index, value in enumerate(list(info.get("coil_util") or [])[:11]):
+        util_peak[index] = max(float(util_peak[index]), abs(float(value)))
+    if info.get("current_overlimit"):
+        data["current_overlimit"] = 1.0
+    _absorb_voltage(data, info)
+    _absorb_kappa_bucket(data, info, phase)
     data["ip_end_kA"] = float(info.get("Ip", data.get("ip_end_kA", float("nan"))) or 0.0) / 1000.0
     data["disrupted"] = 1.0 if info.get("failure") else 0.0
     if "replayed" in info:
@@ -475,6 +655,34 @@ def commit_group_metrics(episode) -> None:
         episode.custom_metrics["terminal_reward"] = float(data["terminal_reward"])
     for index, value in enumerate(list(data.get("ipf_absmax") or [])[:11]):
         episode.custom_metrics[f"obs_ipf_absmax_{index}"] = float(value)
+    for index, value in enumerate(list(data.get("coil_util_max") or [])[:11]):
+        episode.custom_metrics[f"coil_util_max_{index}"] = float(value)
+    episode.custom_metrics["current_overlimit"] = float(data.get("current_overlimit", 0.0))
+    du_n = int(data.get("du_n", 0))
+    if du_n > 0:
+        episode.custom_metrics["du_rms"] = math.sqrt(float(data.get("du2_sum", 0.0)) / du_n)
+    sat_n = int(data.get("sat_n", 0))
+    if sat_n > 0:
+        sat = list(data.get("sat_sum") or [])
+        for index, total in enumerate(sat[:6]):
+            episode.custom_metrics[f"sat_{index}"] = float(total) / sat_n
+    length = getattr(episode, "length", None)
+    over = float(data.get("current_overlimit", 0.0))
+    disrupted = float(data.get("disrupted", 0.0))
+    if length is not None:
+        n_steps = int(length)
+        episode.custom_metrics["end_early_disrupt"] = float(
+            disrupted >= 0.5 and over < 0.5 and n_steps < 80)
+        episode.custom_metrics["end_mid_disrupt"] = float(
+            disrupted >= 0.5 and over < 0.5 and 80 <= n_steps <= 400)
+        episode.custom_metrics["end_overlimit"] = over
+    for bucket in ("lo", "mid", "hi"):
+        for phase in PHASES:
+            key = f"kappa_{phase}_{bucket}"
+            count = int(data.get(f"{key}_n", 0))
+            if count > 0:
+                episode.custom_metrics[f"err_kappa_{phase}_{bucket}"] = (
+                    float(data.get(f"{key}_sum", 0.0)) / count)
 
 
 def commit_rel_err(episode) -> None:

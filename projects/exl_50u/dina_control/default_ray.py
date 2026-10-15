@@ -210,7 +210,7 @@ def two_phase_target_rand() -> dict:
     return {
         "ip_scale_l0": (0.95, 1.05),
         "ip_scale_l1": (0.70, 1.10),
-        "mode_probs": {"two_phase": 0.7, "table": 0.15, "own_experiment": 0.15},
+        "mode_probs": {"two_phase": 0.80, "table": 0.05, "table_variant": 0.15},
         "ip_rate_max_kA_per_ms": rate,
         "p_start_offset": 0.3,
         "shape_ramp_frac": 0.6,
@@ -752,13 +752,14 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
         from .asymmetric_critic import CUSTOM_MODEL_NAME, ensure_registered, smooth_config
         from .critic_obs import POLICY_DIM, VF_HIDDENS
         ensure_registered()
-        # Policy trunk stays 64×64 tanh on the first 22 dims. The value trunk
+        # Policy trunk stays 64×64 tanh on the first 20 dims. The value trunk
         # is a separate 128×128 tanh net on the full observation.
         model.custom_model = CUSTOM_MODEL_NAME
         model.custom_model_config = {
             "policy_dim": POLICY_DIM,
             "vf_hiddens": list(VF_HIDDENS),
             "smooth": smooth_config(),
+            "temporal": {"lambda": 0.5, "warmup_iters": 50},
         }
 
     run = trainer.run = ml_collections.ConfigDict()
@@ -773,7 +774,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     run.mode = "max"
 
     checkpoint = trainer.checkpoint = ml_collections.ConfigDict()
-    checkpoint.checkpoint_frequency = 10
+    checkpoint.checkpoint_frequency = 5
     checkpoint.checkpoint_at_end = True
     checkpoint.num_to_keep = None
     # 回调在该键 >= 1 时结束这一段。Tune 的轮次上限仍然生效。

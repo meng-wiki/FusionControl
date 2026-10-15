@@ -25,6 +25,7 @@ import numpy as np
 HISTORY_FIELDS = (
     "checkpoint", "iteration", "env_steps", "val_episodes", "val_survive_full",
     "val_survive_ramp", "val_mae_ip_ramp", "val_mae_ip_flat", "table_ip_800_900",
+    "val_mean_step_score", "val_mae_kappa", "val_overlimit", "val_du_rms",
     "grid_episodes", "grid_survive_full", "grid_mae_ip_ramp", "grid_mae_ip_flat",
     "wall_s",
 )
@@ -96,6 +97,10 @@ def summarize_rows(val_rows: list[dict], grid_rows: list[dict] | None = None) ->
         "val_mae_ip_ramp": _mean(val_rows, "mae_ip_rel_ramp"),
         "val_mae_ip_flat": _mean(val_rows, "mae_ip_rel_flat"),
         "table_ip_800_900": _mean(table, "ip_800_900"),
+        "val_mean_step_score": _mean(val_rows, "mean_step_score"),
+        "val_mae_kappa": _mean(val_rows, "mae_kappa"),
+        "val_overlimit": _mean(val_rows, "current_overlimit"),
+        "val_du_rms": _mean(val_rows, "volt_du_rms"),
         "grid_episodes": len(grid_rows or []),
         "grid_survive_full": _mean(grid_rows or [], "survive_full"),
         "grid_mae_ip_ramp": _mean(grid_rows or [], "mae_ip_rel_ramp"),

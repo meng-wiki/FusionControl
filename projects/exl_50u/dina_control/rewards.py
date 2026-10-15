@@ -14,7 +14,8 @@ import numpy as np
 
 from .references import TARGET_KEYS
 
-REWARD_WEIGHTS = (1.5, 1.0, 1.5, 1.0)
+# Ip, Rmin, Rmax, kappa. Kappa is below Ip and equal to Rmax (r6).
+REWARD_WEIGHTS = (1.5, 1.0, 1.0, 1.0)
 # wide_bad blends a second, wider softplus so Ip and Rmax still have a
 # gradient when the narrow channel has already flattened. Other channels
 # stay single-scale. The operator pipeline only sees good/bad.
@@ -22,7 +23,7 @@ SOFTPLUS = (
     {"good": 0.0, "bad": 0.06, "wide_bad": 0.25},
     {"good": 0.001, "bad": 0.1},
     {"good": 0.002, "bad": 0.1, "wide_bad": 0.3},
-    {"good": 0.005, "bad": 0.2},
+    {"good": 0.005, "bad": 0.1},
 )
 TERMINAL_PENALTY = -1000.0
 REWARD_SCALE = 100.0

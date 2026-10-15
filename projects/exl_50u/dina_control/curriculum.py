@@ -27,12 +27,15 @@ def horizon_for(level: float, base: int = 200, full: int = 500) -> int:
 ALL_STARTS = (660, 680, 700, 720, 740)
 LEVELS = (
     {"name": "L0", "level": 0.0, "ip_scale": (0.95, 1.05), "shape_frac": 0.3,
+     "kappa_range": (1.50, 1.70),
      "start_ms": ALL_STARTS, "horizon": 200, "p_ip_change": 0.0, "p_shape_change": 0.0,
      "physics": (), "physics_amp": 0.0},
     {"name": "L1", "level": 0.5, "ip_scale": (0.80, 1.10), "shape_frac": 0.6,
+     "kappa_range": (1.40, 1.80),
      "start_ms": ALL_STARTS, "horizon": 200, "p_ip_change": 0.5, "p_shape_change": 0.3,
      "physics": ("client",), "physics_amp": 0.5},
     {"name": "L2", "level": 1.0, "ip_scale": (0.70, 1.10), "shape_frac": 1.0,
+     "kappa_range": (1.30, 1.90),
      "start_ms": ALL_STARTS, "horizon": 400, "p_ip_change": 0.5,
      "p_shape_change": 0.3, "physics": ("client", "vs_pid", "dina"), "physics_amp": 1.0},
 )

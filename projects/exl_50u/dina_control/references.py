@@ -26,7 +26,7 @@ ALL_500KA_SHOTS = KA500_SHOTS
 SHAPE_RANGES = {
     "Rmin": (0.27, 0.32),
     "Rmax": (1.20, 1.33),
-    "kappa": (1.45, 1.92),
+    "kappa": (1.30, 1.90),
 }
 
 # t_dina [ms] -> Ip [kA], Rmin [m], Rmax [m], kappa
@@ -234,6 +234,8 @@ class ReferenceBook:
     def target(self, shot: int, time_ms: float, params=None) -> np.ndarray:
         if params is not None and params.mode == TWO_PHASE_MODE:
             return two_phase_target(params, time_ms)
+        if params is not None and params.mode == TABLE_VARIANT_MODE:
+            return table_variant_target(params, time_ms)
         if params is not None and params.mode == "anchored_random":
             return anchored_target(params, time_ms)
         if params is not None and params.mode == "own_experiment":
@@ -349,7 +351,10 @@ class TargetSampler:
 # ---------------------------------------------------------------------------
 
 TWO_PHASE_MODE = "two_phase"
+TABLE_VARIANT_MODE = "table_variant"
 SHAPE_NOMINAL = (0.31, 1.25, 1.9)
+# Sampling center of kappa is the midpoint of 1.3–1.9. Level windows are decided.
+KAPPA_LEVEL_BOUNDS = ((1.50, 1.70), (1.40, 1.80), (1.30, 1.90))
 START_OFFSET_HALF = (30.0, 0.010, 0.080, 0.15)
 RAMP_PROFILES = {"linear": 0.4, "ease_out": 0.2, "smoothstep": 0.2, "knee": 0.2}
 _PEAK_SLOPE = {"linear": 1.0, "ease_out": 2.0, "smoothstep": 1.5}
@@ -438,14 +443,59 @@ def two_phase_target(params: TwoPhaseParams, t_ms: float) -> np.ndarray:
     return np.array([ip, *shape], dtype=np.float64)
 
 
-def sample_shape(rng: np.random.Generator, frac: float) -> tuple:
+def kappa_bounds_for_frac(frac: float) -> tuple[float, float]:
+    """Decided kappa window for a curriculum shape_frac (0.3 / 0.6 / 1.0)."""
+    frac = float(frac)
+    if frac < 0.45:
+        return KAPPA_LEVEL_BOUNDS[0]
+    if frac < 0.8:
+        return KAPPA_LEVEL_BOUNDS[1]
+    return KAPPA_LEVEL_BOUNDS[2]
+
+
+def sample_shape(rng: np.random.Generator, frac: float, kappa_range=None) -> tuple:
+    """Rmin/Rmax still open around the table nominal. Kappa uses the level window."""
     shape = []
-    for key, nominal in zip(("Rmin", "Rmax", "kappa"), SHAPE_NOMINAL):
+    for key, nominal in zip(("Rmin", "Rmax"), SHAPE_NOMINAL[:2]):
         lo, hi = SHAPE_RANGES[key]
         lo_l = nominal + (lo - nominal) * float(frac)
         hi_l = nominal + (hi - nominal) * float(frac)
         shape.append(float(rng.uniform(min(lo_l, hi_l), max(lo_l, hi_l))))
+    bounds = tuple(kappa_range) if kappa_range is not None else kappa_bounds_for_frac(frac)
+    shape.append(float(rng.uniform(float(bounds[0]), float(bounds[1]))))
     return tuple(shape)
+
+
+def table_variant_values(ip_flat_kA: float, kappa_flat: float) -> np.ndarray:
+    """500 kA table with flat Ip and flat kappa replaced; corners scale by the same ratios."""
+    values = np.array(KA500_VALUES, dtype=float, copy=True)
+    values[:, 0] *= float(ip_flat_kA) / 500.0
+    values[:, 3] *= float(kappa_flat) / 1.9
+    return values
+
+
+def table_variant_slope(ip_flat_kA: float) -> float:
+    """Peak |dIp/dt| of a scaled table, kA/ms. Kappa does not enter."""
+    ip = KA500_VALUES[:, 0] * (float(ip_flat_kA) / 500.0)
+    dt = np.diff(KA500_ANCHORS_MS)
+    return float(np.max(np.abs(np.diff(ip) / dt)))
+
+
+def table_variant_target(params, time_ms: float) -> np.ndarray:
+    values = table_variant_values(float(params.ip_flat_kA), float(params.kappa_flat))
+    t = float(time_ms)
+    return np.array([
+        np.interp(t, KA500_ANCHORS_MS, values[:, i]) for i in range(4)
+    ], dtype=np.float64)
+
+
+@dataclass
+class TableVariantParams:
+    mode: str = TABLE_VARIANT_MODE
+    t0_ms: float = 700.0
+    anchor: tuple = (400.0, 0.27, 1.16, 1.5)
+    ip_flat_kA: float = 500.0
+    kappa_flat: float = 1.9
 
 
 def reachable_ip(start_ip: float, t0_ms: float, rate: float = IP_RATE_MAX_KA_PER_MS,
@@ -502,13 +552,20 @@ class TwoPhaseSampler:
         cfg = self.cfg
         rng = self.rng
         mode = self._choice(cfg.get("mode_probs") or {
-            TWO_PHASE_MODE: 0.7, "table": 0.15, "own_experiment": 0.15})
-        if mode != TWO_PHASE_MODE:
-            return TargetParams(mode=mode, t0_ms=float(t0_ms), anchor=tuple(anchor))
-        rate = float(cfg.get("ip_rate_max_kA_per_ms", IP_RATE_MAX_KA_PER_MS))
+            TWO_PHASE_MODE: 0.80, "table": 0.05, TABLE_VARIANT_MODE: 0.15})
+        anchor = tuple(float(v) for v in anchor)
         lo_s, hi_s = (500.0 * float(v) for v in level_spec["ip_scale"])
         frac = float(level_spec["shape_frac"])
-        anchor = tuple(float(v) for v in anchor)
+        kappa_range = tuple(level_spec.get("kappa_range") or kappa_bounds_for_frac(frac))
+        if mode == TABLE_VARIANT_MODE:
+            return TableVariantParams(
+                t0_ms=float(t0_ms), anchor=anchor,
+                ip_flat_kA=float(rng.uniform(lo_s, hi_s)),
+                kappa_flat=float(rng.uniform(*kappa_range)),
+            )
+        if mode != TWO_PHASE_MODE:
+            return TargetParams(mode=mode, t0_ms=float(t0_ms), anchor=anchor)
+        rate = float(cfg.get("ip_rate_max_kA_per_ms", IP_RATE_MAX_KA_PER_MS))
         start = np.asarray(anchor, dtype=float)
         if rng.random() < float(cfg.get("p_start_offset", 0.3)):
             half = np.asarray(cfg.get("start_offset_half", START_OFFSET_HALF), dtype=float)
@@ -519,7 +576,7 @@ class TwoPhaseSampler:
         span = T_FLAT_MS - float(t0_ms)
         shape_end = T_FLAT_MS if span < 30.0 else float(rng.uniform(float(t0_ms) + 30.0, T_FLAT_MS))
         shape_profile = "smoothstep" if rng.random() < 0.5 else "linear"
-        shape_800 = sample_shape(rng, frac)
+        shape_800 = sample_shape(rng, frac, kappa_range)
         params = build_two_phase(
             t0_ms, anchor, flat, shape_800, start=tuple(start), ip_profile=profile,
             knee=knee, shape_end_ms=shape_end, shape_profile=shape_profile, rate=rate)
@@ -530,5 +587,5 @@ class TwoPhaseSampler:
         if rng.random() < float(level_spec.get("p_shape_change", 0.0)):
             params.shape_change = (float(rng.uniform(850.0, 1180.0)),
                                    float(rng.uniform(20.0, 60.0)),
-                                   sample_shape(rng, frac))
+                                   sample_shape(rng, frac, kappa_range))
         return params

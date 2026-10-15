@@ -98,6 +98,12 @@ def build_model_class():
             self.smooth_coeff = float(smooth.get("coeff", 0.0))
             self.smooth_sigma = float(smooth.get("sigma", SMOOTH_SIGMA))
             self._smooth_penalty = None
+            temporal = dict(custom.get("temporal") or {})
+            # λ rises from 0 to this value over the first warmup iterations.
+            self.temporal_lambda = float(temporal.get("lambda", 0.0))
+            self.temporal_warmup = max(int(temporal.get("warmup_iters", 50)), 1)
+            self.completed_iters = 0
+            self._temporal_penalty = None
 
         def policy_mean(self, policy_obs):
             return self._logits(self._hidden_layers(policy_obs))
@@ -111,23 +117,61 @@ def build_model_class():
                 logits = self._append_free_log_std(logits)
             return logits, state
 
+        def temporal_coeff_now(self) -> float:
+            """Linear ramp: iteration 1 is 0, iteration `warmup` is λ, then λ."""
+            done = int(getattr(self, "completed_iters", 0))
+            step = done + 1
+            warm = max(int(getattr(self, "temporal_warmup", 50)), 1)
+            lam = float(getattr(self, "temporal_lambda", 0.0))
+            if step <= 1:
+                return 0.0
+            return lam * min(step - 1, warm - 1) / float(max(warm - 1, 1))
+
         def custom_loss(self, policy_loss, loss_inputs):
-            if self.smooth_coeff <= 0.0:
+            spatial = None
+            temporal = None
+            if self.smooth_coeff > 0.0:
+                obs = loss_inputs["obs"].float()
+                policy_obs = obs.reshape(obs.shape[0], -1)[:, :self.policy_dim]
+                noisy = policy_obs + self.smooth_sigma * torch.randn_like(policy_obs)
+                diff = self.policy_mean(policy_obs) - self.policy_mean(noisy)
+                spatial = diff.pow(2).sum(dim=-1).mean()
+                self._smooth_penalty = spatial.detach()
+            tcoeff = self.temporal_coeff_now()
+            prev = loss_inputs.get("prev_policy_obs") if tcoeff > 0.0 else None
+            if prev is not None:
+                obs = loss_inputs["obs"].float()
+                current = obs.reshape(obs.shape[0], -1)[:, :self.policy_dim]
+                previous = prev.float().reshape(prev.shape[0], -1)[:, :self.policy_dim]
+                delta = self.policy_mean(current) - self.policy_mean(previous)
+                per = delta.pow(2).sum(dim=-1)
+                mask = loss_inputs.get("temporal_mask")
+                if mask is not None:
+                    mask = mask.float().reshape(-1)
+                    temporal = (per * mask).sum() / mask.sum().clamp(min=1.0)
+                else:
+                    temporal = per.mean()
+                self._temporal_penalty = temporal.detach()
+            if spatial is None and temporal is None:
                 return policy_loss
-            obs = loss_inputs["obs"].float()
-            policy_obs = obs.reshape(obs.shape[0], -1)[:, :self.policy_dim]
-            noisy = policy_obs + self.smooth_sigma * torch.randn_like(policy_obs)
-            diff = self.policy_mean(policy_obs) - self.policy_mean(noisy)
-            penalty = diff.pow(2).sum(dim=-1).mean()
-            self._smooth_penalty = penalty.detach()
+            extra = 0.0
+            if spatial is not None:
+                extra = extra + self.smooth_coeff * spatial
+            if temporal is not None:
+                extra = extra + tcoeff * temporal
             if isinstance(policy_loss, (list, tuple)):
-                return [loss + self.smooth_coeff * penalty for loss in policy_loss]
-            return policy_loss + self.smooth_coeff * penalty
+                return [loss + extra for loss in policy_loss]
+            return policy_loss + extra
 
         def metrics(self):
-            if self._smooth_penalty is None:
-                return {}
-            return {"smooth_penalty": float(self._smooth_penalty)}
+            out = {}
+            if self._smooth_penalty is not None:
+                out["smooth_penalty"] = float(self._smooth_penalty)
+            if self._temporal_penalty is not None:
+                out["temporal_penalty"] = float(self._temporal_penalty)
+            if float(getattr(self, "temporal_lambda", 0.0)) > 0.0:
+                out["temporal_coeff"] = float(self.temporal_coeff_now())
+            return out
 
         def value_function(self):
             if self._last_flat_in is None:

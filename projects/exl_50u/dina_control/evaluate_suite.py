@@ -88,6 +88,22 @@ def _phase_metrics(prefix: str, mask, ip, ip_ref, shape, shape_ref) -> dict:
     return out
 
 
+def _volt_du_rms(rows) -> float:
+    """RMS of normalized per-step voltage change. Smaller is smoother."""
+    from .obs_v3 import VOLT_HALF_RANGE_V
+    if len(rows) < 2:
+        return float("nan")
+    volts = []
+    for row in rows:
+        if "V_CS" not in row:
+            return float("nan")
+        volts.append([_finite(row.get(key), 0.0) for key in _VOLT_KEYS])
+    voltage = np.asarray(volts, dtype=float)
+    width = min(voltage.shape[1], VOLT_HALF_RANGE_V.size)
+    delta = np.diff(voltage[:, :width], axis=0) / VOLT_HALF_RANGE_V[:width]
+    return float(np.sqrt(np.mean(delta ** 2)))
+
+
 def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) -> dict:
     """Episode metrics in physical units, split into ramp (< 800 ms) and flat (800-1200 ms).
 
@@ -125,11 +141,12 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
     flat = alive & (time_ms >= T_FLAT_MS) & (time_ms <= cutoff_ms + 1e-6)
     rel = np.abs(ip - ip_ref) / np.maximum(np.abs(ip_ref), 1e-6)
     ip_err = ip - ip_ref
+    over_limit = any(bool(row.get("current_overlimit")) for row in rows)
     failed = bool(failure.any())
     disrupt = float(time_ms[int(np.argmax(failure))]) if failed else None
     end_ms = float(time_ms[-1])
     reached_cutoff = end_ms >= cutoff_ms - 1e-6
-    survive_full = int(not failed and (reached_cutoff or steps >= limit))
+    survive_full = int(not failed and not over_limit and (reached_cutoff or steps >= limit))
     start_ms = _finite(rows[0].get("start_ms"), end_ms - steps)
     if start_ms >= T_FLAT_MS:
         survive_ramp = nan
@@ -181,6 +198,8 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
         "sat_frac": float(sat),
         "volt_tv": tv,
         "obs_delay_steps": int(rows[0].get("obs_delay_steps", 0) or 0),
+        "current_overlimit": int(over_limit),
+        "volt_du_rms": _volt_du_rms(rows),
         "shot": int(rows[0].get("shot", 0) or 0),
         "time_end_ms": end_ms,
         "catch_up": bool(rows[0].get("catch_up", False)),
@@ -208,13 +227,58 @@ def _suite_for(split: str, val_shot: int = EVAL_SHOT):
         # randomization is already off in _sim_config.
         return [_table_specs(EVAL_SHOT, "table", 700)[0]]
     if split == "grid":
-        specs = []
-        for flat in GRID_FLATS_KA:
-            for shape in GRID_SHAPES:
-                for start in STARTS_MS:
-                    specs.append(_two_phase_spec(val_shot, flat, shape, start))
-        return specs
+        return _grid_specs(val_shot)
+    if split == "roll4":
+        return list(_roll4_specs(val_shot))
+    if split == "semi15":
+        return list(_semi15_specs(val_shot))
+    if split == "grid_rest":
+        return _grid_rest_specs(val_shot)
     raise ValueError(f"未知 split: {split}")
+
+
+def _grid_specs(shot: int) -> list[dict]:
+    specs = []
+    for flat in GRID_FLATS_KA:
+        for shape in GRID_SHAPES:
+            for start in STARTS_MS:
+                specs.append(_two_phase_spec(shot, flat, shape, start))
+    return specs
+
+
+def _roll4_specs(shot: int) -> tuple:
+    """Four episodes scored while training is still running."""
+    clean = dict(_table_specs(shot, "table", 700)[0])
+    noisy = dict(clean)
+    noisy["apply_noise"] = True
+    noisy["eval_seeds"] = (1,)
+    return (
+        clean,
+        noisy,
+        _two_phase_spec(shot, 500.0, (0.28, 1.22, 1.55), 680),
+        _two_phase_spec(shot, 400.0, (0.30, 1.27, 1.70), 700),
+    )
+
+
+def _semi15_specs(shot: int) -> list[dict]:
+    """5 starts x 3 shapes, flat current rotating through the five levels."""
+    specs = []
+    index = 0
+    for shape in GRID_SHAPES:
+        for start in STARTS_MS:
+            specs.append(_two_phase_spec(shot, GRID_FLATS_KA[index % len(GRID_FLATS_KA)], shape, start))
+            index += 1
+    return specs
+
+
+def _spec_key(spec: dict) -> tuple:
+    shape = tuple(float(v) for v in spec.get("shape_flat") or ())
+    return (float(spec.get("ip_flat_kA", -1)), shape, int(spec.get("start_ms", -1)))
+
+
+def _grid_rest_specs(shot: int) -> list[dict]:
+    held = {_spec_key(spec) for spec in _semi15_specs(shot)}
+    return [spec for spec in _grid_specs(shot) if _spec_key(spec) not in held]
 
 
 def _override_for(spec: dict) -> dict | None:
@@ -293,6 +357,7 @@ def _roll_episode(simulator, action_fn, max_steps: int) -> list[dict]:
             "shot": int(info.get("shot", 0) or 0),
             "reward": float(reward),
             "failure": bool(info.get("failure") or info.get("error")),
+            "current_overlimit": bool(info.get("current_overlimit")),
             "Ip": float(meas[0]),
             "Rmin": float(meas[1]),
             "Rmax": float(meas[2]),
@@ -316,7 +381,7 @@ def _roll_episode(simulator, action_fn, max_steps: int) -> list[dict]:
         for index in range(11):
             row[f"I_PF{index}"] = float(coils[index]) if coils.size > index else float("nan")
         rows.append(row)
-        if terminated or truncated or row["failure"]:
+        if terminated or truncated or row["failure"] or row["current_overlimit"]:
             break
     return rows
 
@@ -475,6 +540,7 @@ EPISODE_FIELDS = (
     "mae_kappa_flat", "steps_flat",
     "ip_800_900", "max_ip_rel_780_840", "max_ip_kA_780_840", "cs_v_mean_ramp",
     "mean_step_score", "sat_frac", "volt_tv", "obs_delay_steps",
+    "current_overlimit", "volt_du_rms",
 )
 
 
@@ -499,7 +565,8 @@ def main():
 
     parser = argparse.ArgumentParser(description="Evaluate a checkpoint on val/test/grid")
     parser.add_argument("--split", default="val",
-                        choices=["val", "grid", "test", "table14795", "table14795_clean"])
+                        choices=["val", "grid", "grid_rest", "semi15", "roll4",
+                                 "test", "table14795", "table14795_clean"])
     parser.add_argument("--checkpoint", default="",
                         help="检查点目录；zero = 全 0 V 基线，bias = 网络输出恒为 0（只施加起点偏置）")
     parser.add_argument("--profile", default="full")

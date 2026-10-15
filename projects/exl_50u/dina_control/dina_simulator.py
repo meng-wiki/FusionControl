@@ -16,10 +16,14 @@ from .default_ray import (
 )
 from .critic_obs import OBS_WITH_CRITIC_DIM, compose_critic
 from .obs_v2 import DEFAULT_BLOCKS, compose_v2, dead_coils, load_ipf_scale, obs_dim
-from .obs_v3 import ErrorObservation, load_v3_scales, tracking_error
+from .obs_v3 import (
+    ErrorObservation, coil_utilization, current_limit_factor, load_v3_scales,
+    pair_coil_obs, tracking_error,
+)
 from .references import (
-    CUTOFF_MS, TEST_SHOT, TRAIN_SHOTS, TWO_PHASE_MODE, ReferenceBook, TargetParams,
-    TwoPhaseParams, TwoPhaseSampler, apply_ramp_limits, build_two_phase, phase_of,
+    CUTOFF_MS, TABLE_VARIANT_MODE, TEST_SHOT, TRAIN_SHOTS, TWO_PHASE_MODE, ReferenceBook,
+    TableVariantParams, TargetParams, TwoPhaseParams, TwoPhaseSampler, apply_ramp_limits,
+    build_two_phase, phase_of,
 )
 from .start_bias import (
     PIECEWISE_MAP, bias_map_action, bias_map_volts, box_normalized, start_bias_volts,
@@ -185,6 +189,11 @@ def default_noise_ops_v2() -> list[dict]:
     return ops
 
 
+def default_noise_ops_v3() -> list[dict]:
+    """Measurement noise plus 1% relative noise on the 11 coil currents."""
+    return default_noise_ops_v2()
+
+
 def default_delay_ops(delay_steps: int = 4, channels=(0, 1, 2, 3)) -> list[dict]:
     return [{"name": "delay", "params": {
         "delay_steps": int(delay_steps), "channels": list(channels)}}]
@@ -272,8 +281,8 @@ class DinaSimulator(_GymBase):
         if self.obs_version == "v2":
             self.observation_dim = obs_dim(self.obs_blocks, pf34=self.pf34_enabled)
         elif self.obs_version == "v3":
-            # 22-d policy observation plus the critic-only block. The policy
-            # trunk slices the first 22 entries and ignores the rest.
+            # 20-d policy observation plus the critic-only block. The policy
+            # trunk slices the first 20 entries and ignores the rest.
             self.observation_dim = OBS_WITH_CRITIC_DIM
         else:
             self.observation_dim = 8
@@ -396,11 +405,17 @@ class DinaSimulator(_GymBase):
     def _install_noise_pipeline(self, cfg: Dict[str, Any]) -> None:
         noise_ops = cfg.get("noise_operators")
         if noise_ops is None:
-            noise_ops = default_noise_ops_v2() if self.obs_version == "v2" else default_noise_ops()
+            if self.obs_version == "v2":
+                noise_ops = default_noise_ops_v2()
+            elif self.obs_version == "v3":
+                noise_ops = default_noise_ops_v3()
+            else:
+                noise_ops = default_noise_ops()
         delay_steps = int(cfg.get("obs_delay_steps", 4))
         delay_ops = cfg.get("delay_operators")
         if delay_ops is None:
-            channels = list(range(15)) if self.obs_version == "v2" else [0, 1, 2, 3]
+            # v3 delays the four measurements and the 11 coil currents together.
+            channels = list(range(15)) if self.obs_version in ("v2", "v3") else [0, 1, 2, 3]
             delay_ops = default_delay_ops(delay_steps, channels)
         has_delay = any(op.get("name") == "delay" for op in noise_ops)
         if self.apply_obs_noise:
@@ -781,7 +796,7 @@ class DinaSimulator(_GymBase):
         bias = np.asarray(self._physics.get("meas_bias", np.zeros(4)), dtype=float)
         meas[0] *= 1.0 + float(bias[0])
         meas[1:] = meas[1:] + bias[1:4]
-        if self.obs_version == "v2":
+        if self.obs_version in ("v2", "v3"):
             vec = np.concatenate([meas, ipf[:11]])
         else:
             vec = meas
@@ -837,7 +852,11 @@ class DinaSimulator(_GymBase):
             else:
                 self._err_obs.update(err)
             prev = box_normalized(self._last_total_volts, ACTION_MIN, ACTION_MAX)
-            policy = self._err_obs.compose(self._target_rate(time_ms), prev)
+            # Coils in the plant vector are delayed and noised with the measurements.
+            # The critic below keeps the raw currents.
+            delayed_coils = vec[4:15] if vec.size >= 15 else coils
+            policy = self._err_obs.compose(
+                self._target_rate(time_ms), prev, pair_coil_obs(delayed_coils))
             step = self.current_step if step_index is None else int(step_index)
             true_err = tracking_error(target, self.physical_measurement(
                 raw if isinstance(raw, dict) else {}))
@@ -855,6 +874,17 @@ class DinaSimulator(_GymBase):
         if params is None:
             mode = "fixed" if self.shot == TEST_SHOT or self.target_mode == "fixed" else "table"
             return {"mode": mode, "ip_scale": None, "start_ms": self.start_ms}
+        if isinstance(params, TableVariantParams) or getattr(params, "mode", "") == TABLE_VARIANT_MODE:
+            return {
+                "mode": TABLE_VARIANT_MODE,
+                "t0_ms": float(getattr(params, "t0_ms", self.start_ms)),
+                "anchor": [float(v) for v in params.anchor],
+                "ip_flat_kA": float(params.ip_flat_kA),
+                "kappa_flat": float(params.kappa_flat),
+                "ip_scale": float(params.ip_flat_kA) / 500.0,
+                "shape_flat": [0.31, 1.25, float(params.kappa_flat)],
+                "start_ms": self.start_ms,
+            }
         if isinstance(params, TwoPhaseParams):
             return {
                 "mode": params.mode,
@@ -1044,6 +1074,10 @@ class DinaSimulator(_GymBase):
         norm = getattr(self, "_last_ipf_norm", None)
         if norm is not None:
             info["ipf_norm_abs"] = [float(value) for value in np.abs(norm)]
+        coils = np.asarray(info.get("I_PF", np.zeros(12)), dtype=float).ravel()
+        util = coil_utilization(coils)
+        info["coil_util"] = [float(value) for value in util]
+        info["coil_util_max"] = float(np.max(util)) if util.size else 0.0
         return info
 
     def step(self, action: np.ndarray):
@@ -1073,20 +1107,37 @@ class DinaSimulator(_GymBase):
             return last_obs, info["reward_scaled"], True, False, info
 
         obs = self._compose_obs(result, step_index=self.current_step + 1)
-        reward = self.reward_fn(
+        reward = float(self.reward_fn(
             observation=self._meas_ka(result),
             target=self.target,
             action=norm,
-        )
+        ))
+        coils_now = self._coil_current(result if isinstance(result, dict) else {})
+        factor, over_limit = current_limit_factor(coils_now)
+        reward *= factor
         if self.obs_version == "v3" and not self.residual.get("enabled"):
             self.prev_action = box_normalized(self._last_total_volts, ACTION_MIN, ACTION_MAX)
         else:
             self.prev_action = np.asarray(norm[:self.action_dim], dtype=float)
+        info = self._step_info(result if isinstance(result, dict) else {})
+        info["current_limit_factor"] = float(factor)
+        info["current_overlimit"] = bool(over_limit)
+        if over_limit:
+            # Same penalty table as a disruption, counted separately. The short
+            # episode still feeds the early-disruption curriculum gate.
+            self._note_disruption()
+            penalty = float(self.reward_fn.terminal_reward) * self.reward_scale
+            info["reward_scaled"] = penalty
+            info["failure"] = False
+            self.current_step += 1
+            self.current_state = obs
+            self._record_history(
+                observation=obs, action=processed_action, reward=reward, info=info)
+            return obs, penalty, True, False, info
         self.current_step += 1
         self.current_state = obs
         time_ms = float((result or {}).get("time_ms", 0.0) or 0.0) if isinstance(result, dict) else 0.0
         truncated = self.current_step >= self.max_steps or time_ms >= self.cutoff_ms - 1e-6
-        info = self._step_info(result if isinstance(result, dict) else {})
         info["reward_scaled"] = float(reward) * self.reward_scale
         self._record_history(
             observation=obs, action=processed_action, reward=reward, info=info)

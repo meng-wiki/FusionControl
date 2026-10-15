@@ -84,7 +84,8 @@ class TestObsV3(unittest.TestCase):
         obs, _ = sim.reset()
         self.assertEqual(sim.observation_dim, OBS_WITH_CRITIC_DIM)
         self.assertEqual(obs.shape, (OBS_WITH_CRITIC_DIM,))
-        self.assertEqual(obs[:OBS_V3_DIM].shape, (22,))
+        self.assertEqual(OBS_V3_DIM, 20)
+        self.assertEqual(obs[:OBS_V3_DIM].shape, (OBS_V3_DIM,))
 
     def test_no_target_leak_same_error_same_obs(self):
         """Same error, different target and plant state -> identical observation."""
@@ -99,21 +100,23 @@ class TestObsV3(unittest.TestCase):
                          target_fn))
         obs_a, _ = sims[0][0].reset()
         obs_b, _ = sims[1][0].reset()
-        # e, e_int, e_diff and prev_action agree; only dref follows the target rate.
-        np.testing.assert_allclose(obs_a[:12], obs_b[:12], atol=1e-6)
-        np.testing.assert_allclose(obs_a[16:], obs_b[16:], atol=1e-6)
+        # e, previous voltage, coils and the critic agree. dref follows the target rate.
+        np.testing.assert_allclose(obs_a[:4], obs_b[:4], atol=1e-6)
+        np.testing.assert_allclose(obs_a[8:], obs_b[8:], atol=1e-6)
         for _ in range(10):
             obs_a = sims[0][0].step(np.zeros(6))[0]
             obs_b = sims[1][0].step(np.zeros(6))[0]
-        np.testing.assert_allclose(obs_a[:12], obs_b[:12], atol=1e-5)
+        np.testing.assert_allclose(obs_a[:4], obs_b[:4], atol=1e-5)
+        np.testing.assert_allclose(obs_a[8:14], obs_b[8:14], atol=1e-5)
 
-    def test_coil_current_does_not_enter(self):
+    def test_coil_current_enters_policy_obs(self):
         obs = []
         for scale in (1.0, 50.0):
             sim = DinaSimulator("ipf", _cfg(ShiftPlant(offset=(5, 0, 0, 0), ipf_scale=scale)))
             sim.reset()
             obs.append(sim.step(np.zeros(6))[0])
-        np.testing.assert_allclose(obs[0][:OBS_V3_DIM], obs[1][:OBS_V3_DIM])
+        np.testing.assert_allclose(obs[0][:14], obs[1][:14])
+        self.assertFalse(np.allclose(obs[0][14:OBS_V3_DIM], obs[1][14:OBS_V3_DIM]))
         self.assertFalse(np.allclose(obs[0][OBS_V3_DIM:], obs[1][OBS_V3_DIM:]))
 
     def test_error_scale_integral_and_difference(self):
@@ -165,10 +168,12 @@ class TestTrueIntegral(unittest.TestCase):
             np.testing.assert_allclose(eo._int, state, rtol=0, atol=1e-9)
             np.testing.assert_allclose(got, state / scale, rtol=0, atol=1e-6)
             self.assertAlmostEqual(got[0], expect_ip, places=6)
-        # Block position is unchanged: e_int is dimensions 5-8 (indices 4:8).
+        # The integrator is still computed, but compose() no longer packs it.
+        # Layout is e, dref, prev_action, coil. A zero rate leaves dref at 0.
         packed = eo.compose(np.zeros(4), np.zeros(6))
-        np.testing.assert_allclose(packed[4:8], got, atol=1e-6)
-        self.assertEqual(packed.shape, (22,))
+        self.assertEqual(packed.shape, (20,))
+        np.testing.assert_allclose(packed[0:4], eo.blocks(np.zeros(4), np.zeros(6))["e"], atol=1e-6)
+        np.testing.assert_allclose(packed[4:8], 0.0, atol=1e-6)
 
     def test_state_is_clipped_and_can_unwind(self):
         scales = load_v3_scales()
@@ -245,7 +250,9 @@ class TestTrueIntegral(unittest.TestCase):
         obs = None
         for _ in range(50):
             obs = sim.step(np.zeros(6))[0]
-        self.assertAlmostEqual(float(obs[4]), 1.0 - 0.98 ** 50, places=4)
+        got = sim._err_obs.blocks(np.zeros(4), np.zeros(6))["e_int"][0]
+        self.assertAlmostEqual(float(got), 1.0 - 0.98 ** 50, places=4)
+        self.assertEqual(int(obs.shape[0]), OBS_WITH_CRITIC_DIM)
 
 
 class TestStartBias(unittest.TestCase):
@@ -286,7 +293,7 @@ class TestStartBias(unittest.TestCase):
         obs, info = sim.reset()
         bias = start_bias_volts(14795, 700)
         np.testing.assert_allclose(info["action_bias_v"], bias)
-        np.testing.assert_allclose(obs[16:OBS_V3_DIM], box_normalized(bias, ACTION_MIN, ACTION_MAX), atol=1e-6)
+        np.testing.assert_allclose(obs[8:14], box_normalized(bias, ACTION_MIN, ACTION_MAX), atol=1e-6)
         sim.step(np.zeros(6))
         sent = plant.last_action
         self.assertAlmostEqual(sent[0], bias[0])

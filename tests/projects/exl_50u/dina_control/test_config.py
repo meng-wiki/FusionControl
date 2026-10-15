@@ -53,10 +53,10 @@ class TestDinaRayConfig(unittest.TestCase):
         cfg = self._get_config(start_docker=False)
         self.assertEqual(list(cfg.train_shots), list(self.TRAIN_SHOTS))
         self.assertEqual(cfg.eval_shot, self.EVAL_SHOT)
-        # v3 error observation plus the critic-only block (policy still reads 22).
+        # v3 error observation plus the critic-only block (policy reads 20).
         from projects.exl_50u.dina_control.critic_obs import OBS_WITH_CRITIC_DIM, POLICY_DIM
         self.assertEqual(cfg.simulator.obs_version, "v3")
-        self.assertEqual(POLICY_DIM, 22)
+        self.assertEqual(POLICY_DIM, 20)
         self.assertEqual(cfg.observation_dim, OBS_WITH_CRITIC_DIM)
         self.assertEqual(cfg.trainer.training.model.custom_model, "dina_asymmetric_critic")
         self.assertEqual(list(cfg.trainer.training.model.fcnet_hiddens), [64, 64])
@@ -100,7 +100,7 @@ class TestDinaRayConfig(unittest.TestCase):
         self.assertEqual(cfg.trainer.training.lr, 3e-4)
         self.assertEqual(cfg.simulator.reward_scale, 0.01)
         self.assertEqual(cfg.simulator.terminal_penalty, -1000.0)
-        self.assertEqual(cfg.trainer.checkpoint.checkpoint_frequency, 10)
+        self.assertEqual(cfg.trainer.checkpoint.checkpoint_frequency, 5)
         self.assertEqual(cfg.trainer.run.extra_stop["dina_stop"], 1)
         self.assertTrue(cfg.simulator.init_policy_mean)
         self.assertAlmostEqual(cfg.simulator.zero_volt_action[0], 0.8749218261413383, places=4)
