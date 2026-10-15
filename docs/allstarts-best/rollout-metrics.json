@@ -1,0 +1,184 @@
+{
+  "checkpoint": "/home/nkuai/data/workarea/dina-allstarts-results/DINA_RAY/allstarts_s0_05b5c207/best",
+  "eval_seed": 1,
+  "ports": {
+    "14795": 5670,
+    "14079": 5671
+  },
+  "shots": {
+    "14795": {
+      "steps": 498,
+      "survive_full": 1,
+      "disrupt_ms": null,
+      "mae_ip_rel": 0.021877207242577985,
+      "mae_ip_kA": 9.724215010461542,
+      "mae_rmin_mm": 4.995885089400556,
+      "mae_rmax_mm": 17.135183023117364,
+      "mae_kappa": 0.07022065435098242,
+      "ip_800_900": 504.38488592085406,
+      "mae_ip_rel_ramp": 0.05102496662346029,
+      "mae_ip_rel_flat": 0.014826502354933135,
+      "mae_rmin_mm_ramp": 14.009420128266935,
+      "mae_rmin_mm_flat": 2.8155536710214073,
+      "mae_rmax_mm_ramp": 43.63146772250723,
+      "mae_rmax_mm_flat": 10.725857297828544,
+      "mae_kappa_ramp": 0.046306173220323196,
+      "mae_kappa_flat": 0.07600545402597977,
+      "shot": 14795,
+      "note": "survived to 1200 ms",
+      "survived_1200": true,
+      "time_start_ms": 703.0,
+      "time_end_ms": 1200.0,
+      "target_mode": "table",
+      "obs_delay_steps": 4,
+      "apply_obs_noise": true,
+      "eval_seed": 1,
+      "n": 498,
+      "failure": false,
+      "protocol": {
+        "apply_obs_noise": true,
+        "apply_obs_delay": true,
+        "obs_delay_steps": 4,
+        "time_step_s": 0.001,
+        "delay_ms": 4.0,
+        "gaussians": [
+          {
+            "mean": 0.0,
+            "std": 6000.0,
+            "channels": [
+              0
+            ],
+            "relative": false
+          },
+          {
+            "mean": 0.0,
+            "std": 0.005,
+            "channels": [
+              1
+            ],
+            "relative": false
+          },
+          {
+            "mean": 0.0,
+            "std": 0.03,
+            "channels": [
+              2
+            ],
+            "relative": false
+          },
+          {
+            "mean": 0.0,
+            "std": 0.03,
+            "channels": [
+              3
+            ],
+            "relative": false
+          }
+        ],
+        "delay": {
+          "steps": 4,
+          "channels": [
+            0,
+            1,
+            2,
+            3
+          ]
+        },
+        "cutoff_ms": 1200.0,
+        "max_steps": 500,
+        "start_ms": 700,
+        "physics_dr": {
+          "enabled": false
+        },
+        "seed": 1
+      }
+    },
+    "14079": {
+      "steps": 498,
+      "survive_full": 1,
+      "disrupt_ms": null,
+      "mae_ip_rel": 0.016764980520591805,
+      "mae_ip_kA": 6.526338550823531,
+      "mae_rmin_mm": 6.856730031386788,
+      "mae_rmax_mm": 8.1129452212336,
+      "mae_kappa": 0.055511911296831425,
+      "ip_800_900": 399.2320788218623,
+      "mae_ip_rel_ramp": 0.020589278199802566,
+      "mae_ip_rel_flat": 0.015839901032104413,
+      "mae_rmin_mm_ramp": 8.597394567046782,
+      "mae_rmin_mm_flat": 6.435671527748336,
+      "mae_rmax_mm_ramp": 7.925572694426152,
+      "mae_rmax_mm_flat": 8.15826974766832,
+      "mae_kappa_ramp": 0.11323120752518635,
+      "mae_kappa_flat": 0.04154988702214207,
+      "shot": 14079,
+      "note": "survived to 1200 ms",
+      "survived_1200": true,
+      "time_start_ms": 703.0,
+      "time_end_ms": 1200.0,
+      "target_mode": "fixed",
+      "obs_delay_steps": 4,
+      "apply_obs_noise": true,
+      "eval_seed": 1,
+      "n": 498,
+      "failure": false,
+      "protocol": {
+        "apply_obs_noise": true,
+        "apply_obs_delay": true,
+        "obs_delay_steps": 4,
+        "time_step_s": 0.001,
+        "delay_ms": 4.0,
+        "gaussians": [
+          {
+            "mean": 0.0,
+            "std": 6000.0,
+            "channels": [
+              0
+            ],
+            "relative": false
+          },
+          {
+            "mean": 0.0,
+            "std": 0.005,
+            "channels": [
+              1
+            ],
+            "relative": false
+          },
+          {
+            "mean": 0.0,
+            "std": 0.03,
+            "channels": [
+              2
+            ],
+            "relative": false
+          },
+          {
+            "mean": 0.0,
+            "std": 0.03,
+            "channels": [
+              3
+            ],
+            "relative": false
+          }
+        ],
+        "delay": {
+          "steps": 4,
+          "channels": [
+            0,
+            1,
+            2,
+            3
+          ]
+        },
+        "cutoff_ms": 1200.0,
+        "max_steps": 500,
+        "start_ms": 700,
+        "physics_dr": {
+          "enabled": false
+        },
+        "seed": 1
+      }
+    }
+  }
+}
