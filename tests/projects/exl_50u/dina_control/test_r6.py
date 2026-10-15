@@ -127,6 +127,17 @@ class TestR6RewardTable(unittest.TestCase):
             self.assertAlmostEqual(got, expect, delta=0.1)
 
 
+class TestR6Selection(unittest.TestCase):
+    def test_one_episode_survival_gap_is_a_tie(self):
+        from projects.exl_50u.dina_control.r6_select import rank_records
+
+        low_surv = {"checkpoint": "a", "survived": 10, "mean_step_score": 80.0, "volt_du_rms": 0.2}
+        high_surv = {"checkpoint": "b", "survived": 11, "mean_step_score": 70.0, "volt_du_rms": 0.1}
+        far = {"checkpoint": "c", "survived": 8, "mean_step_score": 99.0, "volt_du_rms": 0.0}
+        ranked = rank_records([high_surv, far, low_surv])
+        self.assertEqual([row["checkpoint"] for row in ranked], ["a", "b", "c"])
+
+
 class TestR6TemporalRamp(unittest.TestCase):
     def test_coeff_is_zero_then_full_at_iteration_50(self):
         from projects.exl_50u.dina_control.asymmetric_critic import ensure_registered
