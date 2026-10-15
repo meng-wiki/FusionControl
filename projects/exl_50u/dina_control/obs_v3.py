@@ -71,7 +71,7 @@ def coil_utilization(ipf) -> np.ndarray:
 
 def pair_coil_obs(ipf) -> np.ndarray:
     """Six pair currents: larger |I| in the pair, sign kept, / limit, clip ±1.2."""
-    coils = _coil_vector(ipf)
+    coils = np.nan_to_num(_coil_vector(ipf), nan=0.0, posinf=0.0, neginf=0.0)
     out = np.zeros(6, dtype=float)
     for index, members in enumerate(PAIR_COILS):
         vals = coils[list(members)]
@@ -86,7 +86,8 @@ def current_limit_factor(ipf) -> tuple[float, bool]:
     From 90% to 100% the multiplier falls linearly from 1 to 0. Over 100% the
     caller ends the episode; the multiplier is 0.
     """
-    util = coil_utilization(ipf)
+    # A missing reading is not an over-limit. +inf is.
+    util = np.nan_to_num(coil_utilization(ipf), nan=0.0, posinf=2.0, neginf=0.0)
     worst = float(np.max(util)) if util.size else 0.0
     if worst > 1.0:
         return 0.0, True
@@ -157,7 +158,8 @@ class ErrorObservation:
 
     def compose(self, target_rate_per_ms, prev_action, coil_obs=None) -> np.ndarray:
         parts = self.blocks(target_rate_per_ms, prev_action, coil_obs)
-        return np.concatenate([parts[name] for name in BLOCKS_V3]).astype(np.float32)
+        packed = np.concatenate([parts[name] for name in BLOCKS_V3]).astype(np.float32)
+        return np.nan_to_num(packed, nan=0.0, posinf=0.0, neginf=0.0)
 
 
 def tracking_error(target, meas) -> np.ndarray:

@@ -43,6 +43,11 @@ class TestR6Observation(unittest.TestCase):
         np.testing.assert_allclose(got[4], -1.2)
         quiet = pair_coil_obs(np.zeros(11))
         np.testing.assert_allclose(quiet, 0.0)
+        missing = pair_coil_obs(np.full(11, np.nan))
+        np.testing.assert_allclose(missing, 0.0)
+        factor, over = current_limit_factor(np.full(11, np.nan))
+        self.assertEqual(factor, 1.0)
+        self.assertFalse(over)
 
     def test_limit_factor_is_linear_between_90_and_100(self):
         under = np.zeros(11)

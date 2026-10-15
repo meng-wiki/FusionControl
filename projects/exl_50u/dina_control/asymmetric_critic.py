@@ -106,7 +106,8 @@ def build_model_class():
             self._temporal_penalty = None
 
         def policy_mean(self, policy_obs):
-            return self._logits(self._hidden_layers(policy_obs))
+            finite = torch.nan_to_num(policy_obs, nan=0.0, posinf=0.0, neginf=0.0)
+            return self._logits(self._hidden_layers(finite))
 
         def forward(self, input_dict, state, seq_lens):
             obs = input_dict["obs_flat"].float()
@@ -142,16 +143,29 @@ def build_model_class():
             if prev is not None:
                 obs = loss_inputs["obs"].float()
                 current = obs.reshape(obs.shape[0], -1)[:, :self.policy_dim]
-                previous = prev.float().reshape(prev.shape[0], -1)[:, :self.policy_dim]
-                delta = self.policy_mean(current) - self.policy_mean(previous)
-                per = delta.pow(2).sum(dim=-1)
-                mask = loss_inputs.get("temporal_mask")
-                if mask is not None:
-                    mask = mask.float().reshape(-1)
-                    temporal = (per * mask).sum() / mask.sum().clamp(min=1.0)
+                previous = prev.float().reshape(prev.shape[0], -1)
+                if previous.shape[0] != current.shape[0] or previous.shape[-1] < 1:
+                    previous = None
                 else:
-                    temporal = per.mean()
-                self._temporal_penalty = temporal.detach()
+                    previous = previous[:, :self.policy_dim]
+                if previous is not None:
+                    delta = self.policy_mean(current) - self.policy_mean(previous)
+                    per = delta.pow(2).sum(dim=-1)
+                    mask = loss_inputs.get("temporal_mask")
+                    if mask is not None:
+                        mask = mask.float().reshape(-1)
+                        if mask.shape[0] != per.shape[0]:
+                            mask = None
+                    if mask is None:
+                        temporal = per.mean()
+                    else:
+                        temporal = (per * mask).sum() / mask.sum().clamp(min=1.0)
+                    if torch.isfinite(temporal):
+                        self._temporal_penalty = temporal.detach()
+                    else:
+                        temporal = None
+            if spatial is not None and not torch.isfinite(spatial):
+                spatial = None
             if spatial is None and temporal is None:
                 return policy_loss
             extra = 0.0
@@ -182,7 +196,9 @@ def build_model_class():
             # that into a NaN advantage, standardization would poison the
             # whole batch, and the next minibatch's policy mean would be NaN.
             priv = saturate_critic_tensor(flat[:, self.policy_dim:])
-            critic_in = torch.cat([flat[:, :self.policy_dim], priv], dim=-1)
+            policy = torch.nan_to_num(
+                flat[:, :self.policy_dim], nan=0.0, posinf=0.0, neginf=0.0)
+            critic_in = torch.cat([policy, priv], dim=-1)
             return self._critic(critic_in).squeeze(1)
 
     _Model.__name__ = "AsymmetricCriticModel"

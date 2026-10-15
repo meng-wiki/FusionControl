@@ -1112,6 +1112,8 @@ class DinaSimulator(_GymBase):
             target=self.target,
             action=norm,
         ))
+        if not np.isfinite(reward):
+            reward = 0.0
         coils_now = self._coil_current(result if isinstance(result, dict) else {})
         factor, over_limit = current_limit_factor(coils_now)
         reward *= factor
