@@ -74,40 +74,56 @@
 
 ## 两炮控制图
 
-图是第 790 轮这份控制器，在这次积分训练自己的模拟器上闭环跑的（14795 用端口 5620，14079 用端口 5621）。两炮都从 700 毫秒启动，不加观测噪声，电压按确定值：同一个状态每次给出同一个电压。图上的点从 703 毫秒画到 1200 毫秒。实线是测量，虚线是目标。六路电压是 CS、PF1=PF2、PF3=PF4、PF5=PF6、PF7=PF8、PF9=PF10。
+图是第 790 轮这份控制器，在这次积分训练自己的模拟器上闭环跑的（14795 用端口 5620，14079 用端口 5621）。两炮都从 700 毫秒启动，走到 1200 毫秒。按测试规定，策略看到的四路测量加了 4 毫秒延迟，并加了观测噪声（测试套件里带噪声的种子 1）。电压按确定值：同一个观测每次给出同一个电压。图上的实线是装置状态，没有再叠噪声；虚线是控制表。误差图是这条实线减去目标。点从 703 毫秒画到 1200 毫秒。六路电压是 CS、PF1=PF2、PF3=PF4、PF5=PF6、PF7=PF8、PF9=PF10。
 
 14795 的目标是 500 kA 控制表。14079 的目标是 400 kA 控制表：800 毫秒之后电流保持 400 kA，直到 1200 毫秒；拉长比在 700 毫秒是 1.5，沿表升到 750 毫秒的 1.7，750 毫秒起保持 1.7；内侧、外侧和 14795 用同一套时间点。
 
 ### 14795
 
-这炮用的是 500 kA 控制表，活到了 1200 毫秒。平顶段（800–1100 毫秒）电流平均 500 kA，和目标贴在一起，内外半径也跟上了；拉长比停在大约 1.73，表上写的是 1.90。
+这炮用的是 500 kA 控制表，加了 4 毫秒延迟和观测噪声，活到了 1200 毫秒。平顶段（800–1100 毫秒）电流平均 501 kA，和表上的 500 kA 贴在一起，内外半径也跟上了；拉长比平均大约 1.72，表上写的是 1.90。
 
 ![14795 总图](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14795-overview.png)
 
 ![14795 电流](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14795-ip.png)
 
+![14795 电流误差](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14795-ip-error.png)
+
 ![14795 内侧半径](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14795-rmin.png)
+
+![14795 内侧半径误差](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14795-rmin-error.png)
 
 ![14795 外侧半径](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14795-rmax.png)
 
+![14795 外侧半径误差](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14795-rmax-error.png)
+
 ![14795 拉长比](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14795-kappa.png)
+
+![14795 拉长比误差](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14795-kappa-error.png)
 
 ![14795 六路电压](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14795-voltage.png)
 
 ### 14079
 
-这炮用的是 400 kA 控制表。800 毫秒之后电流目标保持 400 kA，直到 1200 毫秒。拉长比目标在 700 毫秒是 1.5，沿控制表升到 750 毫秒的 1.7，从 750 毫秒起保持 1.7。内侧、外侧和 14795 用同一套时间点。闭环活到了 1200 毫秒。
+这炮用的是 400 kA 控制表，同样加了 4 毫秒延迟和观测噪声。800 毫秒之后电流目标保持 400 kA，直到 1200 毫秒。拉长比目标在 700 毫秒是 1.5，沿控制表升到 750 毫秒的 1.7，从 750 毫秒起保持 1.7。内侧、外侧和 14795 用同一套时间点。闭环活到了 1200 毫秒。
 
-800–1100 毫秒电流平均 400 kA，和表上的 400 kA 贴在一起。1100 毫秒以后测量电流下滑，1200 毫秒大约 365 kA，表上仍是 400 kA。平顶上内侧半径大约 0.31 m，外侧大约 1.25 m。拉长比在 750 毫秒附近大约 1.76，平顶段（800–1100 毫秒）平均大约 1.63，表上是 1.7；到 1200 毫秒大约 1.54。
+800–1100 毫秒电流平均 400 kA。1100 毫秒以后测量电流下滑，1200 毫秒大约 366 kA，表上仍是 400 kA。平顶上内侧半径大约 0.31 m，外侧大约 1.25 m。拉长比在 750 毫秒附近大约 1.77，平顶段（800–1100 毫秒）平均大约 1.63，表上是 1.7；到 1200 毫秒大约 1.55。
 
 ![14079 总图](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14079-overview.png)
 
 ![14079 电流](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14079-ip.png)
 
+![14079 电流误差](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14079-ip-error.png)
+
 ![14079 内侧半径](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14079-rmin.png)
+
+![14079 内侧半径误差](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14079-rmin-error.png)
 
 ![14079 外侧半径](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14079-rmax.png)
 
+![14079 外侧半径误差](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14079-rmax-error.png)
+
 ![14079 拉长比](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14079-kappa.png)
+
+![14079 拉长比误差](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14079-kappa-error.png)
 
 ![14079 六路电压](/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/media/integral-best/14079-voltage.png)
