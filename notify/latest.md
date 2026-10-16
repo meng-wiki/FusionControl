@@ -1,11 +1,13 @@
-训练已经跑起来。
+训练正常结束。
 
-tmux：`dina-r6-train`（评估 `dina-r6-eval`，诊断图 `dina-r6-dash`）。没有动 `cursor-worker`。
+938 轮跑完，进程退出码 0。权重一直是有限数，没有从 NaN 接着训，也没有中途重开。
 
-日志：`/home/nkuai/data/workarea/dina-r6-results/logs/train.log`
+最后一轮：每步跟踪分 45.57，熵 -5.12，价值解释方差 0.76，课程等级 1.0，早破裂比例 0.01，电流超限比例 0.06。两阶段目标的 Ip 爬升误差 0.048，平顶误差 0.046，活过 800 ms 的比例 0.99。
 
 结果目录：`/home/nkuai/data/workarea/dina-r6-results/DINA_RAY/r6_s0_fb8fff90`
 
-种子 0，938 轮，32 台 plant（127.0.0.1:5620–5651）。训练中评估用 5660–5663，每次只跑最新检查点的 4 条。检查点每 5 轮。
+日志：`/home/nkuai/data/workarea/dina-r6-results/logs/train.log`
 
-第一轮启动时策略均值变成了 NaN，已经修好（缺测电流不再把优势写坏）并重新从零开训。现在第 2 轮已过，熵和解释方差都正常。分支 `cursor/algorithm-r6-impl-0346`，提交 `697b72d`。
+结束时自带诊断图去加载一个还不存在的 best，加载失败，不影响检查点。接下来按存活、跟踪分和电压平滑选 best。
+
+没有动 `cursor-worker`。
