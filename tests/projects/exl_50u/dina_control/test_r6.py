@@ -165,5 +165,29 @@ class TestR6TemporalRamp(unittest.TestCase):
         self.assertAlmostEqual(model.temporal_coeff_now(), 0.5)
 
 
+class TestR6ShotFigures(unittest.TestCase):
+    def test_error_figure_and_flat_stats(self):
+        import tempfile
+
+        from projects.exl_50u.dina_control.r6_shot_test import episode_stats, plot_channels, _ERROR_CHANNELS
+
+        rows = []
+        for time_ms, ip, kappa in ((700.0, 400.0, 1.50), (790.0, 450.0, 1.70),
+                                   (900.0, 400.0, 1.68), (1100.0, 402.0, 1.72)):
+            rows.append({
+                "time_ms": time_ms, "Ip": ip, "Ip_ref": 400.0,
+                "Rmin": 0.30, "Rmin_ref": 0.31, "Rmax": 1.20, "Rmax_ref": 1.25,
+                "kappa": kappa, "kappa_ref": 1.70,
+            })
+        stats = episode_stats(rows)
+        self.assertAlmostEqual(stats["kappa_max_ramp"], 1.70)
+        self.assertAlmostEqual(stats["kappa_mean_800_1100"], 1.70)
+        self.assertAlmostEqual(stats["ip_mean_flat_kA"], 401.0)
+        with tempfile.TemporaryDirectory() as folder:
+            path = plot_channels(Path(folder) / "error.png", rows, _ERROR_CHANNELS,
+                                 "Shot 14079 error", error=True)
+            self.assertGreater(path.stat().st_size, 1000)
+
+
 if __name__ == "__main__":
     unittest.main()
