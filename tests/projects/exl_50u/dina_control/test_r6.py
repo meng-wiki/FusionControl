@@ -300,6 +300,37 @@ class TestR7GatesAndStop(unittest.TestCase):
         early = [row for row in rows if int(row["iteration"]) <= 300]
         self.assertEqual(stagnation_reason(early), "")
 
+    def test_region_choice_keeps_the_transitive_rank(self):
+        import csv
+        import tempfile
+
+        from projects.exl_50u.dina_control.r6_select import choose_regions
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for index, survived in ((1, 1), (2, 4), (3, 2)):
+                name = f"checkpoint_{index:06d}"
+                ckpt = root / "checkpoints" / name
+                (ckpt / "policies" / "default_policy").mkdir(parents=True)
+                quiz = root / "eval_node" / name
+                quiz.mkdir(parents=True)
+                with (quiz / "val.csv").open("w", newline="", encoding="utf-8") as handle:
+                    writer = csv.DictWriter(handle, fieldnames=[
+                        "survive_full", "mean_step_score", "volt_du_rms", "current_overlimit"])
+                    writer.writeheader()
+                    for episode in range(4):
+                        writer.writerow({
+                            "survive_full": 1 if episode < survived else 0,
+                            "mean_step_score": 50 + survived,
+                            "volt_du_rms": 0.1,
+                            "current_overlimit": 0,
+                        })
+            regions = choose_regions(root, n_regions=3)
+        self.assertEqual([row["checkpoint"] for row in regions], [
+            "checkpoint_000003", "checkpoint_000002", "checkpoint_000001"])
+        self.assertEqual(regions[1]["rank"], 0)
+        self.assertTrue(all(isinstance(row["rank"], int) for row in regions))
+
 
 if __name__ == "__main__":
     unittest.main()

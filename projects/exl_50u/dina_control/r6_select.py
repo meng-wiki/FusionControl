@@ -119,6 +119,7 @@ def choose_regions(run_dir: Path, n_regions: int = 12) -> list[dict]:
         mean_rank = float(np.mean([rank_of[item["checkpoint"]] for item in window]))
         item = dict(row)
         item["mean_rank3"] = mean_rank
+        item["rank"] = rank_of[row["checkpoint"]]
         smoothed.append(item)
     smoothed.sort(key=lambda row: (row["mean_rank3"], row["rank"], row["iteration"]))
     return smoothed[:int(n_regions)]
