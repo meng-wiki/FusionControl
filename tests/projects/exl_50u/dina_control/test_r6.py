@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""r6 decisions: 20-d observation, pair currents, coil limits, reward table."""
+"""r6 decisions that r7 keeps, plus the r7 observation, reward and ranking."""
 import importlib.util
 import unittest
 from pathlib import Path
@@ -26,9 +26,9 @@ def _meas(values):
 
 
 class TestR6Observation(unittest.TestCase):
-    def test_policy_block_order_is_20(self):
-        self.assertEqual(OBS_V3_DIM, 20)
-        self.assertEqual(BLOCKS_V3, ("e", "dref", "prev_action", "coil"))
+    def test_policy_block_order_is_24(self):
+        self.assertEqual(OBS_V3_DIM, 24)
+        self.assertEqual(BLOCKS_V3, ("e", "dref", "prev_action", "coil", "e_int"))
 
     def test_pair_keeps_sign_of_larger_absolute_current(self):
         coils = np.zeros(11)
@@ -108,23 +108,28 @@ class TestR6Overlimit(unittest.TestCase):
 
 
 class TestR6RewardTable(unittest.TestCase):
-    def test_weights_and_kappa_bad(self):
+    def test_weights_and_asymmetric_kappa(self):
         self.assertEqual(REWARD_WEIGHTS, (1.5, 1.0, 1.0, 1.0))
-        self.assertEqual(SOFTPLUS[3]["bad"], 0.1)
+        self.assertEqual(SOFTPLUS[3]["bad_high"], 0.05)
+        self.assertEqual(SOFTPLUS[3]["bad_low"], 0.10)
+        self.assertEqual(SOFTPLUS[2]["good"], 0.01)
+        self.assertEqual(SOFTPLUS[2]["bad"], 0.05)
+        self.assertEqual(SOFTPLUS[2]["wide_bad"], 0.12)
+        self.assertTrue(SOFTPLUS[2]["absolute"])
 
-    def test_single_channel_scores(self):
+    def test_kappa_high_side_is_stricter_and_rmax_is_metres(self):
+        from projects.exl_50u.dina_control.rewards import channel_score
         perfect = [500.0, 0.31, 1.25, 1.9]
-        cases = (
-            (94.0, [500.0, 0.31, 1.25, 1.9 * 1.02], perfect),
-            (80.8, [400.0, 0.30, 1.20, 1.78], [400.0, 0.30, 1.20, 1.70]),
-            (60.2, [400.0, 0.30, 1.20, 1.90], [400.0, 0.30, 1.20, 1.70]),
-            (88.6, [500.0 * 1.02, 0.31, 1.25, 1.9], perfect),
-            (77.8, [500.0 * 1.04, 0.31, 1.25, 1.9], perfect),
-            (95.5, [500.0, 0.31, 1.25 * 1.02, 1.9], perfect),
-        )
-        for expect, meas, target in cases:
-            got = compute_tracking_reward(_meas(meas), target)
-            self.assertAlmostEqual(got, expect, delta=0.1)
+        self.assertAlmostEqual(compute_tracking_reward(_meas(perfect), perfect), 100.0)
+        high = channel_score(0.05, SOFTPLUS[3])
+        low = channel_score(-0.10, SOFTPLUS[3])
+        self.assertAlmostEqual(high, 0.1, places=6)
+        self.assertAlmostEqual(low, 0.1, places=6)
+        # +5% is already at the high-side bad mark; -5% is only halfway to 10%.
+        self.assertLess(channel_score(0.05, SOFTPLUS[3]), channel_score(-0.05, SOFTPLUS[3]))
+        self.assertAlmostEqual(channel_score(0.01, SOFTPLUS[2]), 1.0, places=6)
+        self.assertLess(channel_score(0.05, SOFTPLUS[2]), 0.5)
+        self.assertGreater(channel_score(0.01, SOFTPLUS[2]), channel_score(0.12, SOFTPLUS[2]))
 
 
 class TestR6Selection(unittest.TestCase):
@@ -134,8 +139,21 @@ class TestR6Selection(unittest.TestCase):
         low_surv = {"checkpoint": "a", "survived": 10, "mean_step_score": 80.0, "volt_du_rms": 0.2}
         high_surv = {"checkpoint": "b", "survived": 11, "mean_step_score": 70.0, "volt_du_rms": 0.1}
         far = {"checkpoint": "c", "survived": 8, "mean_step_score": 99.0, "volt_du_rms": 0.0}
-        ranked = rank_records([high_surv, far, low_surv])
+        ranked = rank_records([high_surv, far, low_surv], k=1)
         self.assertEqual([row["checkpoint"] for row in ranked], ["a", "b", "c"])
+
+    def test_survival_bands_are_transitive(self):
+        from projects.exl_50u.dina_control.r6_select import rank_records
+
+        records = [
+            {"checkpoint": "a", "survived": 9, "mean_step_score": 50.0, "volt_du_rms": 0.2},
+            {"checkpoint": "b", "survived": 8, "mean_step_score": 60.0, "volt_du_rms": 0.2},
+            {"checkpoint": "c", "survived": 7, "mean_step_score": 70.0, "volt_du_rms": 0.2},
+        ]
+        semi = [row["checkpoint"] for row in rank_records(records, k=1)]
+        final = [row["checkpoint"] for row in rank_records(records, k=3)]
+        self.assertEqual(semi, ["b", "a", "c"])
+        self.assertEqual(final, ["c", "b", "a"])
 
 
 class TestR6TemporalRamp(unittest.TestCase):
@@ -187,6 +205,100 @@ class TestR6ShotFigures(unittest.TestCase):
             path = plot_channels(Path(folder) / "error.png", rows, _ERROR_CHANNELS,
                                  "Shot 14079 error", error=True)
             self.assertGreater(path.stat().st_size, 1000)
+
+
+class TestR7ConditionalIntegral(unittest.TestCase):
+    def test_no_leak_clip_pause_and_reset(self):
+        from projects.exl_50u.dina_control.obs_v3 import ErrorObservation, load_v3_scales
+
+        scales = load_v3_scales()
+        self.assertEqual(scales["int_mode"], "conditional")
+        self.assertEqual(float(scales["tau_int_ms"]), 100.0)
+        eo = ErrorObservation(scales)
+        eo.reset([25.0, 0.0, 0.0, 0.0])
+        for _ in range(100):
+            eo.update([25.0, 0.0, 0.0, 0.0], volt_norm=np.zeros(6))
+        # One scale for 100 ms, gain 0.01, no leak: the observation is 1.
+        self.assertAlmostEqual(eo.blocks(np.zeros(4), np.zeros(6))["e_int"][0], 1.0, places=6)
+        held = float(eo._int[0])
+        # |error| above 2 scales does not accumulate that channel.
+        eo.update([25.0 * 2.0 + 1.0, 0.0, 0.0, 0.0], volt_norm=np.zeros(6))
+        self.assertAlmostEqual(eo._int[0], held)
+        # Any voltage at 98% of its box pauses every channel.
+        eo.update([25.0, 0.02, 0.0, 0.0], volt_norm=np.array([0.98, 0, 0, 0, 0, 0]))
+        self.assertAlmostEqual(eo._int[0], held)
+        self.assertAlmostEqual(eo._int[1], 0.0)
+        for _ in range(400):
+            eo.update([25.0, 0, 0, 0], volt_norm=np.zeros(6))
+        self.assertAlmostEqual(eo.blocks(np.zeros(4), np.zeros(6))["e_int"][0], 3.0)
+        packed = eo.compose(np.zeros(4), np.zeros(6))
+        self.assertEqual(packed.shape, (24,))
+        self.assertAlmostEqual(float(packed[20]), 3.0)
+        eo.reset([25.0, 0, 0, 0])
+        np.testing.assert_array_equal(eo._int, np.zeros(4))
+
+
+class TestR7TableVariant(unittest.TestCase):
+    def test_kappa_changes_only_between_750_and_1180(self):
+        from projects.exl_50u.dina_control.references import (
+            KA500_ANCHORS_MS, KA500_VALUES, TableVariantParams, table_variant_target,
+            table_variant_values,
+        )
+
+        values = table_variant_values(400.0, 1.6)
+        for index, time_ms in enumerate(KA500_ANCHORS_MS):
+            if 750.0 <= float(time_ms) <= 1180.0:
+                self.assertAlmostEqual(values[index, 3], 1.6)
+            else:
+                self.assertAlmostEqual(values[index, 3], KA500_VALUES[index, 3])
+            self.assertAlmostEqual(values[index, 0], KA500_VALUES[index, 0] * 0.8)
+        params = TableVariantParams(ip_flat_kA=400.0, kappa_flat=1.6)
+        self.assertAlmostEqual(table_variant_target(params, 700.0)[3], 1.5)
+        self.assertAlmostEqual(table_variant_target(params, 1200.0)[3], 1.5)
+        self.assertAlmostEqual(table_variant_target(params, 800.0)[3], 1.6)
+        self.assertAlmostEqual(table_variant_target(params, 900.0)[3], 1.6)
+
+
+class TestR7GatesAndStop(unittest.TestCase):
+    def test_mid_disruption_blocks_promotion_and_force_remains(self):
+        from projects.exl_50u.dina_control.curriculum import (
+            CHECK_EVERY_STEPS, FORCE_AFTER_STEPS, GatedState, gated_next_level, level_spec,
+        )
+
+        state = GatedState()
+        for _ in range(3):
+            self.assertEqual(
+                gated_next_level(state, CHECK_EVERY_STEPS, 0.05, 0.05, 0.05, mid_frac=0.20),
+                0.0)
+        self.assertEqual(state.passes, 0)
+        self.assertEqual(level_spec(1.0)["horizon"], 540)
+        forced = GatedState()
+        level = 0.0
+        while level < 0.5:
+            level = gated_next_level(forced, FORCE_AFTER_STEPS, 0.5, 0.5, 0.5, mid_frac=0.9)
+        self.assertEqual(forced.forced, 1)
+
+    def test_stagnation_needs_all_three_and_replays(self):
+        from projects.exl_50u.dina_control.stagnation import stagnation_reason
+
+        rows = []
+        for iteration in range(1, 501):
+            rows.append({
+                "iteration": iteration,
+                "curriculum_level": 1.0 if iteration >= 80 else 0.0,
+                "score": 40.0,
+                "mid": 0.20,
+                "quiz_survive": 2.0,
+                "quiz_score": 50.0,
+            })
+        self.assertIn("没有进步", stagnation_reason(rows))
+        moving = [dict(row) for row in rows]
+        for row in moving:
+            if int(row["iteration"]) >= 450:
+                row["score"] = 42.0
+        self.assertEqual(stagnation_reason(moving), "")
+        early = [row for row in rows if int(row["iteration"]) <= 300]
+        self.assertEqual(stagnation_reason(early), "")
 
 
 if __name__ == "__main__":

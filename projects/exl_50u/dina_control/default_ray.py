@@ -724,7 +724,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     )
     training.minibatch_size = int(os.environ.get("DINA_MINIBATCH", "") or 200)
     training.num_epochs = int(os.environ.get("DINA_NUM_EPOCHS", "") or 10)
-    training.gamma = 0.99
+    training.gamma = 0.995
     training.lambda_ = 0.95
     training.kl_target = 0.01
     training.kl_coeff = 0.2
@@ -752,7 +752,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
         from .asymmetric_critic import CUSTOM_MODEL_NAME, ensure_registered, smooth_config
         from .critic_obs import POLICY_DIM, VF_HIDDENS
         ensure_registered()
-        # Policy trunk stays 64×64 tanh on the first 20 dims. The value trunk
+        # Policy trunk stays 64×64 tanh on the first 24 dims. The value trunk
         # is a separate 128×128 tanh net on the full observation.
         model.custom_model = CUSTOM_MODEL_NAME
         model.custom_model_config = {

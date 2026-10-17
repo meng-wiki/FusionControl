@@ -75,7 +75,7 @@ PROFILES = {
         "fcnet_hiddens": [64, 64],
         "num_iters": None,
         "curriculum_mode": "gated",
-        "checkpoint_frequency": 10,
+        "checkpoint_frequency": 5,
         "diag_steps": 200,
         "stop_rules": True,
     },
@@ -330,6 +330,8 @@ def config_fingerprint(cfg) -> str:
         "policy_smooth": (((trainer.get("training") or {}).get("model") or {})
                           .get("custom_model_config") or {}).get("smooth"),
         "lr": (trainer.get("training") or {}).get("lr"),
+        "gamma": (trainer.get("training") or {}).get("gamma"),
+        "kappa_floor": os.environ.get("DINA_KAPPA_FLOOR", ""),
         "seed": (trainer.get("debugging") or {}).get("seed"),
         "profile": getattr(cfg, "profile_name", ""),
     }

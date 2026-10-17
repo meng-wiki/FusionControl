@@ -14,16 +14,16 @@ import numpy as np
 
 from .references import TARGET_KEYS
 
-# Ip, Rmin, Rmax, kappa. Kappa is below Ip and equal to Rmax (r6).
+# Ip, Rmin, Rmax, kappa. Kappa weight is 1.0, same as Rmax, below Ip.
 REWARD_WEIGHTS = (1.5, 1.0, 1.0, 1.0)
-# wide_bad blends a second, wider softplus so Ip and Rmax still have a
-# gradient when the narrow channel has already flattened. Other channels
-# stay single-scale. The operator pipeline only sees good/bad.
+# Rmax is scored in metres (absolute=True): full near 0.01 m, narrow bad
+# 0.05 m, wide bad 0.12 m. Kappa is asymmetric: the high side is "bad" at
+# 5% and the low side at 10%. Other channels stay relative.
 SOFTPLUS = (
     {"good": 0.0, "bad": 0.06, "wide_bad": 0.25},
     {"good": 0.001, "bad": 0.1},
-    {"good": 0.002, "bad": 0.1, "wide_bad": 0.3},
-    {"good": 0.005, "bad": 0.1},
+    {"good": 0.01, "bad": 0.05, "wide_bad": 0.12, "absolute": True},
+    {"good": 0.005, "bad": 0.10, "bad_high": 0.05, "bad_low": 0.10},
 )
 TERMINAL_PENALTY = -1000.0
 REWARD_SCALE = 100.0
@@ -86,12 +86,21 @@ def _softplus(error: float, good: float, bad: float) -> float:
 
 
 def channel_score(error: float, spec: Mapping[str, float]) -> float:
-    """Narrow softplus, or a 50/50 blend when spec has wide_bad."""
-    narrow = _softplus(error, spec["good"], spec["bad"])
+    """Narrow softplus, or a 50/50 blend when spec has wide_bad.
+
+    A positive error is the high side. bad_high / bad_low pick that side's
+    narrow threshold; the stored ``bad`` is only the fallback.
+    """
+    signed = float(error)
+    if "bad_high" in spec and "bad_low" in spec:
+        bad = float(spec["bad_high"] if signed > 0.0 else spec["bad_low"])
+    else:
+        bad = float(spec["bad"])
+    narrow = _softplus(signed, spec["good"], bad)
     wide_bad = spec.get("wide_bad")
     if wide_bad is None:
         return narrow
-    return 0.5 * narrow + 0.5 * _softplus(error, spec["good"], float(wide_bad))
+    return 0.5 * narrow + 0.5 * _softplus(signed, spec["good"], float(wide_bad))
 
 
 def relative_errors(measurement, target) -> np.ndarray:
@@ -123,12 +132,20 @@ def _as_vector(data, keys: Sequence[str] = TARGET_KEYS) -> np.ndarray:
     return np.asarray(data, dtype=float).ravel()[:len(keys)]
 
 
-def compute_tracking_reward(measurement, target) -> float:
-    """Four-channel relative-error softplus + smooth-max, scaled to 100."""
+def tracking_channel_errors(measurement, target) -> np.ndarray:
+    """Signed errors the reward sees. Rmax is metres; the other three are relative."""
     meas = _as_vector(measurement)
     ref = _as_vector(target)
     rel = relative_errors(meas, ref)
-    parts = [channel_score(rel[i], SOFTPLUS[i]) for i in range(4)]
+    out = np.array(rel, dtype=float, copy=True)
+    out[2] = float(meas[2] - ref[2])
+    return out
+
+
+def compute_tracking_reward(measurement, target) -> float:
+    """Softplus + smooth-max, scaled to 100. Rmax uses metres, kappa is asymmetric."""
+    errors = tracking_channel_errors(measurement, target)
+    parts = [channel_score(errors[i], SOFTPLUS[i]) for i in range(4)]
     return float(_smooth_max(parts, REWARD_WEIGHTS, alpha=-1.0) * REWARD_SCALE)
 
 

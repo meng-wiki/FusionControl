@@ -1,8 +1,9 @@
 """Closed-loop tests of one checkpoint on shots 14795 and 14079.
 
-Uses the existing suite protocol: 4 ms observation delay, one noise-free
-episode (seed 0) and noisy repeats (seeds 1 and 2). Shot 14795 follows the
-500 kA table. Shot 14079 follows the 400 kA control table.
+4 ms observation delay. Shot 14795 follows the 500 kA table: one noise-free
+episode (seed 0) and noisy seeds 1 and 2. Shot 14079 follows the 400 kA
+table: seed 0 plus ten noise seeds. Figures are in English and include the
+four channel errors, the six voltages, and the coil currents.
 """
 from __future__ import annotations
 
@@ -40,6 +41,24 @@ _TRACK_CHANNELS = (
     ("Rmax", "Rmax_ref", "Rmax (m)"),
     ("kappa", "kappa_ref", "kappa"),
 )
+_VOLTAGE_CHANNELS = (
+    ("V_CS", "CS voltage (V)"),
+    ("V_PF12", "PF1/PF2 voltage (V)"),
+    ("V_PF34", "PF3/PF4 voltage (V)"),
+    ("V_PF56", "PF5/PF6 voltage (V)"),
+    ("V_PF78", "PF7/PF8 voltage (V)"),
+    ("V_PF910", "PF9/PF10 voltage (V)"),
+)
+_COIL_CHANNELS = tuple(
+    (f"I_PF{index}", label) for index, label in enumerate((
+        "CS current (kA)", "PF1 current (kA)", "PF2 current (kA)",
+        "PF3 current (kA)", "PF4 current (kA)", "PF5 current (kA)",
+        "PF6 current (kA)", "PF7 current (kA)", "PF8 current (kA)",
+        "PF9 current (kA)", "PF10 current (kA)",
+    ))
+)
+NOISE_SEEDS_14795 = (1, 2)
+NOISE_SEEDS_14079 = tuple(range(1, 11))
 
 
 def _column(rows, key: str) -> np.ndarray:
@@ -75,6 +94,25 @@ def episode_stats(rows) -> dict:
         "kappa_mean_flat": _mean(flat, kappa),
         "ip_mean_flat_kA": _mean(flat, ip),
     }
+
+
+def plot_series(path: Path, rows, channels, title: str, scale: float = 1.0) -> Path:
+    """Stacked time series. scale converts the stored unit (coil current is A)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    time_s = _column(rows, "time_ms") / 1000.0
+    fig, axes = plt.subplots(len(channels), 1, figsize=(8, 1.6 * len(channels) + 1.2), sharex=True)
+    axes = np.atleast_1d(axes)
+    for ax, (key, ylabel) in zip(axes, channels):
+        ax.plot(time_s, _column(rows, key) * scale, color="C0")
+        ax.set_ylabel(ylabel)
+        ax.grid(True, alpha=0.3)
+    axes[0].set_title(title)
+    axes[-1].set_xlabel("Time (s)")
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    return path
 
 
 def plot_channels(path: Path, rows, channels, title: str, error: bool) -> Path:
@@ -141,16 +179,35 @@ def roll_one(cfg, spec: dict, seed: int, endpoint, action_fn, split: str) -> tup
     return summary, trace
 
 
+def _shot_jobs(cfg) -> list[tuple]:
+    """14795 keeps two noise seeds. 14079 runs ten noise seeds plus the clean one."""
+    jobs = []
+    for spec, seed in suite_episodes(cfg, "table14795", eval_seeds=None):
+        if (not spec.get("apply_noise")) or int(seed) in NOISE_SEEDS_14795:
+            jobs.append(("table14795", spec, int(seed)))
+    clean = None
+    for spec, _seed in suite_episodes(cfg, "test", eval_seeds=None):
+        if not spec.get("apply_noise"):
+            clean = spec
+            break
+    if clean is None:
+        raise RuntimeError("14079 clean spec missing")
+    jobs.append(("test", clean, 0))
+    noisy = dict(clean)
+    noisy["apply_noise"] = True
+    noisy["eval_seeds"] = NOISE_SEEDS_14079
+    for seed in NOISE_SEEDS_14079:
+        jobs.append(("test", noisy, int(seed)))
+    return jobs
+
+
 def run_shot_tests(cfg, checkpoint, endpoints, out_dir: Path) -> list[dict]:
-    """Run 14795 and 14079 with the suite seeds and write English figures."""
+    """Run 14795 and 14079 and write English figures."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    obs_dim = int(getattr(cfg, "observation_dim", 20))
+    obs_dim = int(getattr(cfg, "observation_dim", 24))
     action_fn = _action_fn(checkpoint, obs_dim)
-    jobs = []
-    for split in ("table14795", "test"):
-        for spec, seed in suite_episodes(cfg, split, eval_seeds=None):
-            jobs.append((split, spec, seed))
+    jobs = _shot_jobs(cfg)
     port_list = list(endpoints)
     rows = []
     from concurrent.futures import ThreadPoolExecutor
@@ -167,6 +224,10 @@ def run_shot_tests(cfg, checkpoint, endpoints, out_dir: Path) -> list[dict]:
         plot_channels(out_dir / f"{stem}_tracking.png", trace, _TRACK_CHANNELS, title, error=False)
         plot_channels(out_dir / f"{stem}_error.png", trace, _ERROR_CHANNELS,
                       title + " error", error=True)
+        plot_series(out_dir / f"{stem}_voltage.png", trace, _VOLTAGE_CHANNELS,
+                    title + " voltage")
+        plot_series(out_dir / f"{stem}_coil.png", trace, _COIL_CHANNELS,
+                    title + " coil current", scale=1.0 / 1000.0)
         return summary
 
     items = [

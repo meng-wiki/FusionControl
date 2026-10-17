@@ -2,6 +2,7 @@
 """PPO callback: keep exploration, log errors, and stop a stalled segment."""
 from __future__ import annotations
 
+import csv
 import json
 import math
 import os
@@ -42,6 +43,7 @@ class DinaTrainCallback(RLlibCallback):
         self.gated = GatedState()
         self._hold_until = -1
         self._last_lifetime_steps = None
+        self.monitor_rows: list[dict] = []
         start = os.environ.get("DINA_CURRICULUM_START", "").strip()
         if start:
             self.curriculum.level = float(start)
@@ -744,7 +746,8 @@ def _push_curriculum(callback, algorithm, result: dict, iteration: int) -> None:
         level = gated_next_level(
             callback.gated, steps, early_fraction_from_result(result),
             _mean_metric(result, "err_ip_ramp_two_phase"),
-            _mean_metric(result, "err_ip_flat_two_phase"))
+            _mean_metric(result, "err_ip_flat_two_phase"),
+            _mean_metric(result, "end_mid_disrupt"))
         callback.curriculum.level = level
         callback.curriculum.forced = int(callback.gated.forced)
         if level > previous + 1e-9:
@@ -856,6 +859,43 @@ def _broadcast_curriculum(algorithm, level: float, env_config: dict,
             print(f"curriculum foreach_env via {name} failed: {exc}", flush=True)
 
 
+def _quiz_at(iteration: int) -> tuple[float, float]:
+    """Latest 4-episode quiz at or before this iteration: (survivals, score)."""
+    run_dir = os.environ.get("DINA_RUN_DIR", "").strip()
+    if not run_dir:
+        return float("nan"), float("nan")
+    path = Path(run_dir) / "eval_node" / "val_history.csv"
+    if not path.is_file():
+        return float("nan"), float("nan")
+    survive = float("nan")
+    score = float("nan")
+    try:
+        with path.open(encoding="utf-8") as handle:
+            for row in csv.DictReader(handle):
+                done = _finite_metric(row.get("iteration"))
+                if done is None or int(done) > int(iteration):
+                    continue
+                got_s = _finite_metric(row.get("val_survive_full"))
+                got_q = _finite_metric(row.get("val_mean_step_score"))
+                if got_s is not None:
+                    survive = got_s
+                if got_q is not None:
+                    score = got_q
+    except OSError:
+        return float("nan"), float("nan")
+    return survive, score
+
+
+def _finite_metric(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
 def _apply_stop(callback, algorithm, result: dict, iteration: int,
                 eval_return) -> str:
     frac = early_fraction_from_result(result)
@@ -863,6 +903,17 @@ def _apply_stop(callback, algorithm, result: dict, iteration: int,
         callback.early_history.append((int(iteration), float(frac)))
     if eval_return is not None and math.isfinite(float(eval_return)):
         callback.eval_scores.append(float(eval_return) * SCORE_PER_REWARD)
+    quiz_survive, quiz_score = _quiz_at(int(iteration))
+    dina_now = result.get("dina") if isinstance(result.get("dina"), dict) else {}
+    level = float(dina_now.get("curriculum_level", callback.curriculum.level))
+    callback.monitor_rows.append({
+        "iteration": int(iteration),
+        "curriculum_level": level,
+        "score": _mean_metric(result, "per_step_clean"),
+        "mid": _mean_metric(result, "end_mid_disrupt"),
+        "quiz_survive": quiz_survive,
+        "quiz_score": quiz_score,
+    })
     env_config = _env_config(algorithm)
     rules_on = bool(env_config.get("stop_rules", True))
     hold = int(iteration) < int(getattr(callback, "_hold_until", -1))
@@ -870,6 +921,9 @@ def _apply_stop(callback, algorithm, result: dict, iteration: int,
         iteration, callback.eval_scores, callback.early_history,
         _stop_requested(algorithm), min_iters(),
         hold=hold or not rules_on)
+    if not reason and rules_on:
+        from .stagnation import stagnation_reason
+        reason = stagnation_reason(callback.monitor_rows)
     result["dina_stop"] = 1 if reason else 0
     return reason
 

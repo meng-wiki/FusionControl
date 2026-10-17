@@ -36,11 +36,12 @@ LEVELS = (
      "physics": ("client",), "physics_amp": 0.5},
     {"name": "L2", "level": 1.0, "ip_scale": (0.70, 1.10), "shape_frac": 1.0,
      "kappa_range": (1.30, 1.90),
-     "start_ms": ALL_STARTS, "horizon": 400, "p_ip_change": 0.5,
+     "start_ms": ALL_STARTS, "horizon": 540, "p_ip_change": 0.5,
      "p_shape_change": 0.3, "physics": ("client", "vs_pid", "dina"), "physics_amp": 1.0},
 )
 LEVEL_STEP = 0.5
 GATE_EARLY = 0.10
+GATE_MID = 0.15
 GATE_ERR_RAMP = 0.10
 GATE_ERR_FLAT = 0.08
 GATE_PASSES = 3
@@ -74,21 +75,24 @@ class GatedState:
 
 
 def gated_next_level(state: GatedState, steps: int, early_frac: float,
-                     err_ip_ramp: float, err_ip_flat: float) -> float:
-    """Promotion rule of plan 4.3, counted in environment steps.
+                     err_ip_ramp: float, err_ip_flat: float,
+                     mid_frac: float = 0.0) -> float:
+    """Promotion rule, counted in environment steps.
 
     A check happens once CHECK_EVERY_STEPS new steps have accumulated (at most
-    once per call). GATE_PASSES consecutive passing checks promote one level;
-    FORCE_AFTER_STEPS at one level forces a promotion and counts it.
+    once per call). GATE_PASSES consecutive passing checks promote one level.
+    Mid disruption must also be at or under GATE_MID. FORCE_AFTER_STEPS at one
+    level still forces a promotion and counts it.
     """
     state.steps_at_level += int(steps)
     state.steps_since_check += int(steps)
     if state.level >= 1.0 or state.steps_since_check < CHECK_EVERY_STEPS:
         return state.level
     state.steps_since_check = 0
-    values = [float(early_frac), float(err_ip_ramp), float(err_ip_flat)]
+    values = [float(early_frac), float(err_ip_ramp), float(err_ip_flat), float(mid_frac)]
     passed = all(math.isfinite(v) for v in values) and (
-        values[0] <= GATE_EARLY and values[1] <= GATE_ERR_RAMP and values[2] <= GATE_ERR_FLAT)
+        values[0] <= GATE_EARLY and values[1] <= GATE_ERR_RAMP
+        and values[2] <= GATE_ERR_FLAT and values[3] <= GATE_MID)
     state.passes = state.passes + 1 if passed else 0
     forced = state.steps_at_level >= FORCE_AFTER_STEPS
     if state.passes >= GATE_PASSES or forced:

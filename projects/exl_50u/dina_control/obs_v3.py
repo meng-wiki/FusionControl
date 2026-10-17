@@ -1,4 +1,4 @@
-"""Observation v3 for the r6 policy: 20 values, no error integral and no error difference.
+"""Observation v3 for the r7 policy: r6's 20 values, plus four conditional integrals.
 
 Blocks, each clipped:
 
@@ -10,6 +10,11 @@ Blocks, each clipped:
                 value, sign kept, divided by the hardware limit, clipped to ±1.2.
                 Delayed 4 ms with 1% relative noise, same as the other measurements.
                 The critic still sees the raw coil currents, without that noise.
+    e_int    4  conditional integral of the same error. Integration time 100 ms,
+                no leak, state clipped to ±3 scales, cleared at episode start.
+                A channel pauses when its |error| exceeds 2 scales. Every channel
+                pauses when any voltage is at 98% of its box. Absolute targets
+                are not in this vector.
 
 Hardware limits (r6, decided): CS 30 kA, PF1–PF2 14 kA, PF3–PF10 12 kA.
 """
@@ -21,8 +26,8 @@ from pathlib import Path
 
 import numpy as np
 
-OBS_V3_DIM = 20
-BLOCKS_V3 = ("e", "dref", "prev_action", "coil")
+OBS_V3_DIM = 24
+BLOCKS_V3 = ("e", "dref", "prev_action", "coil", "e_int")
 COIL_CLIP = 1.2
 # Amperes. Index order is CS, PF1, PF2, ..., PF10. The 12th plant channel (VS) is unused.
 COIL_LIMIT_A = np.array([
@@ -40,7 +45,11 @@ _SCALE_FILE = Path(__file__).with_name("obs_scales.json")
 _DEFAULTS = {
     "err_scale": [25.0, 0.020, 0.050, 0.1],
     "clip": 5.0,
-    "tau_int_ms": 50.0,
+    "tau_int_ms": 100.0,
+    "int_mode": "conditional",
+    "int_clip": 3.0,
+    "pause_err_scales": 2.0,
+    "pause_volt_frac": 0.98,
     "diff_ms": 5,
     "dref_tau_ms": 50.0,
 }
@@ -99,8 +108,8 @@ def current_limit_factor(ipf) -> tuple[float, bool]:
 class ErrorObservation:
     """Per-episode error state. Call reset() at episode start, then update() each step.
 
-    The integrator and the difference are still computed so an old run can be
-    inspected, but compose() does not put them in the policy observation.
+    r7 puts the conditional integral in the policy observation. The difference
+    is still computed for inspection and is not packed.
     """
 
     def __init__(self, scales: dict | None = None, dt_ms: float = 1.0):
@@ -112,6 +121,9 @@ class ErrorObservation:
         # that never recorded the key still evaluates the way it trained.
         self.int_mode = str(cfg.get("int_mode") or "lowpass").strip().lower()
         self.tau_leak_ms = float(cfg.get("tau_leak_ms") or 1000.0)
+        self.int_clip = float(cfg.get("int_clip") or 3.0)
+        self.pause_err_scales = float(cfg.get("pause_err_scales") or 2.0)
+        self.pause_volt_frac = float(cfg.get("pause_volt_frac") or 0.98)
         self.diff_ms = int(cfg["diff_ms"])
         self.dref_tau_ms = float(cfg["dref_tau_ms"])
         self.dt_ms = float(dt_ms)
@@ -124,9 +136,12 @@ class ErrorObservation:
         self._hist = deque([err0.copy() for _ in range(self._hist.maxlen)],
                            maxlen=self._hist.maxlen)
 
-    def update(self, err) -> None:
+    def update(self, err, volt_norm=None) -> None:
         err = np.asarray(err, dtype=float).ravel()[:4]
-        if self.int_mode == "integral":
+        if self.int_mode == "conditional":
+            self._integrate_conditional(err, volt_norm)
+        elif self.int_mode == "integral":
+            # Leaky integrator kept so an old run_meta still replays. r7 does not use it.
             leak = self.dt_ms / max(self.tau_leak_ms, 1e-9)
             gain = self.dt_ms / max(self.tau_int_ms, 1e-9)
             limit = self.clip * self.scale
@@ -135,6 +150,21 @@ class ErrorObservation:
             alpha = min(self.dt_ms / max(self.tau_int_ms, 1e-9), 1.0)
             self._int = self._int + alpha * (err - self._int)
         self._hist.append(err.copy())
+
+    def _integrate_conditional(self, err, volt_norm) -> None:
+        """I += (dt / 100 ms) * e, with no leak. Pause, then clip to ±3 scales."""
+        pause_all = False
+        if volt_norm is not None:
+            volts = np.asarray(volt_norm, dtype=float).ravel()
+            if volts.size and np.any(np.abs(volts[:6]) >= self.pause_volt_frac):
+                pause_all = True
+        gain = self.dt_ms / max(self.tau_int_ms, 1e-9)
+        limit = self.int_clip * self.scale
+        for index in range(4):
+            if pause_all or abs(float(err[index])) > self.pause_err_scales * float(self.scale[index]):
+                continue
+            self._int[index] = self._int[index] + gain * float(err[index])
+        self._int = np.clip(self._int, -limit, limit)
 
     def blocks(self, target_rate_per_ms, prev_action, coil_obs=None) -> dict:
         err = self._hist[-1]
@@ -147,9 +177,10 @@ class ErrorObservation:
         if coil.size < 6:
             coil = np.pad(coil, (0, 6 - coil.size))
         c = self.clip
+        int_clip = self.int_clip if self.int_mode == "conditional" else c
         return {
             "e": np.clip(err / self.scale, -c, c),
-            "e_int": np.clip(self._int / self.scale, -c, c),
+            "e_int": np.clip(self._int / self.scale, -int_clip, int_clip),
             "e_diff": np.clip((err - oldest) / self.scale, -c, c),
             "dref": np.clip(self.dref_tau_ms * rate / self.scale, -c, c),
             "prev_action": np.clip(action[:6], -1.0, 1.0),

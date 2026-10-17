@@ -1,11 +1,12 @@
-"""Pick the r6 checkpoint after training.
+"""Pick the checkpoint after training.
 
 In-training roll4 scores choose regions. Semifinal is 15 episodes.
-Final is the 75-grid plus the 7 val episodes (the 15 semifinal episodes are
-kept, and the other 60 of the grid are run with val).
+Final is the grid rest plus every val episode (the 15 semifinal episodes
+are kept). Eight semifinalists go to the final.
 
-Order: full survival, then mean per-step score on survived episodes, then
-voltage-step RMS. A survival difference of one episode is a tie.
+Order is a transitive two-step rank. The top survival band is everyone
+within k of the best survival still in the pool; inside a band, mean
+per-step score then voltage-step RMS. Semifinal uses k=1, final uses k=3.
 Over-limit episodes do not count as survived.
 """
 from __future__ import annotations
@@ -16,7 +17,6 @@ import json
 import math
 import pickle
 import shutil
-from functools import cmp_to_key
 from pathlib import Path
 
 import numpy as np
@@ -51,19 +51,25 @@ def score_rows(rows: list[dict]) -> dict:
     }
 
 
-def _better(a: dict, b: dict) -> int:
-    """Negative when a should rank above b."""
-    if abs(int(a["survived"]) - int(b["survived"])) > 1:
-        return -1 if a["survived"] > b["survived"] else 1
-    if abs(float(a["mean_step_score"]) - float(b["mean_step_score"])) > 1e-6:
-        return -1 if a["mean_step_score"] > b["mean_step_score"] else 1
-    if abs(float(a["volt_du_rms"]) - float(b["volt_du_rms"])) > 1e-9:
-        return -1 if a["volt_du_rms"] < b["volt_du_rms"] else 1
-    return 0
+def _inside_band(records: list[dict]) -> list[dict]:
+    """Score, then voltage-step RMS, then name. Higher score and lower RMS win."""
+    return sorted(records, key=lambda row: (
+        -float(row["mean_step_score"]),
+        float(row["volt_du_rms"]),
+        str(row.get("checkpoint") or ""),
+    ))
 
 
-def rank_records(records: list[dict]) -> list[dict]:
-    ordered = sorted(records, key=cmp_to_key(_better))
+def rank_records(records: list[dict], k: int = 1) -> list[dict]:
+    """Transitive bands: survival within k of the current best, then score."""
+    remaining = [dict(row) for row in records]
+    ordered = []
+    while remaining:
+        best = max(int(row["survived"]) for row in remaining)
+        band = [row for row in remaining if int(row["survived"]) >= best - int(k)]
+        rest = [row for row in remaining if int(row["survived"]) < best - int(k)]
+        ordered.extend(_inside_band(band))
+        remaining = rest
     for index, row in enumerate(ordered):
         row["rank"] = index
     return ordered
@@ -199,7 +205,7 @@ def _group(rows: list[dict], splits: set[str] | None = None) -> dict[str, list[d
     return grouped
 
 
-def rank_jsonl(path: Path, splits: set[str] | None = None) -> list[dict]:
+def rank_jsonl(path: Path, splits: set[str] | None = None, k: int = 1) -> list[dict]:
     records = []
     for name, rows in _group(_load_jsonl(path), splits).items():
         if not name:
@@ -209,7 +215,7 @@ def rank_jsonl(path: Path, splits: set[str] | None = None) -> list[dict]:
         iteration = _finite(rows[0].get("iteration"))
         stats["iteration"] = None if iteration is None else int(iteration)
         records.append(stats)
-    return rank_records(records)
+    return rank_records(records, k=k)
 
 
 def _write_rank(path: Path, ranked: list[dict]) -> None:
@@ -236,7 +242,9 @@ def main(argv=None) -> int:
     parser.add_argument("--run-dir", required=True)
     parser.add_argument("--endpoints", default="127.0.0.1:5620-5651,127.0.0.1:5660-5663")
     parser.add_argument("--regions", type=int, default=12)
-    parser.add_argument("--finalists", type=int, default=6)
+    parser.add_argument("--finalists", type=int, default=8)
+    parser.add_argument("--semi-k", type=int, default=1)
+    parser.add_argument("--final-k", type=int, default=3)
     parser.add_argument("--stage", default="all", choices=["candidates", "semi", "final", "all"])
     args = parser.parse_args(argv)
 
@@ -260,7 +268,7 @@ def main(argv=None) -> int:
     cfg = _cfg(run_dir)
     if stage in ("semi", "all"):
         _run_sweep(cfg, candidates, ["semi15"], endpoints, out / "semi")
-        semi_ranked = rank_jsonl(out / "semi" / "episodes.jsonl", {"semi15"})
+        semi_ranked = rank_jsonl(out / "semi" / "episodes.jsonl", {"semi15"}, k=int(args.semi_k))
         _write_rank(out / "semi_ranked.json", semi_ranked)
         print("semi best", semi_ranked[0] if semi_ranked else None, flush=True)
     else:
@@ -291,10 +299,10 @@ def main(argv=None) -> int:
     names = {path.name for path in final_paths}
     final_rows = [row for row in combined if row.get("ckpt") in names
                   and row.get("split") in {"semi15", "grid_rest", "val"}]
-    (out / "final82.jsonl").write_text(
+    (out / "final_joined.jsonl").write_text(
         "".join(json.dumps(row, ensure_ascii=False, default=str) + "\n" for row in final_rows),
         encoding="utf-8")
-    final_ranked = rank_jsonl(out / "final82.jsonl")
+    final_ranked = rank_jsonl(out / "final_joined.jsonl", k=int(args.final_k))
     _write_rank(out / "final_ranked.json", final_ranked)
     best = dict(final_ranked[0])
     best["path"] = str(by_name.get(best["checkpoint"], ""))

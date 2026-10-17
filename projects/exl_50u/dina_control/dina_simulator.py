@@ -281,8 +281,8 @@ class DinaSimulator(_GymBase):
         if self.obs_version == "v2":
             self.observation_dim = obs_dim(self.obs_blocks, pf34=self.pf34_enabled)
         elif self.obs_version == "v3":
-            # 20-d policy observation plus the critic-only block. The policy
-            # trunk slices the first 20 entries and ignores the rest.
+            # 24-d policy observation plus the critic-only block. The policy
+            # trunk slices the first 24 entries and ignores the rest.
             self.observation_dim = OBS_WITH_CRITIC_DIM
         else:
             self.observation_dim = 8
@@ -753,6 +753,8 @@ class DinaSimulator(_GymBase):
             )
             if self.target_params.mode in ("table", "fixed"):
                 self.target_params = None
+            elif self.target_params.mode == "table_14079_shape":
+                return
             elif self.target_params.mode == "anchored_random":
                 apply_ramp_limits(self.target_params, self.target_rand)
             return
@@ -845,13 +847,13 @@ class DinaSimulator(_GymBase):
         if self.obs_version == "v3":
             err = tracking_error(target, delayed)
             coils = self._coil_current(raw if isinstance(raw, dict) else {})
+            prev = box_normalized(self._last_total_volts, ACTION_MIN, ACTION_MAX)
             if self._err_fresh:
                 self._err_obs.reset(err)
                 self._ipf0 = np.array(coils, copy=True)
                 self._err_fresh = False
             else:
-                self._err_obs.update(err)
-            prev = box_normalized(self._last_total_volts, ACTION_MIN, ACTION_MAX)
+                self._err_obs.update(err, prev)
             # Coils in the plant vector are delayed and noised with the measurements.
             # The critic below keeps the raw currents.
             delayed_coils = vec[4:15] if vec.size >= 15 else coils

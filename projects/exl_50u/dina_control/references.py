@@ -16,6 +16,9 @@ from typing import Iterable, Sequence
 
 import numpy as np
 
+# Lowest kappa the sampler may ask for. Precheck may raise this to 1.45.
+KAPPA_FLOOR_DEFAULT = 1.30
+
 TARGET_KEYS = ("Ip", "Rmin", "Rmax", "kappa")
 TRAIN_SHOTS = (14488, 14793, 14794)
 EVAL_SHOT = 14795
@@ -236,6 +239,8 @@ class ReferenceBook:
             return two_phase_target(params, time_ms)
         if params is not None and params.mode == TABLE_VARIANT_MODE:
             return table_variant_target(params, time_ms)
+        if params is not None and getattr(params, "mode", "") == TABLE_14079_SHAPE_MODE:
+            return ka500_with_14079_shape(time_ms)
         if params is not None and params.mode == "anchored_random":
             return anchored_target(params, time_ms)
         if params is not None and params.mode == "own_experiment":
@@ -352,6 +357,7 @@ class TargetSampler:
 
 TWO_PHASE_MODE = "two_phase"
 TABLE_VARIANT_MODE = "table_variant"
+TABLE_14079_SHAPE_MODE = "table_14079_shape"
 SHAPE_NOMINAL = (0.31, 1.25, 1.9)
 # Sampling center of kappa is the midpoint of 1.3–1.9. Level windows are decided.
 KAPPA_LEVEL_BOUNDS = ((1.50, 1.70), (1.40, 1.80), (1.30, 1.90))
@@ -443,6 +449,19 @@ def two_phase_target(params: TwoPhaseParams, t_ms: float) -> np.ndarray:
     return np.array([ip, *shape], dtype=np.float64)
 
 
+def kappa_floor() -> float:
+    """Training lower bound. DINA_KAPPA_FLOOR overrides the default 1.3."""
+    raw = os.environ.get("DINA_KAPPA_FLOOR", "").strip()
+    if not raw:
+        return float(KAPPA_FLOOR_DEFAULT)
+    return float(raw)
+
+
+def apply_kappa_floor(bounds) -> tuple[float, float]:
+    lo, hi = float(bounds[0]), float(bounds[1])
+    return max(lo, kappa_floor()), hi
+
+
 def kappa_bounds_for_frac(frac: float) -> tuple[float, float]:
     """Decided kappa window for a curriculum shape_frac (0.3 / 0.6 / 1.0)."""
     frac = float(frac)
@@ -461,16 +480,23 @@ def sample_shape(rng: np.random.Generator, frac: float, kappa_range=None) -> tup
         lo_l = nominal + (lo - nominal) * float(frac)
         hi_l = nominal + (hi - nominal) * float(frac)
         shape.append(float(rng.uniform(min(lo_l, hi_l), max(lo_l, hi_l))))
-    bounds = tuple(kappa_range) if kappa_range is not None else kappa_bounds_for_frac(frac)
+    bounds = apply_kappa_floor(
+        tuple(kappa_range) if kappa_range is not None else kappa_bounds_for_frac(frac))
     shape.append(float(rng.uniform(float(bounds[0]), float(bounds[1]))))
     return tuple(shape)
 
 
 def table_variant_values(ip_flat_kA: float, kappa_flat: float) -> np.ndarray:
-    """500 kA table with flat Ip and flat kappa replaced; corners scale by the same ratios."""
+    """500 kA table. Ip scales. Kappa changes only on the 750–1180 ms anchors.
+
+    700 ms and earlier, and the 1200 ms corner, keep the table's own kappa
+    (1.5, or 0 at 500 ms). The flat anchors are replaced, not scaled.
+    """
     values = np.array(KA500_VALUES, dtype=float, copy=True)
     values[:, 0] *= float(ip_flat_kA) / 500.0
-    values[:, 3] *= float(kappa_flat) / 1.9
+    for index, time_ms in enumerate(KA500_ANCHORS_MS):
+        if 750.0 - 1e-6 <= float(time_ms) <= 1180.0 + 1e-6:
+            values[index, 3] = float(kappa_flat)
     return values
 
 
@@ -479,6 +505,13 @@ def table_variant_slope(ip_flat_kA: float) -> float:
     ip = KA500_VALUES[:, 0] * (float(ip_flat_kA) / 500.0)
     dt = np.diff(KA500_ANCHORS_MS)
     return float(np.max(np.abs(np.diff(ip) / dt)))
+
+
+def ka500_with_14079_shape(time_ms: float) -> np.ndarray:
+    """14795 device uses the 500 kA Ip table and the 14079 table's shape."""
+    ip = ka500_target(time_ms)
+    shape = ka400_14079_target(time_ms)
+    return np.array([ip[0], shape[1], shape[2], shape[3]], dtype=np.float64)
 
 
 def table_variant_target(params, time_ms: float) -> np.ndarray:
@@ -556,7 +589,8 @@ class TwoPhaseSampler:
         anchor = tuple(float(v) for v in anchor)
         lo_s, hi_s = (500.0 * float(v) for v in level_spec["ip_scale"])
         frac = float(level_spec["shape_frac"])
-        kappa_range = tuple(level_spec.get("kappa_range") or kappa_bounds_for_frac(frac))
+        kappa_range = apply_kappa_floor(
+            tuple(level_spec.get("kappa_range") or kappa_bounds_for_frac(frac)))
         if mode == TABLE_VARIANT_MODE:
             return TableVariantParams(
                 t0_ms=float(t0_ms), anchor=anchor,

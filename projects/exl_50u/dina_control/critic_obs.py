@@ -1,4 +1,4 @@
-"""Critic-only block appended after the 20-d v3 policy observation.
+"""Critic-only block appended after the 24-d v3 policy observation.
 
 The policy reads ``obs[..., :POLICY_DIM]`` and never sees this block. Scales
 are the constants below plus ``ipf_scale_A`` and v3 ``err_scale`` already in

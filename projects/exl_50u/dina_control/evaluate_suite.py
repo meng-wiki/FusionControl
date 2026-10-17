@@ -50,6 +50,10 @@ VAL_SUITE = tuple(
         _two_phase_spec(EVAL_SHOT, 500.0, GRID_SHAPES[2], 700),
         {"shot": EVAL_SHOT, "target_mode": "own_experiment", "start_ms": 700,
          "max_steps": steps_to_cutoff(700), "eval_seeds": (0,), "in_dist": True},
+        # 14795 device, shape taken from the 14079 table. Ip stays the 500 kA table.
+        {"shot": EVAL_SHOT, "target_mode": "table_14079_shape", "start_ms": 700,
+         "max_steps": steps_to_cutoff(700), "eval_seeds": (0,), "apply_noise": False,
+         "in_dist": True},
     ]
 )
 
@@ -283,7 +287,7 @@ def _grid_rest_specs(shot: int) -> list[dict]:
 
 def _override_for(spec: dict) -> dict | None:
     mode = spec.get("target_mode", "table")
-    if mode in ("table", "fixed"):
+    if mode in ("table", "fixed", "table_14079_shape"):
         return {"mode": mode}
     if mode == "own_experiment":
         return {"mode": "own_experiment"}
