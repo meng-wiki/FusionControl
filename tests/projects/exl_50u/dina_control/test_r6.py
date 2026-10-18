@@ -237,10 +237,11 @@ class TestR7ConditionalIntegral(unittest.TestCase):
         self.assertAlmostEqual(eo._int[1], 0.0)
         for _ in range(400):
             eo.update([25.0, 0, 0, 0], volt_norm=np.zeros(6))
-        self.assertAlmostEqual(eo.blocks(np.zeros(4), np.zeros(6))["e_int"][0], 3.0)
+        self.assertAlmostEqual(
+            eo.blocks(np.zeros(4), np.zeros(6))["e_int"][0], float(scales["int_clip"]))
         packed = eo.compose(np.zeros(4), np.zeros(6), rmin_m=0.313)
         self.assertEqual(packed.shape, (25,))
-        self.assertAlmostEqual(float(packed[20]), 3.0)
+        self.assertAlmostEqual(float(packed[20]), float(scales["int_clip"]))
         self.assertAlmostEqual(float(packed[24]), (0.313 - 0.273) / 0.020)
         eo.reset([25.0, 0, 0, 0])
         np.testing.assert_array_equal(eo._int, np.zeros(4))

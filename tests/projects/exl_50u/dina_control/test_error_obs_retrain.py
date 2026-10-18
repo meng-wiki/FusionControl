@@ -175,7 +175,7 @@ class TestTrueIntegral(unittest.TestCase):
 
     def test_state_is_clipped_and_can_unwind(self):
         scales = load_v3_scales()
-        limit = 3.0 * float(scales["err_scale"][0])
+        limit = float(scales["int_clip"]) * float(scales["err_scale"][0])
         eo = ErrorObservation(scales)
         eo.reset([0.0, 0, 0, 0])
         # An error past 2 scales is paused, so a huge step does not move the state.
@@ -184,10 +184,10 @@ class TestTrueIntegral(unittest.TestCase):
         for _ in range(200):
             eo.update([50.0, 0, 0, 0], volt_norm=np.zeros(6))
         self.assertAlmostEqual(eo._int[0], limit)
-        self.assertEqual(eo.blocks(np.zeros(4), np.zeros(6))["e_int"][0], 3.0)
+        self.assertEqual(eo.blocks(np.zeros(4), np.zeros(6))["e_int"][0], float(scales["int_clip"]))
         eo.update([-25.0, 0, 0, 0], volt_norm=np.zeros(6))
         self.assertAlmostEqual(eo._int[0], limit - 0.25)
-        self.assertLess(eo.blocks(np.zeros(4), np.zeros(6))["e_int"][0], 3.0)
+        self.assertLess(eo.blocks(np.zeros(4), np.zeros(6))["e_int"][0], float(scales["int_clip"]))
 
     def test_leaky_mode_is_not_the_policy_default(self):
         scales = dict(load_v3_scales())
