@@ -17,13 +17,13 @@
     "clip": 5.0,
     "tau_int_ms": 100.0,
     "int_mode": "conditional",
-    "int_clip": 3.0,
+    "int_clip": 5.0,
     "pause_err_scales": 2.0,
     "pause_volt_frac": 0.98,
     "tau_leak_ms": 1000.0,
     "diff_ms": 5,
     "dref_tau_ms": 50.0,
-    "note": "v3 误差观测的固定缩放（Ip kA、Rmin m、Rmax m、κ），训练前写定，不从数据拟合。int_mode=conditional 时 e_int 是不泄漏的条件积分：T_I=100 ms，状态截断在 ±3 个尺度，|误差|>2 个尺度的那一路、或任一路电压到范围 98% 时这一步不累加。int_mode=integral 是旧的泄漏真积分，r7 不用。没有 int_mode 的旧配置仍按一阶低通。calib_obs_scale.py 不改写这一项。"
+    "note": "v3 误差观测的固定缩放（Ip kA、Rmin m、Rmax m、κ），训练前写定，不从数据拟合。int_mode=conditional 时 e_int 是不泄漏的条件积分：T_I=100 ms，状态截断在 ±5 个尺度，|误差|>2 个尺度的那一路、或任一路电压到范围 98% 时这一步不累加。int_mode=integral 是旧的泄漏真积分，r7 不用。没有 int_mode 的旧配置仍按一阶低通。calib_obs_scale.py 不改写这一项。"
   },
   "note": "各路 |I_PF| 的 99 分位数，由 calib_obs_scale.py 写入。PF3/PF4 两项来自 2026-10-08 的 M0（probes.py，ipf_p99_pf34_on）：v1 教师在 14488、14793、14794、14795 上各 200 步、PF3/PF4 接通且电压为 0 V 时的感应电流 99 分位数（此前单炮 14795 为 2073.1 / 2080.0 A）。"
 }

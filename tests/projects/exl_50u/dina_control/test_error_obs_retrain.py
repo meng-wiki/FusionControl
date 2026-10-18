@@ -181,7 +181,7 @@ class TestTrueIntegral(unittest.TestCase):
         # An error past 2 scales is paused, so a huge step does not move the state.
         eo.update([1.0e6, 0, 0, 0], volt_norm=np.zeros(6))
         self.assertEqual(eo._int[0], 0.0)
-        for _ in range(200):
+        for _ in range(400):
             eo.update([50.0, 0, 0, 0], volt_norm=np.zeros(6))
         self.assertAlmostEqual(eo._int[0], limit)
         self.assertEqual(eo.blocks(np.zeros(4), np.zeros(6))["e_int"][0], float(scales["int_clip"]))

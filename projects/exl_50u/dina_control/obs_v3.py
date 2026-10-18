@@ -11,8 +11,9 @@ Blocks, each clipped:
                 Delayed 4 ms with 1% relative noise, same as the other measurements.
                 The critic still sees the raw coil currents, without that noise.
     e_int    4  conditional integral of the same error. Integration time 100 ms,
-                no leak, state clipped to ±int_clip scales (3 unless a precheck
-                raises it to 5), cleared at episode start. A channel pauses when
+                no leak, state clipped to ±int_clip scales (obs_scales.json is 5
+                after the r8 precheck; a missing key still falls back to 3),
+                cleared at episode start. A channel pauses when
                 its |error| exceeds 2 scales. Every channel pauses when any
                 voltage is at 98% of its box. Absolute targets are not in this vector.
     wall     1  (measured Rmin − limiter) / 0.020 m, clipped to 0–5. The
