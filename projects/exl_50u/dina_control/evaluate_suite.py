@@ -6,6 +6,7 @@ Every episode runs to CUTOFF_MS and is summarized separately for the ramp
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -108,6 +109,134 @@ def _volt_du_rms(rows) -> float:
     return float(np.sqrt(np.mean(delta ** 2)))
 
 
+def _info_channel(info, key: str, index: int) -> float:
+    values = list(info.get(key) or [])
+    if len(values) <= index:
+        return float("nan")
+    try:
+        return float(values[index])
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def _info_flag(info, key: str, index: int) -> bool:
+    values = list(info.get(key) or [])
+    if len(values) <= index:
+        return False
+    return bool(values[index])
+
+
+def _trace_extras(rows, failed: bool = False, over_limit: bool = False,
+                  disrupt: float | None = None) -> dict:
+    """Wall contact, integral state, death segment, and kappa overshoot."""
+    from .references import T_FLAT_MS
+    from .wall import WALL_LEAVE_WINDOW_MS
+
+    nan = float("nan")
+    rows = list(rows or [])
+    if not rows:
+        return {
+            "flat_wall_frac": nan, "kappa_overshoot": nan, "wall_leave_ms": None,
+            "disrupt_within_30ms": 0, "death_segment": "",
+            "int_ip_sat_flat": nan, "int_pause_flat": nan, "int_ip_mean_flat": nan,
+        }
+    time_ms = np.array([_finite(row.get("time_ms"), nan) for row in rows])
+    failure = np.array([bool(row.get("failure")) for row in rows])
+    alive = ~failure
+    if failure.any():
+        alive[int(np.argmax(failure)):] = False
+    flat = alive & np.isfinite(time_ms) & (time_ms >= T_FLAT_MS)
+    contact = np.array([bool(row.get("wall_contact")) for row in rows])
+    on = np.array([bool(row.get("on_wall")) for row in rows])
+    kappa = np.array([_finite(row.get("kappa")) for row in rows])
+    kappa_ref = np.array([_finite(row.get("kappa_ref")) for row in rows])
+    overshoot = nan
+    if alive.any():
+        delta = kappa - kappa_ref
+        chosen = delta[alive & np.isfinite(delta)]
+        if chosen.size:
+            overshoot = float(np.max(chosen))
+    leave = None
+    seen = False
+    for mask_on, stamp in zip(on, time_ms):
+        if mask_on:
+            seen = True
+            continue
+        if seen and leave is None and np.isfinite(stamp):
+            leave = float(stamp)
+            break
+    within = 0
+    if failed and leave is not None and disrupt is not None:
+        dt = float(disrupt) - float(leave)
+        within = int(0.0 <= dt <= WALL_LEAVE_WINDOW_MS)
+    if over_limit:
+        segment = "overlimit"
+    elif not failed:
+        segment = "survived"
+    elif disrupt is None:
+        segment = ""
+    elif float(disrupt) < T_FLAT_MS:
+        segment = "ramp"
+    elif float(disrupt) < 1000.0:
+        segment = "flat_800_1000"
+    else:
+        segment = "flat_1000_1200"
+    sat = pause = mean_int = nan
+    if flat.any():
+        sat_flags = np.array([bool(row.get("int_at_clip_0")) for row in rows])
+        pause_flags = np.array([bool(row.get("int_paused_0")) for row in rows])
+        integrals = np.array([_finite(row.get("e_int_0")) for row in rows])
+        sat = float(np.mean(sat_flags[flat]))
+        pause = float(np.mean(pause_flags[flat]))
+        chosen_int = np.abs(integrals[flat & np.isfinite(integrals)])
+        mean_int = float(chosen_int.mean()) if chosen_int.size else nan
+    return {
+        "flat_wall_frac": float(np.mean(contact[flat])) if flat.any() else nan,
+        "kappa_overshoot": overshoot,
+        "wall_leave_ms": leave,
+        "disrupt_within_30ms": within,
+        "death_segment": segment,
+        "int_ip_sat_flat": sat,
+        "int_pause_flat": pause,
+        "int_ip_mean_flat": mean_int,
+    }
+
+
+def flat_ip_block_fraction(rows) -> float:
+    """Share of flat-top steps whose Ip integral is at the clip or paused."""
+    from .references import T_FLAT_MS
+
+    flat = []
+    for row in rows or []:
+        if row.get("failure"):
+            continue
+        phase = row.get("phase")
+        time_ms = row.get("time_ms")
+        try:
+            stamp = float(time_ms)
+        except (TypeError, ValueError):
+            stamp = float("nan")
+        on_flat = phase == "flat" or (phase in (None, "") and math.isfinite(stamp) and stamp >= T_FLAT_MS)
+        if on_flat:
+            flat.append(row)
+    if not flat:
+        return 0.0
+    blocked = 0
+    for row in flat:
+        if bool(row.get("int_at_clip_0")) or bool(row.get("int_paused_0")):
+            blocked += 1
+    return blocked / len(flat)
+
+
+def should_widen_integral(fraction: float, limit: float = 0.10) -> bool:
+    """Raise the integral clip to ±5 only when blocked flat steps exceed 10%."""
+    try:
+        number = float(fraction)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(number) and number > float(limit)
+
+
 def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) -> dict:
     """Episode metrics in physical units, split into ramp (< 800 ms) and flat (800-1200 ms).
 
@@ -204,6 +333,7 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
         "obs_delay_steps": int(rows[0].get("obs_delay_steps", 0) or 0),
         "current_overlimit": int(over_limit),
         "volt_du_rms": _volt_du_rms(rows),
+        **_trace_extras(rows, failed=failed, over_limit=over_limit, disrupt=disrupt),
         "shot": int(rows[0].get("shot", 0) or 0),
         "time_end_ms": end_ms,
         "catch_up": bool(rows[0].get("catch_up", False)),
@@ -376,6 +506,11 @@ def _roll_episode(simulator, action_fn, max_steps: int) -> list[dict]:
             "ip_scale": params.get("ip_scale"),
             "start_ms": int(info.get("start_ms", spec_start(info)) or 0),
             "phase": info.get("phase", ""),
+            "on_wall": bool(info.get("on_wall")),
+            "wall_contact": bool(info.get("wall_contact")),
+            "e_int_0": _info_channel(info, "e_int", 0),
+            "int_paused_0": _info_flag(info, "int_paused", 0),
+            "int_at_clip_0": _info_flag(info, "int_at_clip", 0),
             "catch_up": bool(params.get("catch_up", False)),
             "ip_800_target_kA": params.get("ip_800_kA"),
         }

@@ -27,7 +27,7 @@ PHASES = ("ramp", "flat")
 # policy; obs_version/obs_blocks/apply_obs_delay are passed separately.
 EVAL_SIM_KEYS = ("residual", "pf34_enabled", "pf34_res_ohm", "dref_tau_ms",
                  "init_cs_volt", "obs_delay_steps", "action_operators",
-                 "action_bias", "cutoff_ms", "int_mode", "tau_int_ms",
+                 "action_bias", "cutoff_ms", "int_mode", "int_clip", "tau_int_ms",
                  "tau_leak_ms")
 
 
@@ -51,6 +51,7 @@ class DinaTrainCallback(RLlibCallback):
         restore_gated_state(self.gated, os.environ.get("DINA_CURRICULUM_RESUME", "").strip())
 
     def on_algorithm_init(self, *, algorithm, **kwargs):
+        install_clip_fraction_stat()
         bc_path = str(_env_config(algorithm).get("init_from_bc") or "").strip()
         if bc_path:
             # BC student already carries the coupled CS/PF prior; do not move its mean.
@@ -517,7 +518,7 @@ def _append_diagnostics(algorithm, result: dict, iteration: int) -> None:
         "policy_loss": _learner_stat(result, "policy_loss"),
         "vf_loss": _learner_stat(result, "vf_loss"),
         "grad_gnorm": _metric(result, "info/learner/default_policy/learner_stats/grad_gnorm"),
-        "clip_frac": float("nan"),
+        "clip_frac": _learner_stat(result, "clip_frac"),
         "temporal_coeff": temporal_coeff,
         "temporal_penalty": temporal_penalty,
         "smooth_penalty": smooth_penalty,
@@ -543,6 +544,16 @@ def _append_diagnostics(algorithm, result: dict, iteration: int) -> None:
         "du_rms": _mean_metric(result, "du_rms"),
         "sat_mean": float(np.mean(finite_sat)) if finite_sat else float("nan"),
         "coil_util_max": float(np.max(finite_coil)) if finite_coil else float("nan"),
+        "int_ip_mean_flat": _mean_metric(result, "int_ip_mean_flat"),
+        "int_ip_sat_flat": _mean_metric(result, "int_ip_sat_flat"),
+        "int_pause_flat": _mean_metric(result, "int_pause_flat"),
+        "flat_wall_frac": _mean_metric(result, "flat_wall_frac"),
+        "kappa_overshoot": _mean_metric(result, "kappa_overshoot"),
+        "wall_leave_ms": _mean_metric(result, "wall_leave_ms"),
+        "wall_leave_disrupt": _mean_metric(result, "wall_leave_disrupt"),
+        "death_ramp": _mean_metric(result, "death_ramp"),
+        "death_flat_early": _mean_metric(result, "death_flat_early"),
+        "death_flat_late": _mean_metric(result, "death_flat_late"),
     }
     for index, value in enumerate(stds):
         row[f"std_{index}"] = value
@@ -590,6 +601,7 @@ def absorb_step_metrics(episode) -> None:
         data["current_overlimit"] = 1.0
     _absorb_voltage(data, info)
     _absorb_kappa_bucket(data, info, phase)
+    _absorb_r8(data, info, phase)
     data["ip_end_kA"] = float(info.get("Ip", data.get("ip_end_kA", float("nan"))) or 0.0) / 1000.0
     data["disrupted"] = 1.0 if info.get("failure") else 0.0
     if "replayed" in info:
@@ -599,6 +611,79 @@ def absorb_step_metrics(episode) -> None:
     data["target_mode"] = str(params.get("mode") or data.get("target_mode") or "table")
     scale = params.get("ip_scale")
     data["ip_scale"] = None if scale is None else float(scale)
+
+
+def _absorb_r8(data: dict, info: dict, phase) -> None:
+    """Integral state, wall contact, kappa overshoot, and the leave-wall time."""
+    time_ms = float(info.get("time_ms") or 0.0)
+    if math.isfinite(time_ms):
+        data["end_ms"] = time_ms
+    if info.get("on_wall"):
+        data["was_on_wall"] = 1.0
+        data["on_wall"] = 1.0
+    elif data.get("was_on_wall") and data.get("on_wall") and data.get("wall_leave_ms") is None:
+        data["on_wall"] = 0.0
+        data["wall_leave_ms"] = time_ms
+    alive = not info.get("failure")
+    if phase == "flat" and alive:
+        data["flat_n"] = int(data.get("flat_n", 0)) + 1
+        if info.get("wall_contact"):
+            data["flat_wall_n"] = int(data.get("flat_wall_n", 0)) + 1
+        e_int = list(info.get("e_int") or [])
+        paused = list(info.get("int_paused") or [])
+        at_clip = list(info.get("int_at_clip") or [])
+        if e_int:
+            data["int_abs_sum"] = float(data.get("int_abs_sum", 0.0)) + abs(float(e_int[0]))
+            data["int_n"] = int(data.get("int_n", 0)) + 1
+        if at_clip and bool(at_clip[0]):
+            data["int_sat_n"] = int(data.get("int_sat_n", 0)) + 1
+        if paused and bool(paused[0]):
+            data["int_pause_n"] = int(data.get("int_pause_n", 0)) + 1
+    if alive and info.get("kappa_meas") is not None and info.get("kappa_ref") is not None:
+        try:
+            over = float(info["kappa_meas"]) - float(info["kappa_ref"])
+        except (TypeError, ValueError):
+            over = float("nan")
+        if math.isfinite(over):
+            prev = data.get("kappa_overshoot")
+            data["kappa_overshoot"] = over if prev is None else max(float(prev), over)
+
+
+def _commit_r8(episode, data: dict) -> None:
+    from .wall import WALL_LEAVE_WINDOW_MS
+
+    flat_n = int(data.get("flat_n", 0))
+    if flat_n > 0:
+        episode.custom_metrics["flat_wall_frac"] = float(data.get("flat_wall_n", 0)) / flat_n
+        episode.custom_metrics["int_ip_sat_flat"] = float(data.get("int_sat_n", 0)) / flat_n
+        episode.custom_metrics["int_pause_flat"] = float(data.get("int_pause_n", 0)) / flat_n
+    int_n = int(data.get("int_n", 0))
+    if int_n > 0:
+        episode.custom_metrics["int_ip_mean_flat"] = float(data.get("int_abs_sum", 0.0)) / int_n
+    if data.get("kappa_overshoot") is not None:
+        episode.custom_metrics["kappa_overshoot"] = float(data["kappa_overshoot"])
+    if data.get("wall_leave_ms") is not None:
+        episode.custom_metrics["wall_leave_ms"] = float(data["wall_leave_ms"])
+    leave = data.get("wall_leave_ms")
+    disrupted = float(data.get("disrupted", 0.0)) >= 0.5
+    if disrupted and leave is not None:
+        dt = float(data.get("end_ms", leave)) - float(leave)
+        episode.custom_metrics["wall_leave_disrupt"] = float(0.0 <= dt <= WALL_LEAVE_WINDOW_MS)
+    else:
+        episode.custom_metrics["wall_leave_disrupt"] = 0.0
+    end_ms = float(data.get("end_ms", float("nan")))
+    over = float(data.get("current_overlimit", 0.0)) >= 0.5
+    ramp = flat_early = flat_late = 0.0
+    if disrupted and not over and math.isfinite(end_ms):
+        if end_ms < 800.0:
+            ramp = 1.0
+        elif end_ms < 1000.0:
+            flat_early = 1.0
+        else:
+            flat_late = 1.0
+    episode.custom_metrics["death_ramp"] = ramp
+    episode.custom_metrics["death_flat_early"] = flat_early
+    episode.custom_metrics["death_flat_late"] = flat_late
 
 
 def commit_group_metrics(episode) -> None:
@@ -685,6 +770,7 @@ def commit_group_metrics(episode) -> None:
             if count > 0:
                 episode.custom_metrics[f"err_kappa_{phase}_{bucket}"] = (
                     float(data.get(f"{key}_sum", 0.0)) / count)
+    _commit_r8(episode, data)
 
 
 def commit_rel_err(episode) -> None:
@@ -1191,6 +1277,53 @@ def _as_float(value, default):
         return float(value)
     except (TypeError, ValueError):
         return default
+
+
+def install_clip_fraction_stat() -> None:
+    """Record the PPO ratio-clip fraction. The loss itself is unchanged."""
+    try:
+        import torch
+        from ray.rllib.algorithms.ppo.ppo_torch_policy import PPOTorchPolicy
+        from ray.rllib.policy.sample_batch import SampleBatch
+    except Exception:
+        return
+    if getattr(PPOTorchPolicy, "_dina_clip_wrapped", False):
+        return
+    original_loss = PPOTorchPolicy.loss
+    original_stats = PPOTorchPolicy.stats_fn
+
+    def loss(self, model, dist_class, train_batch):
+        total = original_loss(self, model, dist_class, train_batch)
+        try:
+            logits, _state = model(train_batch)
+            dist = dist_class(logits, model)
+            ratio = torch.exp(
+                dist.logp(train_batch[SampleBatch.ACTIONS])
+                - train_batch[SampleBatch.ACTION_LOGP])
+            clip = float(self.config["clip_param"])
+            frac = torch.mean((torch.abs(ratio - 1.0) > clip).float())
+            model.tower_stats["clip_frac"] = frac
+        except Exception:
+            pass
+        return total
+
+    def stats_fn(self, train_batch):
+        stats = original_stats(self, train_batch)
+        try:
+            values = self.get_tower_stats("clip_frac")
+            if values:
+                stacked = torch.stack([
+                    item if torch.is_tensor(item) else torch.as_tensor(item) for item in values
+                ])
+                number = float(torch.mean(stacked).detach().cpu())
+                stats["clip_frac"] = number
+        except Exception:
+            pass
+        return stats
+
+    PPOTorchPolicy.loss = loss
+    PPOTorchPolicy.stats_fn = stats_fn
+    PPOTorchPolicy._dina_clip_wrapped = True
 
 
 __all__ = [

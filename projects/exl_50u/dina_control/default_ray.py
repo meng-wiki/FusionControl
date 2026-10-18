@@ -594,6 +594,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     from .obs_v3 import load_v3_scales
     v3_scales = load_v3_scales()
     simulator.int_mode = str(v3_scales.get("int_mode") or "lowpass")
+    simulator.int_clip = float(v3_scales.get("int_clip") or 3.0)
     simulator.tau_int_ms = float(v3_scales.get("tau_int_ms", 50.0))
     leak_ms = v3_scales.get("tau_leak_ms")
     simulator.tau_leak_ms = None if leak_ms in (None, "") else float(leak_ms)
@@ -752,7 +753,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
         from .asymmetric_critic import CUSTOM_MODEL_NAME, ensure_registered, smooth_config
         from .critic_obs import POLICY_DIM, VF_HIDDENS
         ensure_registered()
-        # Policy trunk stays 64×64 tanh on the first 24 dims. The value trunk
+        # Policy trunk stays 64×64 tanh on the policy dims. The value trunk
         # is a separate 128×128 tanh net on the full observation.
         model.custom_model = CUSTOM_MODEL_NAME
         model.custom_model_config = {
@@ -816,6 +817,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
             "pf34_enabled": pf34,
             "action_bias": dict(simulator.action_bias),
             "int_mode": simulator.int_mode,
+            "int_clip": simulator.int_clip,
             "tau_int_ms": simulator.tau_int_ms,
             "tau_leak_ms": simulator.tau_leak_ms,
         }

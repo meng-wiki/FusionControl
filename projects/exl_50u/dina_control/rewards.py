@@ -17,14 +17,17 @@ from .references import TARGET_KEYS
 # Ip, Rmin, Rmax, kappa. Kappa weight is 1.0, same as Rmax, below Ip.
 REWARD_WEIGHTS = (1.5, 1.0, 1.0, 1.0)
 # Rmax is scored in metres (absolute=True): full near 0.01 m, narrow bad
-# 0.05 m, wide bad 0.12 m. Kappa is asymmetric: the high side is "bad" at
-# 5% and the low side at 10%. Other channels stay relative.
+# 0.05 m, wide bad 0.12 m. Kappa is asymmetric and depends on the phase.
+# The high side is "bad" at 10% on the ramp and at 5% on the flat top.
+# The low side stays at 10%. SOFTPLUS[3] is the flat-top spec.
 SOFTPLUS = (
     {"good": 0.0, "bad": 0.06, "wide_bad": 0.25},
     {"good": 0.001, "bad": 0.1},
     {"good": 0.01, "bad": 0.05, "wide_bad": 0.12, "absolute": True},
     {"good": 0.005, "bad": 0.10, "bad_high": 0.05, "bad_low": 0.10},
 )
+KAPPA_FLAT = SOFTPLUS[3]
+KAPPA_RAMP = {"good": 0.005, "bad": 0.10, "bad_high": 0.10, "bad_low": 0.10}
 TERMINAL_PENALTY = -1000.0
 REWARD_SCALE = 100.0
 _EPS = 1e-10
@@ -142,11 +145,31 @@ def tracking_channel_errors(measurement, target) -> np.ndarray:
     return out
 
 
-def compute_tracking_reward(measurement, target) -> float:
-    """Softplus + smooth-max, scaled to 100. Rmax uses metres, kappa is asymmetric."""
+def kappa_spec(phase: str | None) -> dict:
+    """Ramp high side is bad at 10%. Flat-top high side is bad at 5%."""
+    if str(phase or "flat") == "ramp":
+        return KAPPA_RAMP
+    return KAPPA_FLAT
+
+
+def compute_tracking_reward(measurement, target, phase: str | None = "flat",
+                            apply_wall: bool = True, shot=None) -> float:
+    """Softplus + smooth-max, scaled to 100. Rmax uses metres.
+
+    Kappa's high side follows the phase. On the flat top, a target Rmin at
+    least 0.293 m with a true Rmin inside 0.277 m multiplies the score by 0.7.
+    """
+    from .wall import WALL_SCORE_FACTOR, flat_wall_contact
+
     errors = tracking_channel_errors(measurement, target)
-    parts = [channel_score(errors[i], SOFTPLUS[i]) for i in range(4)]
-    return float(_smooth_max(parts, REWARD_WEIGHTS, alpha=-1.0) * REWARD_SCALE)
+    specs = (SOFTPLUS[0], SOFTPLUS[1], SOFTPLUS[2], kappa_spec(phase))
+    parts = [channel_score(errors[i], specs[i]) for i in range(4)]
+    score = float(_smooth_max(parts, REWARD_WEIGHTS, alpha=-1.0) * REWARD_SCALE)
+    meas = _as_vector(measurement)
+    ref = _as_vector(target)
+    if apply_wall and flat_wall_contact(phase, meas[1], ref[1], shot):
+        score *= WALL_SCORE_FACTOR
+    return score
 
 
 class DinaTrackingReward:
@@ -162,4 +185,7 @@ class DinaTrackingReward:
                  terminated: bool = False, **kwargs) -> float:
         if terminated:
             return float(self.terminal_reward)
-        return compute_tracking_reward(observation, target)
+        return compute_tracking_reward(
+            observation, target, phase=kwargs.get("phase"),
+            apply_wall=bool(kwargs.get("apply_wall", True)),
+            shot=kwargs.get("shot"))

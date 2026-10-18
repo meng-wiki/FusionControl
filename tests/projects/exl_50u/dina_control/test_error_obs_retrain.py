@@ -84,7 +84,7 @@ class TestObsV3(unittest.TestCase):
         obs, _ = sim.reset()
         self.assertEqual(sim.observation_dim, OBS_WITH_CRITIC_DIM)
         self.assertEqual(obs.shape, (OBS_WITH_CRITIC_DIM,))
-        self.assertEqual(OBS_V3_DIM, 24)
+        self.assertEqual(OBS_V3_DIM, 25)
         self.assertEqual(obs[:OBS_V3_DIM].shape, (OBS_V3_DIM,))
 
     def test_no_target_leak_same_error_same_obs(self):
@@ -168,7 +168,7 @@ class TestTrueIntegral(unittest.TestCase):
             np.testing.assert_allclose(eo._int, expect_ip * np.sign(error) * scale, atol=1e-6)
             self.assertAlmostEqual(got[0], expect_ip, places=6)
         packed = eo.compose(np.zeros(4), np.zeros(6))
-        self.assertEqual(packed.shape, (24,))
+        self.assertEqual(packed.shape, (25,))
         np.testing.assert_allclose(packed[0:4], eo.blocks(np.zeros(4), np.zeros(6))["e"], atol=1e-6)
         np.testing.assert_allclose(packed[4:8], 0.0, atol=1e-6)
         np.testing.assert_allclose(packed[20:24], eo.blocks(np.zeros(4), np.zeros(6))["e_int"], atol=1e-6)

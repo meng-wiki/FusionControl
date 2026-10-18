@@ -281,8 +281,8 @@ class DinaSimulator(_GymBase):
         if self.obs_version == "v2":
             self.observation_dim = obs_dim(self.obs_blocks, pf34=self.pf34_enabled)
         elif self.obs_version == "v3":
-            # 24-d policy observation plus the critic-only block. The policy
-            # trunk slices the first 24 entries and ignores the rest.
+            # 25-d policy observation plus the critic-only block. The policy
+            # trunk slices the first 25 entries and ignores the rest.
             self.observation_dim = OBS_WITH_CRITIC_DIM
         else:
             self.observation_dim = 8
@@ -295,6 +295,8 @@ class DinaSimulator(_GymBase):
             scales["tau_leak_ms"] = float(cfg["tau_leak_ms"])
         if cfg.get("tau_int_ms") not in (None, ""):
             scales["tau_int_ms"] = float(cfg["tau_int_ms"])
+        if cfg.get("int_clip") not in (None, ""):
+            scales["int_clip"] = float(cfg["int_clip"])
         self._err_obs = ErrorObservation(scales) if self.obs_version == "v3" else None
         self._ipf0 = np.zeros(11, dtype=float)
         self._err_fresh = True
@@ -857,8 +859,10 @@ class DinaSimulator(_GymBase):
             # Coils in the plant vector are delayed and noised with the measurements.
             # The critic below keeps the raw currents.
             delayed_coils = vec[4:15] if vec.size >= 15 else coils
+            from .wall import wall_triple
             policy = self._err_obs.compose(
-                self._target_rate(time_ms), prev, pair_coil_obs(delayed_coils))
+                self._target_rate(time_ms), prev, pair_coil_obs(delayed_coils),
+                rmin_m=float(delayed[1]), wall_m=wall_triple(self.shot)[0])
             step = self.current_step if step_index is None else int(step_index)
             true_err = tracking_error(target, self.physical_measurement(
                 raw if isinstance(raw, dict) else {}))
@@ -1080,6 +1084,11 @@ class DinaSimulator(_GymBase):
         util = coil_utilization(coils)
         info["coil_util"] = [float(value) for value in util]
         info["coil_util_max"] = float(np.max(util)) if util.size else 0.0
+        if self._err_obs is not None:
+            packed = self._err_obs.blocks(np.zeros(4), np.zeros(6))["e_int"]
+            info["e_int"] = [float(value) for value in packed]
+            info["int_paused"] = [bool(value) for value in self._err_obs.last_paused]
+            info["int_at_clip"] = [bool(value) for value in self._err_obs.last_at_clip]
         return info
 
     def step(self, action: np.ndarray):
@@ -1106,13 +1115,20 @@ class DinaSimulator(_GymBase):
             info = self._step_info(result)
             info["failure"] = True
             info["reward_scaled"] = float(self.reward_fn.terminal_reward) * self.reward_scale
+            self._annotate_wall(info, self._meas_ka(result), phase_of(
+                float(result.get("time_ms", 0.0) or 0.0)))
             return last_obs, info["reward_scaled"], True, False, info
 
         obs = self._compose_obs(result, step_index=self.current_step + 1)
+        meas_now = self._meas_ka(result)
+        time_ms = float(result.get("time_ms", 0.0) or 0.0) if isinstance(result, dict) else 0.0
+        phase = phase_of(time_ms)
         reward = float(self.reward_fn(
-            observation=self._meas_ka(result),
+            observation=meas_now,
             target=self.target,
             action=norm,
+            phase=phase,
+            shot=self.shot,
         ))
         if not np.isfinite(reward):
             reward = 0.0
@@ -1126,6 +1142,7 @@ class DinaSimulator(_GymBase):
         info = self._step_info(result if isinstance(result, dict) else {})
         info["current_limit_factor"] = float(factor)
         info["current_overlimit"] = bool(over_limit)
+        self._annotate_wall(info, meas_now, phase)
         if over_limit:
             # Same penalty table as a disruption, counted separately. The short
             # episode still feeds the early-disruption curriculum gate.
@@ -1146,6 +1163,19 @@ class DinaSimulator(_GymBase):
         self._record_history(
             observation=obs, action=processed_action, reward=reward, info=info)
         return obs, float(reward) * self.reward_scale, False, truncated, info
+
+    def _annotate_wall(self, info: dict, meas: Dict[str, float], phase: str) -> None:
+        from .wall import flat_wall_contact, on_wall
+
+        target = info.get("target")
+        target_vec = np.asarray(target if target is not None else np.zeros(4), dtype=float).ravel()
+        rmin_target = float(target_vec[1]) if target_vec.size > 1 else float("nan")
+        kappa_target = float(target_vec[3]) if target_vec.size > 3 else float("nan")
+        info["on_wall"] = bool(on_wall(meas.get("Rmin"), self.shot))
+        info["wall_contact"] = bool(flat_wall_contact(
+            phase, meas.get("Rmin"), rmin_target, self.shot))
+        info["kappa_meas"] = float(meas.get("kappa", float("nan")))
+        info["kappa_ref"] = kappa_target
 
 
 def _register_asymmetric_critic() -> None:

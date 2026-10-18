@@ -25,6 +25,9 @@ COLUMNS = (
     "du_rms", "sat_mean",
     "coil_util_max", "std_0", "std_1", "std_2", "std_3", "std_4", "std_5",
     "roll_survive", "roll_score", "roll_kappa",
+    "int_ip_mean_flat", "int_ip_sat_flat", "int_pause_flat",
+    "flat_wall_frac", "kappa_overshoot", "wall_leave_ms", "wall_leave_disrupt",
+    "death_ramp", "death_flat_early", "death_flat_late",
 )
 
 
@@ -108,7 +111,7 @@ def draw_dashboard(run_dir, eval_rows: list[dict] | None = None) -> Path | None:
     x = _column(rows, "env_steps")
     if not np.isfinite(x).any():
         x = _column(rows, "iteration")
-    fig, axes = plt.subplots(3, 3, figsize=(14, 10), sharex=True)
+    fig, axes = plt.subplots(4, 3, figsize=(14, 13), sharex=True)
     panels = (
         (axes[0, 0], "Tracking score and return",
          (("per-step score", "per_step"), ("return / 100", "return_mean"))),
@@ -129,9 +132,19 @@ def draw_dashboard(run_dir, eval_rows: list[dict] | None = None) -> Path | None:
           ("temporal penalty", "temporal_penalty"))),
         (axes[2, 1], "Coil current / limit", (("max |I|/limit", "coil_util_max"),)),
         (axes[2, 2], "In-training 4-episode eval", ()),
+        (axes[3, 0], "Flat-top Ip integral",
+         (("|integral|", "int_ip_mean_flat"), ("at clip", "int_ip_sat_flat"),
+          ("paused", "int_pause_flat"))),
+        (axes[3, 1], "Wall contact and kappa overshoot",
+         (("flat wall fraction", "flat_wall_frac"),
+          ("leave then disrupt", "wall_leave_disrupt"),
+          ("kappa overshoot", "kappa_overshoot"))),
+        (axes[3, 2], "When episodes die",
+         (("ramp", "death_ramp"), ("flat 800-1000", "death_flat_early"),
+          ("flat after 1000", "death_flat_late"))),
     )
     level = _column(rows, "curriculum_level")
-    for ax, title, series in panels[:8]:
+    for ax, title, series in panels[:8] + panels[9:]:
         for name, key in series:
             y = _column(rows, key)
             if key == "return_mean":
@@ -152,7 +165,7 @@ def draw_dashboard(run_dir, eval_rows: list[dict] | None = None) -> Path | None:
                 label="score / 100")
         ax.plot(ex, [_num(row.get("val_mae_kappa")) for row in eval_rows], label="kappa MAE")
         ax.legend(fontsize=7)
-    for ax in axes[2]:
+    for ax in axes[3]:
         ax.set_xlabel("Environment steps")
     fig.tight_layout()
     out = Path(run_dir) / "diagnostics" / "dashboard.png"

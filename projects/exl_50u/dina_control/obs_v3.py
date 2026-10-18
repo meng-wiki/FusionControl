@@ -1,4 +1,4 @@
-"""Observation v3 for the r7 policy: r6's 20 values, plus four conditional integrals.
+"""Observation v3 for the r8 policy: r7's 24 values, plus distance from the inner wall.
 
 Blocks, each clipped:
 
@@ -11,10 +11,12 @@ Blocks, each clipped:
                 Delayed 4 ms with 1% relative noise, same as the other measurements.
                 The critic still sees the raw coil currents, without that noise.
     e_int    4  conditional integral of the same error. Integration time 100 ms,
-                no leak, state clipped to ±3 scales, cleared at episode start.
-                A channel pauses when its |error| exceeds 2 scales. Every channel
-                pauses when any voltage is at 98% of its box. Absolute targets
-                are not in this vector.
+                no leak, state clipped to ±int_clip scales (3 unless a precheck
+                raises it to 5), cleared at episode start. A channel pauses when
+                its |error| exceeds 2 scales. Every channel pauses when any
+                voltage is at 98% of its box. Absolute targets are not in this vector.
+    wall     1  (measured Rmin − limiter) / 0.020 m, clipped to 0–5. The
+                measurement, not the target. Ip and kappa targets are not added.
 
 Hardware limits (r6, decided): CS 30 kA, PF1–PF2 14 kA, PF3–PF10 12 kA.
 """
@@ -26,8 +28,8 @@ from pathlib import Path
 
 import numpy as np
 
-OBS_V3_DIM = 24
-BLOCKS_V3 = ("e", "dref", "prev_action", "coil", "e_int")
+OBS_V3_DIM = 25
+BLOCKS_V3 = ("e", "dref", "prev_action", "coil", "e_int", "wall_gap")
 COIL_CLIP = 1.2
 # Amperes. Index order is CS, PF1, PF2, ..., PF10. The 12th plant channel (VS) is unused.
 COIL_LIMIT_A = np.array([
@@ -128,11 +130,15 @@ class ErrorObservation:
         self.dref_tau_ms = float(cfg["dref_tau_ms"])
         self.dt_ms = float(dt_ms)
         self._int = np.zeros(4)
+        self.last_paused = np.zeros(4, dtype=bool)
+        self.last_at_clip = np.zeros(4, dtype=bool)
         self._hist: deque = deque(maxlen=max(self.diff_ms, 1) + 1)
 
     def reset(self, err0) -> None:
         err0 = np.asarray(err0, dtype=float).ravel()[:4]
         self._int = np.zeros(4)
+        self.last_paused = np.zeros(4, dtype=bool)
+        self.last_at_clip = np.zeros(4, dtype=bool)
         self._hist = deque([err0.copy() for _ in range(self._hist.maxlen)],
                            maxlen=self._hist.maxlen)
 
@@ -149,10 +155,18 @@ class ErrorObservation:
         else:
             alpha = min(self.dt_ms / max(self.tau_int_ms, 1e-9), 1.0)
             self._int = self._int + alpha * (err - self._int)
+            self.last_paused = np.zeros(4, dtype=bool)
+            limit = self.clip
+            norm = np.abs(self._int / np.maximum(self.scale, 1e-9))
+            self.last_at_clip = norm >= (limit - 1e-6)
+        if self.int_mode == "integral":
+            self.last_paused = np.zeros(4, dtype=bool)
+            norm = np.abs(self._int / np.maximum(self.scale, 1e-9))
+            self.last_at_clip = norm >= (self.clip - 1e-6)
         self._hist.append(err.copy())
 
     def _integrate_conditional(self, err, volt_norm) -> None:
-        """I += (dt / 100 ms) * e, with no leak. Pause, then clip to ±3 scales."""
+        """I += (dt / 100 ms) * e, with no leak. Pause, then clip to ±int_clip scales."""
         pause_all = False
         if volt_norm is not None:
             volts = np.asarray(volt_norm, dtype=float).ravel()
@@ -160,11 +174,16 @@ class ErrorObservation:
                 pause_all = True
         gain = self.dt_ms / max(self.tau_int_ms, 1e-9)
         limit = self.int_clip * self.scale
+        paused = np.zeros(4, dtype=bool)
         for index in range(4):
             if pause_all or abs(float(err[index])) > self.pause_err_scales * float(self.scale[index]):
+                paused[index] = True
                 continue
             self._int[index] = self._int[index] + gain * float(err[index])
         self._int = np.clip(self._int, -limit, limit)
+        self.last_paused = paused
+        norm = np.abs(self._int / np.maximum(self.scale, 1e-9))
+        self.last_at_clip = norm >= (self.int_clip - 1e-6)
 
     def blocks(self, target_rate_per_ms, prev_action, coil_obs=None) -> dict:
         err = self._hist[-1]
@@ -187,9 +206,16 @@ class ErrorObservation:
             "coil": np.clip(coil[:6], -COIL_CLIP, COIL_CLIP),
         }
 
-    def compose(self, target_rate_per_ms, prev_action, coil_obs=None) -> np.ndarray:
+    def compose(self, target_rate_per_ms, prev_action, coil_obs=None,
+                rmin_m=None, wall_m=None) -> np.ndarray:
+        from .wall import WALL_R_M, wall_gap
+
         parts = self.blocks(target_rate_per_ms, prev_action, coil_obs)
-        packed = np.concatenate([parts[name] for name in BLOCKS_V3]).astype(np.float32)
+        gap = wall_gap(0.0 if rmin_m is None else rmin_m,
+                       WALL_R_M if wall_m is None else wall_m)
+        packed = np.concatenate(
+            [parts[name] for name in BLOCKS_V3 if name != "wall_gap"] + [np.array([gap])]
+        ).astype(np.float32)
         return np.nan_to_num(packed, nan=0.0, posinf=0.0, neginf=0.0)
 
 

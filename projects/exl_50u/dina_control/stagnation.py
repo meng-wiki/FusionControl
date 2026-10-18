@@ -1,7 +1,7 @@
-"""Stop after L2 has gone 100 iterations and nothing has moved for 150 more.
+"""Stop after L2 has gone 250 iterations and nothing has moved for 150 more.
 
-Eligible once the level-2 counter is at least 100 and the training iteration
-is at least 250. From then on, a 150-iteration window is stagnant when all
+Eligible once the level-2 counter is at least 250 and the training iteration
+is at least 450. From then on, a 150-iteration window is stagnant when all
 three of these fail to beat the best value already seen in the eligible
 history before that window:
 
@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import math
 
-MIN_TOTAL_ITERS = 250
-MIN_L2_ITERS = 100
+MIN_TOTAL_ITERS = 450
+MIN_L2_ITERS = 250
 WINDOW = 150
 SCORE_GAIN = 1.5
 MID_DROP = 0.03

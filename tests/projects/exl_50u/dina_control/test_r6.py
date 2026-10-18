@@ -26,9 +26,9 @@ def _meas(values):
 
 
 class TestR6Observation(unittest.TestCase):
-    def test_policy_block_order_is_24(self):
-        self.assertEqual(OBS_V3_DIM, 24)
-        self.assertEqual(BLOCKS_V3, ("e", "dref", "prev_action", "coil", "e_int"))
+    def test_policy_block_order_is_25(self):
+        self.assertEqual(OBS_V3_DIM, 25)
+        self.assertEqual(BLOCKS_V3, ("e", "dref", "prev_action", "coil", "e_int", "wall_gap"))
 
     def test_pair_keeps_sign_of_larger_absolute_current(self):
         coils = np.zeros(11)
@@ -127,6 +127,13 @@ class TestR6RewardTable(unittest.TestCase):
         self.assertAlmostEqual(low, 0.1, places=6)
         # +5% is already at the high-side bad mark; -5% is only halfway to 10%.
         self.assertLess(channel_score(0.05, SOFTPLUS[3]), channel_score(-0.05, SOFTPLUS[3]))
+        from projects.exl_50u.dina_control.rewards import KAPPA_RAMP, kappa_spec
+        self.assertEqual(kappa_spec("flat")["bad_high"], 0.05)
+        self.assertEqual(kappa_spec("ramp")["bad_high"], 0.10)
+        self.assertEqual(kappa_spec("ramp")["bad_low"], 0.10)
+        self.assertAlmostEqual(channel_score(0.10, KAPPA_RAMP), 0.1, places=6)
+        self.assertAlmostEqual(channel_score(-0.10, KAPPA_RAMP), 0.1, places=6)
+        self.assertGreater(channel_score(0.05, KAPPA_RAMP), channel_score(0.05, SOFTPLUS[3]))
         self.assertAlmostEqual(channel_score(0.01, SOFTPLUS[2]), 1.0, places=6)
         self.assertLess(channel_score(0.05, SOFTPLUS[2]), 0.5)
         self.assertGreater(channel_score(0.01, SOFTPLUS[2]), channel_score(0.12, SOFTPLUS[2]))
@@ -231,9 +238,10 @@ class TestR7ConditionalIntegral(unittest.TestCase):
         for _ in range(400):
             eo.update([25.0, 0, 0, 0], volt_norm=np.zeros(6))
         self.assertAlmostEqual(eo.blocks(np.zeros(4), np.zeros(6))["e_int"][0], 3.0)
-        packed = eo.compose(np.zeros(4), np.zeros(6))
-        self.assertEqual(packed.shape, (24,))
+        packed = eo.compose(np.zeros(4), np.zeros(6), rmin_m=0.313)
+        self.assertEqual(packed.shape, (25,))
         self.assertAlmostEqual(float(packed[20]), 3.0)
+        self.assertAlmostEqual(float(packed[24]), (0.313 - 0.273) / 0.020)
         eo.reset([25.0, 0, 0, 0])
         np.testing.assert_array_equal(eo._int, np.zeros(4))
 
@@ -282,7 +290,7 @@ class TestR7GatesAndStop(unittest.TestCase):
         from projects.exl_50u.dina_control.stagnation import stagnation_reason
 
         rows = []
-        for iteration in range(1, 501):
+        for iteration in range(1, 701):
             rows.append({
                 "iteration": iteration,
                 "curriculum_level": 1.0 if iteration >= 80 else 0.0,
@@ -294,10 +302,10 @@ class TestR7GatesAndStop(unittest.TestCase):
         self.assertIn("没有进步", stagnation_reason(rows))
         moving = [dict(row) for row in rows]
         for row in moving:
-            if int(row["iteration"]) >= 450:
+            if int(row["iteration"]) >= 551:
                 row["score"] = 42.0
         self.assertEqual(stagnation_reason(moving), "")
-        early = [row for row in rows if int(row["iteration"]) <= 300]
+        early = [row for row in rows if int(row["iteration"]) <= 500]
         self.assertEqual(stagnation_reason(early), "")
 
     def test_region_choice_keeps_the_transitive_rank(self):
@@ -330,6 +338,84 @@ class TestR7GatesAndStop(unittest.TestCase):
             "checkpoint_000003", "checkpoint_000002", "checkpoint_000001"])
         self.assertEqual(regions[1]["rank"], 0)
         self.assertTrue(all(isinstance(row["rank"], int) for row in regions))
+
+
+class TestR8WallAndIntegral(unittest.TestCase):
+    def test_flat_wall_multiplies_only_when_target_is_clear_of_the_limiter(self):
+        meas = _meas([500.0, 0.270, 1.25, 1.9])
+        target = [500.0, 0.310, 1.25, 1.9]
+        base = compute_tracking_reward(meas, target, phase="flat", apply_wall=False)
+        penalised = compute_tracking_reward(meas, target, phase="flat")
+        self.assertAlmostEqual(penalised, base * 0.7, places=6)
+        self.assertAlmostEqual(
+            compute_tracking_reward(meas, target, phase="ramp"),
+            compute_tracking_reward(meas, target, phase="ramp", apply_wall=False),
+            places=6)
+        low_target = [500.0, 0.280, 1.25, 1.9]
+        self.assertAlmostEqual(
+            compute_tracking_reward(meas, low_target, phase="flat"),
+            compute_tracking_reward(meas, low_target, phase="flat", apply_wall=False),
+            places=6)
+        clear = _meas([500.0, 0.300, 1.25, 1.9])
+        self.assertAlmostEqual(
+            compute_tracking_reward(clear, target, phase="flat"),
+            compute_tracking_reward(clear, target, phase="flat", apply_wall=False),
+            places=6)
+
+    def test_wall_gap_uses_the_measurement(self):
+        from projects.exl_50u.dina_control.obs_v3 import ErrorObservation, load_v3_scales
+        from projects.exl_50u.dina_control.wall import wall_gap
+
+        self.assertAlmostEqual(wall_gap(0.273), 0.0)
+        self.assertAlmostEqual(wall_gap(0.200), 0.0)
+        self.assertAlmostEqual(wall_gap(0.373), 5.0)
+        eo = ErrorObservation(load_v3_scales())
+        eo.reset([0.0, 0.0, 0.0, 0.0])
+        # Same measured Rmin, different targets are not an input of compose.
+        packed = eo.compose(np.zeros(4), np.zeros(6), rmin_m=0.293)
+        self.assertAlmostEqual(float(packed[-1]), 1.0)
+
+    def test_final_columns_do_not_change_the_rank(self):
+        from projects.exl_50u.dina_control.r6_select import rank_records, score_rows
+
+        rows = [
+            {"survive_full": 1, "current_overlimit": 0, "mean_step_score": 50.0,
+             "volt_du_rms": 0.1, "flat_wall_frac": 0.2},
+            {"survive_full": 0, "current_overlimit": 1, "mean_step_score": 90.0,
+             "volt_du_rms": 0.0, "flat_wall_frac": 0.8},
+        ]
+        stats = score_rows(rows)
+        self.assertEqual(stats["survived"], 1)
+        self.assertEqual(stats["overlimit_episodes"], 1)
+        self.assertAlmostEqual(stats["flat_wall_frac"], 0.5)
+        ranked = rank_records([
+            {**stats, "checkpoint": "a"},
+            {"checkpoint": "b", "survived": 1, "mean_step_score": 40.0,
+             "volt_du_rms": 0.2, "flat_wall_frac": 0.0, "overlimit_episodes": 0},
+        ], k=3)
+        self.assertEqual(ranked[0]["checkpoint"], "a")
+        self.assertIn("flat_wall_frac", ranked[0])
+
+    def test_integral_clip_stays_until_blocked_steps_exceed_10_percent(self):
+        from projects.exl_50u.dina_control.evaluate_suite import (
+            flat_ip_block_fraction, should_widen_integral,
+        )
+
+        rows = []
+        for _ in range(9):
+            rows.append({"phase": "flat", "failure": False, "int_at_clip_0": False,
+                         "int_paused_0": False})
+        rows.append({"phase": "flat", "failure": False, "int_at_clip_0": True,
+                     "int_paused_0": False})
+        self.assertAlmostEqual(flat_ip_block_fraction(rows), 0.10)
+        self.assertFalse(should_widen_integral(flat_ip_block_fraction(rows)))
+        rows.append({"phase": "flat", "failure": False, "int_at_clip_0": False,
+                     "int_paused_0": True})
+        self.assertGreater(flat_ip_block_fraction(rows), 0.10)
+        self.assertTrue(should_widen_integral(flat_ip_block_fraction(rows)))
+        ramp = [{"phase": "ramp", "failure": False, "int_at_clip_0": True,
+                 "int_paused_0": True}]
+        self.assertEqual(flat_ip_block_fraction(ramp), 0.0)
 
 
 if __name__ == "__main__":

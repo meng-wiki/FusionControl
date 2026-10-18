@@ -322,6 +322,7 @@ def config_fingerprint(cfg) -> str:
         "action_bias": sim.get("action_bias"),
         "cutoff_ms": sim.get("cutoff_ms"),
         "int_mode": sim.get("int_mode", "lowpass"),
+        "int_clip": sim.get("int_clip"),
         "tau_int_ms": sim.get("tau_int_ms"),
         "tau_leak_ms": sim.get("tau_leak_ms"),
         "train_shots": list(getattr(cfg, "train_shots", [])),
@@ -404,6 +405,7 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
         "obs_version": sim.get("obs_version", "v1"),
         "obs_blocks": sim.get("obs_blocks"),
         "int_mode": sim.get("int_mode", "lowpass"),
+        "int_clip": sim.get("int_clip"),
         "tau_int_ms": sim.get("tau_int_ms"),
         "tau_leak_ms": sim.get("tau_leak_ms"),
         "diag_steps": int(sim.get("diag_steps", sim.get("max_steps", 200))),
@@ -453,7 +455,7 @@ def build_config(profile: str = "full", *, seed: int = 0, run_tag: str = "main",
 RUN_META_SIM_KEYS = (
     "obs_version", "obs_blocks", "pf34_enabled", "pf34_res_ohm", "residual",
     "dref_tau_ms", "target_rand", "init_cs_volt", "obs_delay_steps",
-    "action_bias", "cutoff_ms", "int_mode", "tau_int_ms", "tau_leak_ms",
+    "action_bias", "cutoff_ms", "int_mode", "int_clip", "tau_int_ms", "tau_leak_ms",
 )
 
 
@@ -462,6 +464,9 @@ def stamp_obs_integral(env_config, sim) -> None:
     if not isinstance(env_config, dict):
         return
     env_config["int_mode"] = str(getattr(sim, "int_mode", "lowpass") or "lowpass")
+    clip = getattr(sim, "int_clip", None)
+    if clip not in (None, ""):
+        env_config["int_clip"] = float(clip)
     tau = getattr(sim, "tau_int_ms", None)
     if tau not in (None, ""):
         env_config["tau_int_ms"] = float(tau)

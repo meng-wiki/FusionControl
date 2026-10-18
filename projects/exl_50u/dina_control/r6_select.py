@@ -43,11 +43,15 @@ def score_rows(rows: list[dict]) -> dict:
         survived.append(row)
     scores = [v for v in (_finite(row.get("mean_step_score")) for row in survived) if v is not None]
     dus = [v for v in (_finite(row.get("volt_du_rms")) for row in survived) if v is not None]
+    walls = [v for v in (_finite(row.get("flat_wall_frac")) for row in rows) if v is not None]
+    over = sum(1 for row in rows if int(row.get("current_overlimit") or 0) == 1)
     return {
         "episodes": len(rows),
         "survived": len(survived),
         "mean_step_score": float(np.mean(scores)) if scores else float("-inf"),
         "volt_du_rms": float(np.mean(dus)) if dus else float("inf"),
+        "flat_wall_frac": float(np.mean(walls)) if walls else float("nan"),
+        "overlimit_episodes": int(over),
     }
 
 
@@ -219,6 +223,20 @@ def rank_jsonl(path: Path, splits: set[str] | None = None, k: int = 1) -> list[d
     return rank_records(records, k=k)
 
 
+def _write_final_table(path: Path, ranked: list[dict]) -> None:
+    """Final ranking plus flat-top wall contact and over-limit episode counts."""
+    fields = (
+        "rank", "checkpoint", "iteration", "survived", "episodes",
+        "mean_step_score", "volt_du_rms", "flat_wall_frac", "overlimit_episodes",
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(fields), extrasaction="ignore")
+        writer.writeheader()
+        for row in ranked:
+            writer.writerow({key: row.get(key, "") for key in fields})
+
+
 def _write_rank(path: Path, ranked: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(ranked, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -305,6 +323,7 @@ def main(argv=None) -> int:
         encoding="utf-8")
     final_ranked = rank_jsonl(out / "final_joined.jsonl", k=int(args.final_k))
     _write_rank(out / "final_ranked.json", final_ranked)
+    _write_final_table(out / "final_table.csv", final_ranked)
     best = dict(final_ranked[0])
     best["path"] = str(by_name.get(best["checkpoint"], ""))
     best["why"] = (
