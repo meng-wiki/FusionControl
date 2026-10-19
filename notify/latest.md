@@ -1,7 +1,11 @@
-r8 训练结束了。停滞规则在第 718 轮停下，检查点已保存。
+r8 的 best 已选出。
 
-原因：L2 已满 250 轮且总轮数不少于 450，跟踪分、中途破裂和 4 局小考连续 150 轮没有进步。没有跑到 938 轮上限。用时 17 小时 9 分。最后一份检查点是 `checkpoint_000143`。
+结果目录 `/home/nkuai/data/workarea/dina-r8-results/DINA_RAY/r8_s0_e05abd0b`。
+检查点 `checkpoint_000113`，第 570 轮。
+路径 `/home/nkuai/data/workarea/dina-r8-results/DINA_RAY/r8_s0_e05abd0b/checkpoints/tune/trial-0/checkpoint_000113`。
 
-结果目录 `/home/nkuai/data/workarea/dina-r8-results/DINA_RAY/r8_s0_e05abd0b`。分支 `cursor/algorithm-r8-impl-4c1c`，提交 `1495268`。种子 0。
+复赛 k=1，决赛 k=3，决赛 8 份。排名按存活带传递，带内再比跟踪分和电压步长。决赛表在 `eval_r6/final_table.csv`，多了平顶贴壁占比和电流超限局数。
 
-接下来按 r7 的两步规则选 best：复赛 k=1，决赛 k=3，决赛 8 份。没有动 `cursor-worker`，也没有动别人的 plant。没有推 main，没有推 Codeup。
+第一名：存活 63/83，存活局跟踪分 51.21，电压步长 RMS 0.0058，平顶贴壁占比 0.582，电流超限 4 局。
+
+没有动 `cursor-worker`。接下来测 14795 三局和 14079 十一局。
