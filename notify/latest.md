@@ -1,11 +1,11 @@
-r8 的 best 已选出。
+r8 的 14795 和 14079 测完了。
 
-结果目录 `/home/nkuai/data/workarea/dina-r8-results/DINA_RAY/r8_s0_e05abd0b`。
-检查点 `checkpoint_000113`，第 570 轮。
-路径 `/home/nkuai/data/workarea/dina-r8-results/DINA_RAY/r8_s0_e05abd0b/checkpoints/tune/trial-0/checkpoint_000113`。
+用的是 best：`checkpoint_000113`，第 570 轮。4 ms 延迟，观测噪声按现有协议。图是英文。每局都有四路误差、六路电压和线圈电流。14079 十一局都画了电压和线圈电流。
 
-复赛 k=1，决赛 k=3，决赛 8 份。排名按存活带传递，带内再比跟踪分和电压步长。决赛表在 `eval_r6/final_table.csv`，多了平顶贴壁占比和电流超限局数。
+14795 三局都活到 1200 ms。无噪声种子 0，噪声种子 1 和 2。平顶 Ip 平均绝对误差大约 10.2–10.9 kA，κ 大约 0.054–0.059。
 
-第一名：存活 63/83，存活局跟踪分 51.21，电压步长 RMS 0.0058，平顶贴壁占比 0.582，电流超限 4 局。
+14079 十一局都没有活到 1200 ms，也没有电流超限。无噪声在 902 ms 平顶破裂。噪声种子 1–4 和 6–10 在 901–930 ms 平顶破裂。噪声种子 5 记了 198 步，汇总里的结束时刻是 0，阶段标成爬升。
 
-没有动 `cursor-worker`。接下来测 14795 三局和 14079 十一局。
+图在 `/home/nkuai/data/workarea/dina-r8-results/DINA_RAY/r8_s0_e05abd0b/shot_tests`。
+
+没有动 `cursor-worker`，也没有动别人的 plant。没有推 main，没有推 Codeup。
