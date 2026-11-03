@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 from projects.exl_50u.dina_control.references import (
-    TEST_SHOT, ka500_target, ReferenceBook, experiment_csv_path,
+    SHOT_14079, ka500_target, ReferenceBook, experiment_csv_path,
 )
 
 
@@ -36,19 +36,19 @@ class TestKa500Table(unittest.TestCase):
 class Test14079Refs(unittest.TestCase):
     def test_finite_at_window(self):
         try:
-            csv_path = experiment_csv_path(TEST_SHOT)
+            csv_path = experiment_csv_path(SHOT_14079)
         except FileNotFoundError:
             self.skipTest("14079.csv 不在本机")
         book = ReferenceBook(csv_14079=csv_path)
         for t in (700.0, 1200.0):
-            ref = book.target(TEST_SHOT, t)
+            ref = book.target(SHOT_14079, t)
             self.assertEqual(ref.shape, (4,))
             self.assertTrue(np.all(np.isfinite(ref)))
             self.assertGreater(ref[0], 50.0)
             self.assertGreater(ref[1], 0.1)
             self.assertGreater(ref[2], ref[1])
             self.assertGreater(ref[3], 1.0)
-        plateau = book.target(TEST_SHOT, 900.0)
+        plateau = book.target(SHOT_14079, 900.0)
         self.assertGreater(abs(plateau[0] - 500.0), 20.0)
         self.assertLess(abs(plateau[0] - 400.0), abs(plateau[0] - 500.0))
 

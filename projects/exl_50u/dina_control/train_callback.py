@@ -127,6 +127,10 @@ class DinaTrainCallback(RLlibCallback):
             reason = ""
         if reason:
             print(f"dina_stop=1 reason={reason}", flush=True)
+        try:
+            _write_diagnostics(algorithm, result, iteration)
+        except Exception as exc:
+            print(f"diagnostics failed: {exc}", flush=True)
 
 
 def segment_iteration(result: dict) -> int:
@@ -375,6 +379,11 @@ def absorb_rel_err(episode) -> None:
 
 def absorb_step_metrics(episode) -> None:
     """Accumulate non-terminal reward, ramp CS voltage, and coil-norm peaks."""
+    try:
+        from .diagnostics import note_step
+        note_step(episode)
+    except Exception as exc:
+        print(f"diag step failed: {exc}", flush=True)
     info = episode.last_info_for() if hasattr(episode, "last_info_for") else None
     if not isinstance(info, dict) or not hasattr(episode, "user_data"):
         return
@@ -408,7 +417,9 @@ def absorb_step_metrics(episode) -> None:
     for index, value in enumerate(list(info.get("ipf_norm_abs") or [])[:11]):
         peaks[index] = max(float(peaks[index]), float(value))
     data["ip_end_kA"] = float(info.get("Ip", data.get("ip_end_kA", float("nan"))) or 0.0) / 1000.0
-    data["disrupted"] = 1.0 if info.get("failure") else 0.0
+    reason = str(info.get("failure_reason") or "")
+    coil_limit = reason.startswith("coil_limit") or bool(info.get("coil_limit"))
+    data["disrupted"] = 1.0 if info.get("failure") and not coil_limit else 0.0
     if "replayed" in info:
         data["replayed"] = 1.0 if info["replayed"] else 0.0
     if info.get("terminal_reward") is not None:
@@ -474,6 +485,11 @@ def commit_group_metrics(episode) -> None:
         episode.custom_metrics["terminal_reward"] = float(data["terminal_reward"])
     for index, value in enumerate(list(data.get("ipf_absmax") or [])[:11]):
         episode.custom_metrics[f"obs_ipf_absmax_{index}"] = float(value)
+    try:
+        from .diagnostics import commit_episode
+        commit_episode(episode)
+    except Exception as exc:
+        print(f"diag commit failed: {exc}", flush=True)
 
 
 def commit_rel_err(episode) -> None:
@@ -492,11 +508,16 @@ def commit_rel_err(episode) -> None:
 
 def decide_dina_stop(iteration: int, eval_scores: list[float],
                      early_history: list[tuple[int, float]], stop_file: bool,
-                     min_iters_required: int = 40, hold: bool = False) -> str:
-    """Return why this segment should stop, or "" to keep training."""
+                     min_iters_required: int = 40, hold: bool = False,
+                     offline: bool = False) -> str:
+    """Return why this segment should stop, or "" to keep training.
+
+    Offline runs stop only for the STOP file the eval watcher writes, or for
+    the iteration cap. The old plateau rule has no validation scores to read.
+    """
     if stop_file:
         return "STOP 文件"
-    if hold:
+    if offline or hold:
         return ""
     if _early_disruption_streak(early_history):
         return "连续 10 轮早期破裂比例高于 0.3"
@@ -657,10 +678,11 @@ def _apply_stop(callback, algorithm, result: dict, iteration: int,
     env_config = _env_config(algorithm)
     rules_on = bool(env_config.get("stop_rules", True))
     hold = int(iteration) < int(getattr(callback, "_hold_until", -1))
+    offline = str(env_config.get("eval_mode", "sync")) in ("offline", "off")
     reason = decide_dina_stop(
         iteration, callback.eval_scores, callback.early_history,
         _stop_requested(algorithm), min_iters(),
-        hold=hold or not rules_on)
+        hold=hold or not rules_on, offline=offline)
     result["dina_stop"] = 1 if reason else 0
     return reason
 
@@ -833,6 +855,11 @@ def _store_errors(result: dict, eval_errors, ip_plateau: float) -> None:
         dina["per_step_clean"] = clean_sum / clean_n
     for index in range(11):
         dina[f"obs_ipf_absmax_{index}"] = _mean_metric(result, f"obs_ipf_absmax_{index}")
+    try:
+        from .diagnostics import copy_diag_metrics
+        copy_diag_metrics(result)
+    except Exception as exc:
+        print(f"diag mirror failed: {exc}", flush=True)
 
 
 def _mean_metric(result: dict, name: str) -> float:
@@ -892,6 +919,45 @@ def _save_dir(algorithm) -> Path | None:
     if trial.name.startswith("trial"):
         return trial.parent.parent.parent
     return trial
+
+
+def _action_stds(algorithm) -> list[float]:
+    param = _log_std_parameter(algorithm)
+    if param is None:
+        return []
+    import torch
+    return [float(value) for value in torch.exp(param.detach()).detach().cpu().reshape(-1).tolist()]
+
+
+def _checkpoint_frequency(algorithm) -> int:
+    raw = os.environ.get("DINA_RUN_DIR", "").strip()
+    if raw:
+        meta_path = Path(raw) / "run_meta.json"
+        if meta_path.is_file():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                value = ((meta.get("trainer") or {}).get("checkpoint") or {}).get("checkpoint_frequency")
+                if value:
+                    return max(int(value), 1)
+            except (OSError, ValueError, TypeError):
+                pass
+    return 5
+
+
+def _write_diagnostics(algorithm, result: dict, iteration: int) -> None:
+    from .diagnostics import append_diag, note_checkpoint
+
+    save_dir = _save_dir(algorithm)
+    if save_dir is None:
+        return
+    append_diag(save_dir, result, iteration, _action_stds(algorithm))
+    steps = _metric(result, "num_env_steps_sampled_lifetime")
+    note_checkpoint(
+        save_dir, int(iteration), steps, _checkpoint_frequency(algorithm),
+        bool(result.get("dina_stop")))
+    if int(iteration) % 10 == 0:
+        from .scheme_plots import plot_scheme
+        plot_scheme(save_dir)
 
 
 def _stop_requested(algorithm) -> bool:

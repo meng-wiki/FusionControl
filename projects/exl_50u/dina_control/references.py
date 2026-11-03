@@ -1,11 +1,11 @@
 """DINA RL reference trajectories.
 
-500 kA shots (14488 / 14793 / 14794 / 14795) use the control table with
-linear interpolation. 14079 uses its own 400 kA control table; the
-experimental Ip and EFIT shape stay available as ``own_experiment``.
+500 kA shots (14488 / 14793 / 14794 / 14795) and the 20561 test use the
+control table with linear interpolation. 14079 keeps its 400 kA table for
+older checks; it is not the test shot. The experimental Ip and EFIT shape
+stay available as ``own_experiment``.
 
-All shots ramp up before T_FLAT_MS and hold a flat top from T_FLAT_MS to
-CUTOFF_MS. Episodes stop at CUTOFF_MS; nothing after it is controlled.
+Training and validation stop at CUTOFF_MS (1200). Shot 20561 stops at 1140 ms.
 """
 from __future__ import annotations
 
@@ -19,8 +19,11 @@ import numpy as np
 TARGET_KEYS = ("Ip", "Rmin", "Rmax", "kappa")
 TRAIN_SHOTS = (14488, 14793, 14794)
 EVAL_SHOT = 14795
-TEST_SHOT = 14079
+SHOT_14079 = 14079
+TEST_SHOT = 20561
 KA500_SHOTS = TRAIN_SHOTS + (EVAL_SHOT,)
+# 20561 is scored on the same 500 kA table. It is not a training shot.
+TABLE_500KA_SHOTS = KA500_SHOTS + (TEST_SHOT,)
 ALL_500KA_SHOTS = KA500_SHOTS
 
 SHAPE_RANGES = {
@@ -60,7 +63,15 @@ KA400_14079_VALUES = np.array([
 
 T_FLAT_MS = 800.0
 CUTOFF_MS = 1200.0
+CUTOFF_20561_MS = 1140.0
 IP_RATE_MAX_KA_PER_MS = 1.5
+
+
+def cutoff_for_shot(shot: int) -> float:
+    """20561's discharge ends at 1140 ms. Every other shot uses 1200 ms."""
+    if int(shot) == TEST_SHOT:
+        return CUTOFF_20561_MS
+    return CUTOFF_MS
 
 T_EXP_OFFSET_S = 0.500
 
@@ -145,7 +156,7 @@ def efit_config_for_shot(shot: int, dina_root: Path | None = None) -> dict:
                 return dict(efit)
         except Exception:
             pass
-    if int(shot) == TEST_SHOT:
+    if int(shot) == SHOT_14079:
         return dict(EFIT_14079)
     raise FileNotFoundError(f"炮 {shot} 没有 EFIT 时间网格: {path}")
 
@@ -188,7 +199,7 @@ def _load_exp_tables(shot: int, csv_path: Path | None = None) -> dict[str, np.nd
 
 
 def _load_14079_tables(csv_path: Path | None = None) -> dict[str, np.ndarray]:
-    return _load_exp_tables(TEST_SHOT, csv_path)
+    return _load_exp_tables(SHOT_14079, csv_path)
 
 
 @dataclass
@@ -197,9 +208,9 @@ class ShotReferences:
     tables: dict[str, np.ndarray] | None = None
 
     def target(self, time_ms: float) -> np.ndarray:
-        if self.shot in KA500_SHOTS:
+        if int(self.shot) in TABLE_500KA_SHOTS:
             return ka500_target(time_ms)
-        if self.shot == TEST_SHOT:
+        if int(self.shot) == SHOT_14079:
             return ka400_14079_target(time_ms)
         return self.target_exp(time_ms)
 
@@ -226,7 +237,7 @@ class ReferenceBook:
         shot = int(shot)
         if shot not in self._exp_cache:
             refs = ShotReferences(shot)
-            csv_path = self._csv_14079 if shot == TEST_SHOT else None
+            csv_path = self._csv_14079 if shot == SHOT_14079 else None
             refs.tables = _load_exp_tables(shot, csv_path)
             self._exp_cache[shot] = refs
         return self._exp_cache[shot]

@@ -10,7 +10,9 @@ from pathlib import Path
 
 import numpy as np
 
-from .references import CUTOFF_MS, EVAL_SHOT, T_FLAT_MS, TEST_SHOT, TWO_PHASE_MODE, phase_of
+from .references import (
+    CUTOFF_MS, EVAL_SHOT, T_FLAT_MS, TEST_SHOT, TWO_PHASE_MODE, cutoff_for_shot, phase_of,
+)
 
 STARTS_MS = (660, 680, 700, 720, 740)
 GRID_FLATS_KA = (350.0, 400.0, 450.0, 500.0, 550.0)
@@ -18,6 +20,23 @@ GRID_FLATS_KA = (350.0, 400.0, 450.0, 500.0, 550.0)
 GRID_SHAPES = ((0.28, 1.22, 1.55), (0.30, 1.27, 1.70), (0.31, 1.31, 1.85))
 NOISY_SEEDS = (1, 2)
 TRANSITION_WINDOW_MS = (780.0, 840.0)
+# Fast eval, confirmation and the 20561 test. Every episode is noisy.
+FAST_STARTS = ((660, 101), (700, 102), (720, 103), (740, 104))
+CONFIRM_TABLE = (
+    (660, 201), (680, 202), (700, 203), (720, 204), (740, 205),
+    (700, 206), (700, 207), (740, 208), (660, 209),
+)
+CONFIRM_RANDOM = (
+    (450.0, (0.30, 1.27, 1.70), 680, 210),
+    (400.0, (0.28, 1.22, 1.55), 720, 211),
+    (500.0, (0.31, 1.31, 1.85), 700, 212),
+)
+TEST_20561 = (
+    (740, 301, "T1"),
+    (740, 302, "T2"),
+    (740, 303, "T2"),
+    (700, 304, "T3"),
+)
 
 
 def steps_to_cutoff(start_ms: float) -> int:
@@ -25,12 +44,22 @@ def steps_to_cutoff(start_ms: float) -> int:
     return int(round(CUTOFF_MS - float(start_ms)))
 
 
+def _noisy_table(shot: int, start: int, seed: int, group: str = "table") -> dict:
+    end = cutoff_for_shot(shot)
+    return {
+        "shot": int(shot), "target_mode": "table", "start_ms": int(start),
+        "max_steps": int(round(end - float(start))), "cutoff_ms": float(end),
+        "eval_seeds": (int(seed),), "apply_noise": True, "in_dist": True,
+        "group": group,
+    }
+
+
 def _two_phase_spec(shot: int, flat: float, shape, start: int, seeds=(0,), noise=False) -> dict:
     return {
         "shot": int(shot), "target_mode": TWO_PHASE_MODE, "ip_flat_kA": float(flat),
         "shape_flat": tuple(shape), "start_ms": int(start),
         "max_steps": steps_to_cutoff(start), "eval_seeds": tuple(seeds),
-        "apply_noise": bool(noise), "in_dist": True,
+        "apply_noise": bool(noise), "in_dist": True, "group": "two_phase",
     }
 
 
@@ -48,10 +77,28 @@ VAL_SUITE = tuple(
         _two_phase_spec(EVAL_SHOT, 450.0, GRID_SHAPES[1], 680),
         _two_phase_spec(EVAL_SHOT, 400.0, GRID_SHAPES[0], 720),
         _two_phase_spec(EVAL_SHOT, 500.0, GRID_SHAPES[2], 700),
-        {"shot": EVAL_SHOT, "target_mode": "own_experiment", "start_ms": 700,
-         "max_steps": steps_to_cutoff(700), "eval_seeds": (0,), "in_dist": True},
     ]
 )
+
+
+def fast_eval_specs(shot: int = EVAL_SHOT) -> list[dict]:
+    return [_noisy_table(shot, start, seed) for start, seed in FAST_STARTS]
+
+
+def confirm_specs(shot: int = EVAL_SHOT) -> list[dict]:
+    rows = [_noisy_table(shot, start, seed) for start, seed in CONFIRM_TABLE]
+    for flat, shape, start, seed in CONFIRM_RANDOM:
+        rows.append(_two_phase_spec(shot, flat, shape, start, seeds=(seed,), noise=True))
+    return rows
+
+
+def test_20561_specs() -> list[dict]:
+    rows = []
+    for start, seed, label in TEST_20561:
+        spec = _noisy_table(TEST_SHOT, start, seed)
+        spec["label"] = label
+        rows.append(spec)
+    return rows
 
 # Kept for callers that still import it; the grid is in absolute kA now.
 GRID_SCALES = tuple(flat / 500.0 for flat in GRID_FLATS_KA)
@@ -187,7 +234,63 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
     }
     out.update(_phase_metrics("ramp", ramp, ip, ip_ref, shape, shape_ref))
     out.update(_phase_metrics("flat", flat, ip, ip_ref, shape, shape_ref))
+    rels = _relative_means(ip, ip_ref, shape, shape_ref, alive)
+    out["rel_ip"], out["rel_rmin"], out["rel_rmax"], out["rel_kappa"] = rels
+    out["e_bar"] = float(np.mean(rels)) if survive_full and np.all(np.isfinite(rels)) else nan
+    out.update(_step_penalty_metrics(rows))
     return out
+
+
+def _relative_means(ip, ip_ref, shape, shape_ref, mask) -> list[float]:
+    """Mean |meas - target| / |target| on the masked steps, one entry per channel."""
+    if not np.any(mask):
+        return [float("nan")] * 4
+    rel_ip = np.abs(ip - ip_ref) / np.maximum(np.abs(ip_ref), 1e-6)
+    out = [_mean(rel_ip[mask])]
+    for meas, ref in zip(shape, shape_ref):
+        rel = np.abs(meas - ref) / np.maximum(np.abs(ref), 1e-6)
+        out.append(_mean(rel[mask]))
+    return out
+
+
+def _step_penalty_metrics(rows) -> dict:
+    pdv, pcoil = [], []
+    ratios, peaks = [], np.zeros(11, dtype=float)
+    reason = ""
+    for row in rows:
+        value = _finite(row.get("p_dv"), float("nan"))
+        if value == value:
+            pdv.append(value)
+        coil = _finite(row.get("p_coil"), float("nan"))
+        if coil == coil:
+            pcoil.append(coil)
+        sample = row.get("dv_x")
+        if sample:
+            ratios.append(np.asarray(sample, dtype=float).ravel()[:6])
+        ipf = row.get("ipf_ratio")
+        if ipf:
+            peaks = np.maximum(peaks, np.abs(np.asarray(ipf, dtype=float).ravel()[:11]))
+        text = str(row.get("failure_reason") or "")
+        if text:
+            reason = text
+    dv_mean = np.full(6, float("nan"))
+    dv_p95 = np.full(6, float("nan"))
+    gt1 = float("nan")
+    if ratios:
+        stack = np.vstack([np.pad(item, (0, max(0, 6 - item.size)))[:6] for item in ratios])
+        dv_mean = np.mean(stack, axis=0)
+        dv_p95 = np.percentile(stack, 95, axis=0)
+        gt1 = float(np.mean(stack > 1.0))
+    return {
+        "p_dv_mean": _mean(pdv),
+        "p_coil_mean": _mean(pcoil),
+        "failure_reason": reason,
+        "coil_limit": int(reason.startswith("coil_limit")),
+        "dv_gt1_frac": gt1,
+        "dv_mean": ",".join(f"{value:.4g}" for value in dv_mean),
+        "dv_p95": ",".join(f"{value:.4g}" for value in dv_p95),
+        "ipf_peak": ",".join(f"{value:.4f}" for value in peaks),
+    }
 
 
 def _suite_for(split: str, val_shot: int = EVAL_SHOT):
@@ -198,9 +301,13 @@ def _suite_for(split: str, val_shot: int = EVAL_SHOT):
             item["shot"] = int(val_shot)
             rows.append(item)
         return rows
+    if split == "fast":
+        return fast_eval_specs(val_shot)
+    if split == "confirm":
+        return confirm_specs(val_shot)
     if split == "test":
-        # 14079, 400 kA table (plan 5.2), 700 -> 1200 ms, 500 steps.
-        return _table_specs(TEST_SHOT, "fixed", 700)
+        # 20561, 500 kA table, noisy, to 1140 ms. T3 starts at 700 ms.
+        return test_20561_specs()
     if split == "table14795":
         return _table_specs(EVAL_SHOT, "table", 700)
     if split == "table14795_clean":
@@ -260,7 +367,7 @@ def _sim_config(cfg, spec: dict, seed: int, max_steps: int, port=None):
         "max_steps": int(max_steps),
         "base_max_steps": int(max_steps),
         "full_max_steps": int(max_steps),
-        "cutoff_ms": float(base.get("cutoff_ms") or CUTOFF_MS),
+        "cutoff_ms": float(spec.get("cutoff_ms") or cutoff_for_shot(shot)),
         "physics_dr": {"enabled": False},
         "seed": int(seed),
         "ignore_curriculum_file": True,
@@ -309,6 +416,11 @@ def _roll_episode(simulator, action_fn, max_steps: int) -> list[dict]:
             "phase": info.get("phase", ""),
             "catch_up": bool(params.get("catch_up", False)),
             "ip_800_target_kA": params.get("ip_800_kA"),
+            "p_dv": _finite(info.get("p_dv"), float("nan")),
+            "p_coil": _finite(info.get("p_coil"), float("nan")),
+            "failure_reason": str(info.get("failure_reason") or ""),
+            "dv_x": [float(value) for value in list(info.get("dv_x") or [])[:6]],
+            "ipf_ratio": [float(value) for value in list(info.get("ipf_ratio") or [])[:11]],
         }
         for key, index in zip(_VOLT_KEYS, pair_index):
             row[key] = float(volts[index]) if volts.size > index else float("nan")
@@ -432,7 +544,8 @@ def run_suite(cfg, checkpoint=None, split: str = "val", max_steps: int | None = 
             "shape_flat": "" if shape is None else "/".join(f"{v:g}" for v in shape),
             "in_dist": bool(spec.get("in_dist", False)),
             "apply_noise": bool(spec.get("apply_noise", False)),
-            "label": "800 ms 后补爬" if summary.get("catch_up") else "",
+            "group": spec.get("group", ""),
+            "label": spec.get("label") or ("800 ms 后补爬" if summary.get("catch_up") else ""),
             "start_ms": int(spec.get("start_ms", summary.get("start_ms", 700)) or 700),
             "eval_seed": int(seed),
             "max_steps": steps,
@@ -443,6 +556,68 @@ def run_suite(cfg, checkpoint=None, split: str = "val", max_steps: int | None = 
     port_list = list(ports or []) or [host_port]
     items = [(ep, port_list[i % len(port_list)]) for i, ep in enumerate(episodes)]
     if len(port_list) <= 1:
+        return [one(item) for item in items]
+    from concurrent.futures import ThreadPoolExecutor
+    rows = []
+    for start in range(0, len(items), len(port_list)):
+        with ThreadPoolExecutor(max_workers=len(port_list)) as pool:
+            rows.extend(pool.map(one, items[start:start + len(port_list)]))
+    return rows
+
+
+def run_jobs(cfg, jobs, ports=None) -> list[dict]:
+    """Run explicit (checkpoint, spec, seed) jobs, several plants at a time."""
+    from .dina_simulator import DinaSimulator
+    from .engine_factory import make_engine
+
+    obs_dim = int(getattr(cfg, "observation_dim", 8))
+    action_fns = {}
+
+    def action_for(checkpoint):
+        key = str(checkpoint)
+        if key not in action_fns:
+            action_fns[key] = _action_fn(key, obs_dim)
+        return action_fns[key]
+
+    port_list = list(ports or []) or [getattr(cfg, "socket_eval_port", None)]
+
+    def one(item):
+        job, endpoint = item
+        spec = dict(job["spec"])
+        seed = int(job.get("seed", (spec.get("eval_seeds") or (0,))[0]))
+        use_host, use_port = _endpoint(endpoint)
+        steps = int(job.get("max_steps") or spec.get("max_steps") or 200)
+        sim_cfg = _sim_config(cfg, spec, seed, steps, use_port)
+        sim_cfg["engine"] = make_engine(cfg, use_port, int(spec["shot"]), host=use_host)
+        simulator = DinaSimulator(name=f"DINA_job_{spec['shot']}", config=sim_cfg)
+        try:
+            trace = _roll_episode(simulator, action_for(job["checkpoint"]), steps)
+        finally:
+            engine = sim_cfg.get("engine")
+            if hasattr(engine, "close"):
+                try:
+                    engine.close()
+                except Exception:
+                    pass
+        summary = summarize_episode(
+            trace, max_steps=steps, cutoff_ms=float(sim_cfg.get("cutoff_ms") or CUTOFF_MS))
+        shape = spec.get("shape_flat")
+        summary.update({
+            "shot": int(spec["shot"]),
+            "target_mode": spec.get("target_mode", ""),
+            "group": spec.get("group", ""),
+            "label": spec.get("label", ""),
+            "apply_noise": bool(spec.get("apply_noise", False)),
+            "start_ms": int(spec.get("start_ms", 700)),
+            "eval_seed": int(seed),
+            "max_steps": steps,
+            "checkpoint": str(job.get("checkpoint") or ""),
+            "shape_flat": "" if shape is None else "/".join(f"{value:g}" for value in shape),
+        })
+        return summary
+
+    items = [(job, port_list[index % len(port_list)]) for index, job in enumerate(jobs)]
+    if len(port_list) <= 1 or len(items) <= 1:
         return [one(item) for item in items]
     from concurrent.futures import ThreadPoolExecutor
     rows = []
@@ -464,6 +639,9 @@ EPISODE_FIELDS = (
     "mae_kappa_flat", "steps_flat",
     "ip_800_900", "max_ip_rel_780_840", "max_ip_kA_780_840", "cs_v_mean_ramp",
     "mean_step_score", "sat_frac", "volt_tv", "obs_delay_steps",
+    "e_bar", "rel_ip", "rel_rmin", "rel_rmax", "rel_kappa",
+    "p_dv_mean", "p_coil_mean", "failure_reason", "coil_limit",
+    "dv_gt1_frac", "dv_mean", "dv_p95", "ipf_peak", "group",
 )
 
 

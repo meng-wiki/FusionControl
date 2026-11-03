@@ -1,0 +1,177 @@
+"""Fast-eval early stop and the post-training best pick.
+
+ē is the arithmetic mean of the four relative errors. Episodes that do not
+reach the end do not enter that mean. ``J`` is not used.
+"""
+from __future__ import annotations
+
+import math
+
+FAST_EVERY = 20
+EARLY_STOP_STEPS = 200_000
+E1_PATIENCE = 6
+E1_FACTOR = 0.98
+E3_PATIENCE = 2
+E3_FAILS = 2
+PDV_GATE = 5.0
+TIE_FACTOR = 1.01
+CORE_COUNT = 4
+NEIGHBOR_DELTAS = (-10, -5, 5, 10)
+MAX_CANDIDATES = 8
+
+
+def empty_fast_state() -> dict:
+    return {
+        "best_e4": None,
+        "best_iteration": None,
+        "e1_streak": 0,
+        "e3_streak": 0,
+        "rule": "",
+    }
+
+
+def _finite(value) -> bool:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(number)
+
+
+def note_fast_eval(state: dict | None, *, env_steps: int, iteration: int,
+                   e4, n_alive: int, n_total: int = 4) -> dict:
+    """Update the E1/E3 counters. Only a 4/4 fast eval can lower ``best_e4``."""
+    out = dict(state or empty_fast_state())
+    for key, value in empty_fast_state().items():
+        out.setdefault(key, value)
+    steps = int(env_steps)
+    alive = int(n_alive)
+    total = int(n_total)
+    complete = alive == total and _finite(e4)
+    previous = out.get("best_e4")
+    if steps >= EARLY_STOP_STEPS and _finite(previous):
+        improved = complete and float(e4) < E1_FACTOR * float(previous)
+        out["e1_streak"] = 0 if improved else int(out.get("e1_streak") or 0) + 1
+    fails = total - alive
+    if steps >= EARLY_STOP_STEPS and fails >= E3_FAILS:
+        out["e3_streak"] = int(out.get("e3_streak") or 0) + 1
+    else:
+        out["e3_streak"] = 0
+    if complete and (not _finite(previous) or float(e4) < float(previous)):
+        out["best_e4"] = float(e4)
+        out["best_iteration"] = int(iteration)
+    rule = str(out.get("rule") or "")
+    if not rule:
+        if int(out["e3_streak"]) >= E3_PATIENCE:
+            rule = "E3"
+        elif int(out["e1_streak"]) >= E1_PATIENCE:
+            rule = "E1"
+        out["rule"] = rule
+    return out
+
+
+def _row_e4(row: dict):
+    try:
+        return float(row.get("e4"))
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def _row_pdv(row: dict):
+    try:
+        return float(row.get("p_dv"))
+    except (TypeError, ValueError):
+        return float("inf")
+
+
+def select_candidates(rows: list[dict], catalog: dict | None = None) -> list[dict]:
+    """Top fast-eval checkpoints plus ±5/±10 iteration neighbors, at most 8.
+
+    A core slot wants 4/4 survival and mean ``P_ΔV`` ≤ 5. If fewer than four
+    checkpoints pass, the lowest ``P_ΔV`` rows fill the rest. Neighbors are
+    looked up in ``catalog`` (iteration -> checkpoint path).
+    """
+    catalog = {int(key): value for key, value in dict(catalog or {}).items()}
+    usable = [dict(row) for row in rows if row.get("checkpoint")]
+    qualified = [
+        row for row in usable
+        if int(row.get("n_alive") or 0) == int(row.get("n_total") or 4)
+        and _row_pdv(row) <= PDV_GATE
+        and _finite(_row_e4(row))
+    ]
+    qualified.sort(key=lambda row: (_row_e4(row), int(row.get("iteration") or 0)))
+    core = qualified[:CORE_COUNT]
+    if len(core) < CORE_COUNT:
+        rest = sorted(usable, key=lambda row: (_row_pdv(row), _row_e4(row)))
+        seen = {str(row.get("checkpoint")) for row in core}
+        for row in rest:
+            if str(row.get("checkpoint")) in seen:
+                continue
+            core.append(row)
+            seen.add(str(row.get("checkpoint")))
+            if len(core) >= CORE_COUNT:
+                break
+    if not core:
+        return []
+    ranked = [row for row in core if _finite(_row_e4(row))]
+    rank1 = min(ranked, key=lambda row: _row_e4(row)) if ranked else core[0]
+    chosen = []
+    seen = set()
+
+    def add(row: dict, source: str) -> None:
+        path = str(row.get("checkpoint") or "")
+        if not path or path in seen or len(chosen) >= MAX_CANDIDATES:
+            return
+        item = dict(row)
+        item["source"] = source
+        chosen.append(item)
+        seen.add(path)
+
+    for row in core:
+        add(row, "core")
+    origin = int(rank1.get("iteration") or 0)
+    by_iter = {int(row.get("iteration") or 0): row for row in usable}
+    for delta in NEIGHBOR_DELTAS:
+        iteration = origin + int(delta)
+        if iteration in by_iter:
+            add(by_iter[iteration], "neighbor")
+            continue
+        path = catalog.get(iteration)
+        if path:
+            add({
+                "iteration": iteration,
+                "checkpoint": path,
+                "e4": float("nan"),
+                "p_dv": float("nan"),
+                "n_alive": 0,
+                "n_total": 4,
+                "env_steps": "",
+            }, "neighbor")
+    return chosen
+
+
+def choose_best(scored: list[dict]) -> dict | None:
+    """Lowest ē12 among candidates that survive every table episode and pass P_ΔV.
+
+    Two scores within 1% keep the one with fewer environment steps.
+    """
+    eligible = []
+    for row in scored:
+        table_n = int(row.get("table_total") or 0)
+        if table_n <= 0 or int(row.get("table_alive") or 0) != table_n:
+            continue
+        if not _finite(row.get("p_dv")) or float(row["p_dv"]) > PDV_GATE:
+            continue
+        if not _finite(row.get("e12")):
+            continue
+        eligible.append(row)
+    if not eligible:
+        return None
+    best_e = min(float(row["e12"]) for row in eligible)
+    tied = [row for row in eligible if float(row["e12"]) <= best_e * TIE_FACTOR]
+    tied.sort(key=lambda row: (
+        int(row.get("env_steps") or 0),
+        int(row.get("iteration") or 0),
+        str(row.get("checkpoint") or ""),
+    ))
+    return dict(tied[0])

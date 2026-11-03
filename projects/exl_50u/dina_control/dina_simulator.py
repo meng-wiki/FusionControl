@@ -14,9 +14,11 @@ from .curriculum import horizon_for, level_spec
 from .default_ray import (
     ACTION_MAX, ACTION_MIN, PF34_PAIR, pf34_enabled, pf34_res_ohm, zero_volt_action,
 )
-from .critic_obs import OBS_WITH_CRITIC_DIM, compose_critic
+from .coil_limits import coil_limit_name, coil_penalty, coil_ratios
+from .critic_obs import OBS_WITH_CRITIC_DIM, absolute_target_block, compose_critic
 from .obs_v2 import DEFAULT_BLOCKS, compose_v2, dead_coils, load_ipf_scale, obs_dim
 from .obs_v3 import ErrorObservation, load_v3_scales, tracking_error
+from .obs_v4 import OBS_V4_TOTAL, coil_observation, compose_v4
 from .references import (
     CUTOFF_MS, TEST_SHOT, TRAIN_SHOTS, TWO_PHASE_MODE, ReferenceBook, TargetParams,
     TwoPhaseParams, TwoPhaseSampler, apply_ramp_limits, build_two_phase, phase_of,
@@ -24,7 +26,11 @@ from .references import (
 from .start_bias import (
     PIECEWISE_MAP, bias_map_action, bias_map_volts, box_normalized, start_bias_volts,
 )
-from .rewards import DinaTrackingReward, relative_errors, reward_function_config
+from .rewards import (
+    DinaTrackingReward, channel_scores, combine_step_reward, relative_errors,
+    reward_function_config,
+)
+from .voltage_step import voltage_step_penalty, voltage_step_scale
 
 # evaluate_suite rolls episodes in threads; concurrent first imports of
 # ray.rllib.algorithms inside Policy.from_checkpoint fail as a circular import.
@@ -275,9 +281,19 @@ class DinaSimulator(_GymBase):
             # 22-d policy observation plus the critic-only block. The policy
             # trunk slices the first 22 entries and ignores the rest.
             self.observation_dim = OBS_WITH_CRITIC_DIM
+        elif self.obs_version == "v4":
+            # 25-d policy observation, 51-d critic block, 4-d absolute target.
+            self.observation_dim = OBS_V4_TOTAL
         else:
             self.observation_dim = 8
         self._err_obs = ErrorObservation(load_v3_scales()) if self.obs_version == "v3" else None
+        self.coil_obs_noise = float(cfg.get("coil_obs_noise", 0.01 if self.obs_version == "v4" else 0.0))
+        self._last_p_track = float("nan")
+        self._last_p_coil = float("nan")
+        self._last_p_dv = float("nan")
+        self._last_dv_x = np.zeros(6, dtype=float)
+        self._last_channel_scores = [float("nan")] * 4
+        self._last_percent = float("nan")
         self._ipf0 = np.zeros(11, dtype=float)
         self._err_fresh = True
         self.action_dim = int(cfg.get("action_dim", 6))
@@ -818,26 +834,33 @@ class DinaSimulator(_GymBase):
                 fixed[:width] = obs[:width]
                 return fixed
             return obs.astype(self.dtype)
-        if self.obs_version == "v3":
+        if self.obs_version in ("v3", "v4"):
             err = tracking_error(target, delayed)
             coils = self._coil_current(raw if isinstance(raw, dict) else {})
+            self._last_ipf_norm = coil_ratios(coils)
             if self._err_fresh:
-                self._err_obs.reset(err)
+                if self._err_obs is not None:
+                    self._err_obs.reset(err)
                 self._ipf0 = np.array(coils, copy=True)
                 self._err_fresh = False
-            else:
+            elif self._err_obs is not None:
                 self._err_obs.update(err)
             prev = box_normalized(self._last_total_volts, ACTION_MIN, ACTION_MAX)
-            policy = self._err_obs.compose(self._target_rate(time_ms), prev)
             step = self.current_step if step_index is None else int(step_index)
             true_err = tracking_error(target, self.physical_measurement(
                 raw if isinstance(raw, dict) else {}))
+            err_scale = self._err_obs.scale if self._err_obs is not None else load_v3_scales()["err_scale"]
             critic = compose_critic(
                 coils, self._ipf0, true_err, time_ms, step, int(self.max_steps),
                 float(self.curriculum_level), self._physics, self.bias_volts,
                 ACTION_MIN, ACTION_MAX, ipf_scale=self.ipf_scale,
-                err_scale=self._err_obs.scale)
-            return np.concatenate([policy, critic]).astype(self.dtype)
+                err_scale=err_scale)
+            if self.obs_version == "v3":
+                policy = self._err_obs.compose(self._target_rate(time_ms), prev)
+                return np.concatenate([policy, critic]).astype(self.dtype)
+            coil_obs = coil_observation(coils, self.rng, noise_std=self.coil_obs_noise)
+            policy = compose_v4(err, self._target_rate(time_ms), prev, coil_obs)
+            return np.concatenate([policy, critic, absolute_target_block(target)]).astype(self.dtype)
         obs = np.concatenate([delayed.astype(self.dtype), self.target])
         return scale_policy_obs(obs).astype(self.dtype)
 
@@ -905,8 +928,8 @@ class DinaSimulator(_GymBase):
         for idx in self.dead_pairs:
             self.bias_volts[idx] = 0.0
         self._last_total_volts = np.array(self.bias_volts, copy=True)
-        if self.obs_version == "v3" and not self.residual.get("enabled"):
-            # v3 prev_action is the normalized total voltage, not the raw action.
+        if self.obs_version in ("v3", "v4") and not self.residual.get("enabled"):
+            # prev_action is the normalized total voltage, not the raw action.
             self.prev_action = box_normalized(self._last_total_volts, lo, hi)
 
     def zero_volt_policy_action(self) -> np.ndarray:
@@ -1032,10 +1055,49 @@ class DinaSimulator(_GymBase):
         info["total_volts"] = [float(v) for v in self._last_total_volts]
         if getattr(self, "_last_command", None) is not None and len(self._last_command):
             info["cs_command_v"] = float(self._last_command[0])
-        norm = getattr(self, "_last_ipf_norm", None)
-        if norm is not None:
-            info["ipf_norm_abs"] = [float(value) for value in np.abs(norm)]
+        coils = self._coil_current(result if isinstance(result, dict) else {})
+        ratios = coil_ratios(coils)
+        self._last_ipf_norm = ratios
+        info["ipf_ratio"] = [float(value) for value in ratios]
+        info["ipf_norm_abs"] = [float(value) for value in ratios]
+        info["p_track"] = float(getattr(self, "_last_p_track", float("nan")))
+        info["p_coil"] = float(getattr(self, "_last_p_coil", float("nan")))
+        info["p_dv"] = float(getattr(self, "_last_p_dv", float("nan")))
+        dv_x = getattr(self, "_last_dv_x", None)
+        info["dv_x"] = [] if dv_x is None else [float(value) for value in np.asarray(dv_x).ravel()[:6]]
+        scores = getattr(self, "_last_channel_scores", None) or []
+        info["channel_score"] = [float(value) for value in list(scores)[:4]]
+        info["percent_reward"] = float(getattr(self, "_last_percent", float("nan")))
+        if self.target is not None and isinstance(result, dict) and not result.get("failure"):
+            meas = self._meas_ka(result)
+            target = np.asarray(self.target, dtype=float).ravel()
+            info["abs_err"] = [
+                abs(float(meas["Ip"]) - float(target[0])),
+                abs(float(meas["Rmin"]) - float(target[1])) * 1000.0,
+                abs(float(meas["Rmax"]) - float(target[2])) * 1000.0,
+                abs(float(meas["kappa"]) - float(target[3])),
+            ]
         return info
+
+    def _set_step_terms(self, tracking, coil, voltage, dv_x, scores, percent) -> None:
+        self._last_p_track = float(tracking)
+        self._last_p_coil = float(coil)
+        self._last_p_dv = float(voltage)
+        self._last_dv_x = np.asarray(dv_x, dtype=float).ravel()[:6]
+        self._last_channel_scores = [float(value) for value in list(scores)[:4]]
+        self._last_percent = float(percent)
+
+    def _pair_voltage_penalty(self, previous):
+        scale = voltage_step_scale(ACTION_MIN, ACTION_MAX)
+        return voltage_step_penalty(self._last_total_volts, previous, scale)
+
+    def _last_obs(self):
+        if self.history["observation"]:
+            return self.history["observation"][-1]
+        return np.zeros(self.observation_dim, dtype=self.dtype)
+
+    def _terminal_reward(self) -> float:
+        return float(self.reward_fn.terminal_reward) * self.reward_scale
 
     def step(self, action: np.ndarray):
         norm = np.clip(np.asarray(action, dtype=float).ravel(), -1.0, 1.0)
@@ -1043,33 +1105,50 @@ class DinaSimulator(_GymBase):
             padded = np.zeros(self.action_dim, dtype=float)
             padded[:norm.size] = norm
             norm = padded
+        previous_volts = np.array(self._last_total_volts, dtype=float, copy=True)
         processed_action = self._process_action(norm)
         try:
             result = self.engine.step(processed_action)
         except Exception as exc:
             self._note_disruption()
-            last_obs = (self.history["observation"][-1]
-                        if self.history["observation"]
-                        else np.zeros(self.observation_dim, dtype=self.dtype))
-            return last_obs, -1000.0 * self.reward_scale, True, False, {"error": str(exc)}
+            return self._last_obs(), -1000.0 * self.reward_scale, True, False, {"error": str(exc)}
 
+        p_dv, dv_x = self._pair_voltage_penalty(previous_volts)
+        shaped = self.obs_version == "v4"
         if isinstance(result, dict) and result.get("failure"):
             self._note_disruption()
-            last_obs = (self.history["observation"][-1]
-                        if self.history["observation"]
-                        else np.zeros(self.observation_dim, dtype=self.dtype))
+            self._set_step_terms(
+                float("nan"), float("nan"), p_dv, dv_x, [],
+                float(self.reward_fn.terminal_reward))
             info = self._step_info(result)
             info["failure"] = True
-            info["reward_scaled"] = float(self.reward_fn.terminal_reward) * self.reward_scale
-            return last_obs, info["reward_scaled"], True, False, info
+            info["failure_reason"] = "disruption"
+            info["reward_scaled"] = self._terminal_reward()
+            return self._last_obs(), info["reward_scaled"], True, False, info
 
+        meas = self._meas_ka(result if isinstance(result, dict) else {})
+        tracking = float(self.reward_fn(observation=meas, target=self.target, action=norm))
+        scores = channel_scores(meas, self.target)
+        coils = self._coil_current(result if isinstance(result, dict) else {})
+        p_coil = coil_penalty(coils) if shaped else 0.0
+        if not shaped:
+            p_dv, dv_x = 0.0, np.zeros(6)
+        limit = coil_limit_name(coils) if shaped else None
+        if limit:
+            self._set_step_terms(
+                tracking, p_coil, p_dv, dv_x, scores, float(self.reward_fn.terminal_reward))
+            info = self._step_info(result if isinstance(result, dict) else {})
+            info["failure"] = True
+            info["coil_limit"] = True
+            info["failure_reason"] = f"coil_limit:{limit}"
+            info["reward_scaled"] = self._terminal_reward()
+            self._record_history(action=processed_action, reward=self.reward_fn.terminal_reward, info=info)
+            return self._last_obs(), info["reward_scaled"], True, False, info
+
+        percent = combine_step_reward(tracking, p_coil, p_dv) if shaped else tracking
+        self._set_step_terms(tracking, p_coil, p_dv, dv_x, scores, percent)
         obs = self._compose_obs(result, step_index=self.current_step + 1)
-        reward = self.reward_fn(
-            observation=self._meas_ka(result),
-            target=self.target,
-            action=norm,
-        )
-        if self.obs_version == "v3" and not self.residual.get("enabled"):
+        if self.obs_version in ("v3", "v4") and not self.residual.get("enabled"):
             self.prev_action = box_normalized(self._last_total_volts, ACTION_MIN, ACTION_MAX)
         else:
             self.prev_action = np.asarray(norm[:self.action_dim], dtype=float)
@@ -1078,10 +1157,11 @@ class DinaSimulator(_GymBase):
         time_ms = float((result or {}).get("time_ms", 0.0) or 0.0) if isinstance(result, dict) else 0.0
         truncated = self.current_step >= self.max_steps or time_ms >= self.cutoff_ms - 1e-6
         info = self._step_info(result if isinstance(result, dict) else {})
-        info["reward_scaled"] = float(reward) * self.reward_scale
+        info["failure_reason"] = ""
+        info["reward_scaled"] = float(percent) * self.reward_scale
         self._record_history(
-            observation=obs, action=processed_action, reward=reward, info=info)
-        return obs, float(reward) * self.reward_scale, False, truncated, info
+            observation=obs, action=processed_action, reward=percent, info=info)
+        return obs, info["reward_scaled"], False, truncated, info
 
 
 def _register_asymmetric_critic() -> None:

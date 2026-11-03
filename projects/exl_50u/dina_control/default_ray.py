@@ -182,15 +182,18 @@ def observation_dim_for(obs_version: str, obs_blocks, pf34: bool) -> int:
     if obs_version == "v3":
         from .critic_obs import OBS_WITH_CRITIC_DIM
         return OBS_WITH_CRITIC_DIM
+    if obs_version == "v4":
+        from .obs_v4 import OBS_V4_TOTAL
+        return OBS_V4_TOTAL
     return 8
 
 
 def action_bias_enabled(obs_version: str) -> bool:
-    """Start-time inverted-voltage bias (plan 3.1). On by default for v3 only."""
+    """Start-time inverted-voltage bias. On by default for v3 and v4."""
     raw = os.environ.get("DINA_ACTION_BIAS", "").strip().lower()
     if raw:
         return raw in _TRUE
-    return obs_version == "v3"
+    return obs_version in ("v3", "v4")
 
 
 def action_bias_config(enabled: bool) -> dict:
@@ -210,7 +213,7 @@ def two_phase_target_rand() -> dict:
     return {
         "ip_scale_l0": (0.95, 1.05),
         "ip_scale_l1": (0.70, 1.10),
-        "mode_probs": {"two_phase": 0.7, "table": 0.15, "own_experiment": 0.15},
+        "mode_probs": {"two_phase": 0.70, "table": 0.30, "own_experiment": 0.0},
         "ip_rate_max_kA_per_ms": rate,
         "p_start_offset": 0.3,
         "shape_ramp_frac": 0.6,
@@ -425,7 +428,8 @@ def plant_env(base_env) -> dict:
 
 
 def launch_plants(base_port: int, num_plants: int, bind_host: str | None = None,
-                  log_dir: Path | None = None, stop_existing: bool = True) -> list[int]:
+                  log_dir: Path | None = None, stop_existing: bool = True,
+                  timeout: float = 30.0) -> list[int]:
     """Start num_plants plant_server processes on this node. Returns the ports.
 
     bind_host defaults to DINA_PLANT_BIND (127.0.0.1). Multi-node runs bind
@@ -459,7 +463,7 @@ def launch_plants(base_port: int, num_plants: int, bind_host: str | None = None,
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-    missing = [port for port in ports if not _wait_port(port)]
+    missing = [port for port in ports if not _wait_port(port, timeout=float(timeout))]
     if missing:
         raise RuntimeError(f"plant 未监听: {missing}，日志在 {log_dir}")
     return ports
@@ -507,7 +511,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     config.train_shots = list(TRAIN_SHOTS)
     config.eval_shot = EVAL_SHOT
     config.observation_keys = list(TARGET_KEYS) + [f"{k}_ref" for k in TARGET_KEYS]
-    obs_version = os.environ.get("DINA_OBS_VERSION", "v3").strip().lower() or "v3"
+    obs_version = os.environ.get("DINA_OBS_VERSION", "v4").strip().lower() or "v4"
     obs_blocks = _obs_blocks_from_env()
     pf34 = pf34_enabled()
     config.pf34_enabled = pf34
@@ -566,7 +570,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
         simulator.target_rand = {
             "ip_scale_l0": (0.95, 1.05),
             "ip_scale_l1": (0.70, 1.10),
-            "mode_probs": {"anchored_random": 0.7, "table": 0.15, "own_experiment": 0.15},
+            "mode_probs": {"anchored_random": 0.70, "table": 0.30, "own_experiment": 0.0},
             "ip_rate_max_kA_per_ms": float(os.environ.get("DINA_IP_RATE_MAX", "1.2") or 1.2),
             "shape_ramp_frac": 0.6,
         }
@@ -588,9 +592,20 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     simulator.dref_tau_ms = float(os.environ.get("DINA_DREF_TAU_MS", "50") or 50)
     simulator.terminal_schedule = [-200.0, -1000.0]
     simulator.early_replay = early_replay_config()
-    if obs_version == "v3":
+    if obs_version in ("v3", "v4"):
         from .critic_obs import critic_obs_spec
-        simulator.critic_obs = critic_obs_spec()
+        spec = critic_obs_spec()
+        if obs_version == "v4":
+            from .obs_v4 import OBS_V4_DIM, OBS_V4_TOTAL
+            spec = dict(spec)
+            spec["policy_dim"] = OBS_V4_DIM
+            spec["total_dim"] = OBS_V4_TOTAL
+            spec["blocks"] = list(spec["blocks"]) + ["target_abs"]
+            spec["dims"] = dict(spec["dims"])
+            spec["dims"]["target_abs"] = 4
+            spec["scales"] = dict(spec["scales"])
+            spec["scales"]["target_abs"] = [500.0, 0.31, 1.25, 1.9]
+        simulator.critic_obs = spec
     raw_cs = os.environ.get("DINA_INIT_CS_V", "nan").strip() or "nan"
     simulator.init_cs_volt = float(raw_cs)
     scale_env = os.environ.get("DINA_RESIDUAL_SCALE", "").strip()
@@ -742,15 +757,21 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     # 旧 API 的 FullyConnectedNetwork 读这个键，把 log_std 从网络输出里拆成独立参数。
     # 默认初始值是 0（标准差 1）。建好算法后由 DinaTrainCallback 改成 log(0.2) 并夹住。
     model.free_log_std = True
-    if obs_version == "v3":
+    if obs_version in ("v3", "v4"):
         from .asymmetric_critic import CUSTOM_MODEL_NAME, ensure_registered, smooth_config
         from .critic_obs import POLICY_DIM, VF_HIDDENS
         ensure_registered()
-        # Policy trunk stays 64×64 tanh on the first 22 dims. The value trunk
-        # is a separate 128×128 tanh net on the full observation.
+        # Policy trunk stays 64×64 tanh. v4 reads 25 values; v3 reads 22.
+        # The value trunk is a separate 128×128 tanh net on the full observation.
+        # Privileged columns, including the v4 absolute target, start at zero.
+        if obs_version == "v4":
+            from .obs_v4 import OBS_V4_DIM
+            policy_dim = OBS_V4_DIM
+        else:
+            policy_dim = POLICY_DIM
         model.custom_model = CUSTOM_MODEL_NAME
         model.custom_model_config = {
-            "policy_dim": POLICY_DIM,
+            "policy_dim": int(policy_dim),
             "vf_hiddens": list(VF_HIDDENS),
             "smooth": smooth_config(),
         }

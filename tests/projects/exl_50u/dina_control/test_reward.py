@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 
 from projects.exl_50u.dina_control.rewards import (
-    SOFTPLUS, channel_score, compute_tracking_reward,
+    REWARD_WEIGHTS, SOFTPLUS, _smooth_max, channel_score, compute_tracking_reward,
 )
 
 
@@ -31,23 +31,27 @@ class TestDinaReward(unittest.TestCase):
         reward = compute_tracking_reward(self._obs(target), target)
         self.assertAlmostEqual(reward, 100.0, places=5)
 
-    def test_ip_wide_scale_keeps_a_gradient(self):
-        zero = channel_score(0.0, SOFTPLUS[0])
-        at_two = channel_score(0.02, SOFTPLUS[0])
-        at_ten = channel_score(0.10, SOFTPLUS[0])
-        at_seventeen = channel_score(0.17, SOFTPLUS[0])
-        self.assertAlmostEqual(zero, 1.0, places=5)
-        self.assertGreater(at_two, 0.60)
-        self.assertLess(at_two, 0.85)
-        self.assertGreater(at_ten, 0.15)
-        self.assertLess(at_ten, 0.35)
-        self.assertGreater(at_seventeen, 0.05)
-        self.assertLess(at_seventeen, 0.20)
-        self.assertGreater(at_ten, at_seventeen)
-        narrow_only = channel_score(0.17, {"good": 0.0, "bad": 0.06})
-        self.assertGreater(at_seventeen, narrow_only * 5.0)
+    def test_every_channel_uses_the_same_tolerance_shape(self):
+        self.assertEqual(REWARD_WEIGHTS, (1.4, 1.0, 1.0, 0.8))
+        for spec in SOFTPLUS:
+            self.assertEqual(spec["good"], 0.0)
+            self.assertIn("wide_bad", spec)
+            self.assertGreater(spec["wide_bad"], spec["bad"])
+        self.assertAlmostEqual(channel_score(0.0, SOFTPLUS[0]), 1.0, places=5)
 
-    def test_rmin_without_wide_bad_is_unchanged(self):
-        blended = channel_score(0.1, SOFTPLUS[1])
-        plain = channel_score(0.1, {"good": 0.001, "bad": 0.1})
-        self.assertAlmostEqual(blended, plain, places=6)
+    def test_equal_tolerance_marginals_follow_the_weights(self):
+        base = [spec["bad"] / 3.0 for spec in SOFTPLUS]
+        step = 1.0e-4
+
+        def reward(errors):
+            parts = [channel_score(errors[index], SOFTPLUS[index]) for index in range(4)]
+            return _smooth_max(parts, REWARD_WEIGHTS, alpha=-1.0) * 100.0
+
+        margins = []
+        for index, tol in enumerate(base):
+            moved = list(base)
+            moved[index] += step
+            margins.append((reward(base) - reward(moved)) / step * tol)
+        ratios = [margins[index] / margins[1] for index in range(4)]
+        for got, want in zip(ratios, (1.4, 1.0, 1.0, 0.8)):
+            self.assertAlmostEqual(got, want, delta=0.05)

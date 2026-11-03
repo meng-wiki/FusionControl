@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -39,10 +40,14 @@ class TestTestRunnerUnits(unittest.TestCase):
     def test_ip_is_physical_and_zero_action_is_zero_volts(self):
         plant = _FakePlant()
         with tempfile.TemporaryDirectory() as tmp:
-            rows = run_test(
-                "", plant_mode="off", max_steps=5, eval_seed=0,
-                out_dir=tmp, engine=plant,
-            )
+            os.environ["DINA_ACTION_BIAS"] = "0"
+            try:
+                rows = run_test(
+                    "", plant_mode="off", max_steps=5, eval_seed=0,
+                    out_dir=tmp, engine=plant,
+                )
+            finally:
+                os.environ.pop("DINA_ACTION_BIAS", None)
             ip = np.array([row["Ip"] for row in rows])
             err = np.array([row["Ip_err"] for row in rows])
             self.assertTrue(np.all((ip > 100.0) & (ip < 800.0)))

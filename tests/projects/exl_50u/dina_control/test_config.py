@@ -53,11 +53,12 @@ class TestDinaRayConfig(unittest.TestCase):
         cfg = self._get_config(start_docker=False)
         self.assertEqual(list(cfg.train_shots), list(self.TRAIN_SHOTS))
         self.assertEqual(cfg.eval_shot, self.EVAL_SHOT)
-        # v3 error observation plus the critic-only block (policy still reads 22).
-        from projects.exl_50u.dina_control.critic_obs import OBS_WITH_CRITIC_DIM, POLICY_DIM
-        self.assertEqual(cfg.simulator.obs_version, "v3")
-        self.assertEqual(POLICY_DIM, 22)
-        self.assertEqual(cfg.observation_dim, OBS_WITH_CRITIC_DIM)
+        # v4: 25 policy values, 51 critic values, 4 absolute targets.
+        from projects.exl_50u.dina_control.obs_v4 import OBS_V4_DIM, OBS_V4_TOTAL
+        self.assertEqual(cfg.simulator.obs_version, "v4")
+        self.assertEqual(OBS_V4_DIM, 25)
+        self.assertEqual(cfg.observation_dim, OBS_V4_TOTAL)
+        self.assertEqual(cfg.trainer.training.model.custom_model_config["policy_dim"], 25)
         self.assertEqual(cfg.trainer.training.model.custom_model, "dina_asymmetric_critic")
         self.assertEqual(list(cfg.trainer.training.model.fcnet_hiddens), [64, 64])
         self.assertFalse(cfg.trainer.training.model.vf_share_layers)
@@ -75,7 +76,7 @@ class TestDinaRayConfig(unittest.TestCase):
         env_config = cfg.trainer.evaluation.evaluation_config["env_config"]
         self.assertEqual(env_config["max_steps"], 500)
         self.assertEqual(env_config["start_ms_override"], 700)
-        self.assertEqual(env_config["observation_dim"], OBS_WITH_CRITIC_DIM)
+        self.assertEqual(env_config["observation_dim"], OBS_V4_TOTAL)
         self.assertTrue(cfg.simulator.apply_obs_noise)
         self.assertEqual(cfg.trainer.evaluation.evaluation_config["env_config"]["shot"],
                          self.EVAL_SHOT)
@@ -88,7 +89,10 @@ class TestDinaRayConfig(unittest.TestCase):
         self.assertEqual(self.ACTION_MAX[0], 100)
         self.assertEqual(self.ACTION_MIN[1], -230)
         self.assertEqual(self.ACTION_MAX[4], 348)
-        self.assertEqual(self.TEST_SHOT, 14079)
+        self.assertEqual(self.TEST_SHOT, 20561)
+        self.assertEqual(cfg.simulator.target_rand["mode_probs"]["two_phase"], 0.70)
+        self.assertEqual(cfg.simulator.target_rand["mode_probs"]["table"], 0.30)
+        self.assertEqual(cfg.simulator.target_rand["mode_probs"]["own_experiment"], 0.0)
 
     def test_action_noise_and_eval_are_not_the_old_run(self):
         cfg = self._get_config(start_docker=False)

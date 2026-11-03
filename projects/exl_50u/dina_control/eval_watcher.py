@@ -1,15 +1,10 @@
-"""Validation on a separate eval node (plan 5.1 item 9, section 7).
+"""Fast validation while training, then the confirmation that picks best.
 
-Training only saves checkpoints (``DINA_EVAL_MODE=offline``). This watcher
-runs on the eval node, polls the run directory for new checkpoints and rolls
-the val suite (and optionally the grid) in parallel on that node's plants.
-Results go to ``<run_dir>/eval_node/<checkpoint>/`` plus a history csv and
-``best.json``. The model is picked on the full val suite only.
-
-Example (eval node, plants registered under /fs2/run/plants/eval)::
-
-    python -m projects.exl_50u.dina_control.eval_watcher \\
-        --run-dir /fs2/runs/v3_s0_xxxx --endpoints @/fs2/run/plants/eval --grid-every 5
+Training saves a checkpoint every 5 iterations. This watcher evaluates the
+latest multiple of 20, four noisy 14795 table episodes in parallel. E1 and E3
+write ``run_dir/STOP``. The training callback already stops when that file
+appears. After ``TRAIN_DONE``, ``--confirm`` runs the 12-episode check and
+copies the selected checkpoint to ``best/``.
 """
 from __future__ import annotations
 
@@ -17,15 +12,22 @@ import argparse
 import csv
 import json
 import math
+import shutil
 import time
 from pathlib import Path
 
 import numpy as np
 
+from .selection import (
+    FAST_EVERY, choose_best, empty_fast_state, note_fast_eval, select_candidates,
+)
+
 HISTORY_FIELDS = (
-    "checkpoint", "iteration", "env_steps", "val_episodes", "val_survive_full",
-    "val_survive_ramp", "val_mae_ip_ramp", "val_mae_ip_flat", "table_ip_800_900",
-    "grid_episodes", "grid_survive_full", "grid_mae_ip_ramp", "grid_mae_ip_flat",
+    "checkpoint", "iteration", "env_steps", "e4",
+    "rel_ip", "rel_rmin", "rel_rmax", "rel_kappa",
+    "n_alive", "n_total", "p_dv", "e1_streak", "e3_streak",
+    "best_e4", "best_iteration", "rule",
+    "mae_ip_kA", "mae_rmin_mm", "mae_rmax_mm", "mae_kappa",
     "wall_s",
 )
 
@@ -39,14 +41,25 @@ def find_checkpoints(run_dir: Path) -> list[Path]:
         if (path / "policies" / "default_policy").is_dir() or (path / "algorithm_state.pkl").exists() \
                 or (path / "rllib_checkpoint.json").exists():
             found.append(path)
-    return sorted(found, key=lambda item: (item.stat().st_mtime, item.name))
+    return sorted(found, key=lambda item: (item.name, item.stat().st_mtime))
 
 
-def _iteration_of(path: Path) -> int:
+def load_catalog(run_dir: Path) -> dict:
+    path = Path(run_dir) / "checkpoint_catalog.json"
+    if not path.is_file():
+        return {}
     try:
-        return int(path.name.rsplit("_", 1)[-1])
-    except ValueError:
-        return -1
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _finite(value) -> bool:
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
 
 
 def _mean(rows, key) -> float:
@@ -61,63 +74,38 @@ def _mean(rows, key) -> float:
     return float(np.mean(values)) if values else float("nan")
 
 
-def summarize_rows(val_rows: list[dict], grid_rows: list[dict] | None = None) -> dict:
-    table = [row for row in val_rows if row.get("target_mode") == "table"
-             and not row.get("apply_noise")]
-    out = {
-        "val_episodes": len(val_rows),
-        "val_survive_full": _mean(val_rows, "survive_full"),
-        "val_survive_ramp": _mean(val_rows, "survive_ramp"),
-        "val_mae_ip_ramp": _mean(val_rows, "mae_ip_rel_ramp"),
-        "val_mae_ip_flat": _mean(val_rows, "mae_ip_rel_flat"),
-        "table_ip_800_900": _mean(table, "ip_800_900"),
-        "grid_episodes": len(grid_rows or []),
-        "grid_survive_full": _mean(grid_rows or [], "survive_full"),
-        "grid_mae_ip_ramp": _mean(grid_rows or [], "mae_ip_rel_ramp"),
-        "grid_mae_ip_flat": _mean(grid_rows or [], "mae_ip_rel_flat"),
+def _fast_summary(rows: list[dict]) -> dict:
+    finished = [
+        row for row in rows
+        if int(row.get("survive_full") or 0) == 1 and _finite(row.get("e_bar"))
+    ]
+    return {
+        "e4": _mean(finished, "e_bar"),
+        "n_alive": len(finished),
+        "n_total": len(rows),
+        "p_dv": _mean(rows, "p_dv_mean"),
+        "rel_ip": _mean(finished, "rel_ip"),
+        "rel_rmin": _mean(finished, "rel_rmin"),
+        "rel_rmax": _mean(finished, "rel_rmax"),
+        "rel_kappa": _mean(finished, "rel_kappa"),
+        "mae_ip_kA": _mean(finished, "mae_ip_kA"),
+        "mae_rmin_mm": _mean(finished, "mae_rmin_mm"),
+        "mae_rmax_mm": _mean(finished, "mae_rmax_mm"),
+        "mae_kappa": _mean(finished, "mae_kappa"),
     }
-    return out
-
-
-def selection_key(summary: dict) -> tuple:
-    """Higher is better: full survival first, then the mean of ramp and flat Ip MAE."""
-    survive = summary.get("val_survive_full", float("nan"))
-    errors = [summary.get("val_mae_ip_ramp"), summary.get("val_mae_ip_flat")]
-    finite = [float(v) for v in errors if v is not None and math.isfinite(float(v))]
-    err = float(np.mean(finite)) if finite else float("inf")
-    return (float(survive) if math.isfinite(float(survive)) else -1.0, -err)
-
-
-def _env_steps(checkpoint: Path) -> float:
-    """num_env_steps_sampled_lifetime of the progress.csv row for this iteration, if any."""
-    iteration = _iteration_of(checkpoint)
-    for parent in [checkpoint.parent, *checkpoint.parents][:4]:
-        progress = parent / "progress.csv"
-        if not progress.is_file():
-            continue
-        with progress.open(encoding="utf-8") as handle:
-            for row in csv.DictReader(handle):
-                if str(row.get("training_iteration", "")).strip() == str(iteration):
-                    for key in ("num_env_steps_sampled_lifetime", "num_env_steps_sampled"):
-                        try:
-                            return float(row[key])
-                        except (KeyError, TypeError, ValueError):
-                            continue
-    return float("nan")
 
 
 class Watcher:
     def __init__(self, cfg, run_dir: Path, endpoints, out_dir: Path | None = None,
-                 grid_every: int = 0, run_suite=None, val_split: str = "val"):
+                 run_suite=None, **_ignored):
         self.cfg = cfg
         self.run_dir = Path(run_dir)
         self.endpoints = list(endpoints or [])
         self.out_dir = Path(out_dir) if out_dir else self.run_dir / "eval_node"
         self.out_dir.mkdir(parents=True, exist_ok=True)
-        self.grid_every = int(grid_every)
-        self.val_split = str(val_split or "val")
         self.state_path = self.out_dir / "watcher_state.json"
         self.state = self._load_state()
+        self.fast_state = dict(self.state.get("fast") or empty_fast_state())
         if run_suite is None:
             from .evaluate_suite import run_suite as _run_suite
             run_suite = _run_suite
@@ -125,50 +113,97 @@ class Watcher:
 
     def _load_state(self) -> dict:
         if self.state_path.is_file():
-            return json.loads(self.state_path.read_text(encoding="utf-8"))
-        return {"done": [], "best": None, "count": 0}
+            try:
+                return json.loads(self.state_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+        return {"done": [], "fast": empty_fast_state()}
 
     def _save_state(self) -> None:
+        self.state["fast"] = self.fast_state
         self.state_path.write_text(json.dumps(self.state, indent=2, ensure_ascii=False),
                                    encoding="utf-8")
 
-    def pending(self) -> list[Path]:
-        done = set(self.state.get("done") or [])
-        return [path for path in find_checkpoints(self.run_dir) if str(path) not in done]
+    def _meta(self, checkpoint: Path) -> dict | None:
+        item = load_catalog(self.run_dir).get(checkpoint.name)
+        if not isinstance(item, dict) or "iteration" not in item:
+            return None
+        return item
 
-    def evaluate(self, checkpoint: Path) -> dict:
+    def pending_fast(self) -> list[tuple[Path, dict]]:
+        done = set(self.state.get("done") or [])
+        found = []
+        skipped = []
+        for path in find_checkpoints(self.run_dir):
+            if str(path) in done:
+                continue
+            meta = self._meta(path)
+            if meta is None:
+                continue
+            iteration = int(meta["iteration"])
+            if iteration > 0 and iteration % FAST_EVERY == 0:
+                found.append((path, meta))
+            else:
+                skipped.append(str(path))
+        if skipped:
+            self.state["done"] = list(self.state.get("done") or []) + skipped
+            self._save_state()
+        return found
+
+    def evaluate(self, checkpoint: Path, meta: dict) -> dict:
         from .evaluate_suite import write_episodes
 
         started = time.time()
         dest = self.out_dir / checkpoint.name
-        val_rows = self._run_suite(self.cfg, str(checkpoint), split=self.val_split,
-                                   ports=self.endpoints or None)
-        write_episodes(dest / "val.csv", val_rows)
-        grid_rows = None
-        count = int(self.state.get("count", 0)) + 1
-        if self.grid_every and count % self.grid_every == 0:
-            grid_rows = self._run_suite(self.cfg, str(checkpoint), split="grid",
-                                        ports=self.endpoints or None)
-            write_episodes(dest / "grid.csv", grid_rows)
-        summary = summarize_rows(val_rows, grid_rows)
+        rows = self._run_suite(self.cfg, str(checkpoint), split="fast",
+                               ports=self.endpoints or None)
+        write_episodes(dest / "val.csv", rows)
+        summary = _fast_summary(rows)
+        iteration = int(meta["iteration"])
+        env_steps = float(meta.get("env_steps") or float("nan"))
+        self.fast_state = note_fast_eval(
+            self.fast_state, env_steps=int(env_steps) if _finite(env_steps) else 0,
+            iteration=iteration, e4=summary["e4"], n_alive=summary["n_alive"],
+            n_total=max(int(summary["n_total"]), 1))
         summary.update({
             "checkpoint": str(checkpoint),
-            "iteration": _iteration_of(checkpoint),
-            "env_steps": _env_steps(checkpoint),
+            "iteration": iteration,
+            "env_steps": env_steps,
+            "e1_streak": int(self.fast_state.get("e1_streak") or 0),
+            "e3_streak": int(self.fast_state.get("e3_streak") or 0),
+            "best_e4": self.fast_state.get("best_e4"),
+            "best_iteration": self.fast_state.get("best_iteration"),
+            "rule": self.fast_state.get("rule") or "",
             "wall_s": round(time.time() - started, 1),
         })
         (dest / "summary.json").write_text(
             json.dumps(summary, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
         self._append_history(summary)
-        best = self.state.get("best")
-        if best is None or selection_key(summary) > selection_key(best):
-            self.state["best"] = summary
-            (self.out_dir / "best.json").write_text(
-                json.dumps(summary, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+        self._maybe_stop(summary)
         self.state["done"] = list(self.state.get("done") or []) + [str(checkpoint)]
-        self.state["count"] = count
         self._save_state()
         return summary
+
+    def _maybe_stop(self, summary: dict) -> None:
+        rule = str(summary.get("rule") or "")
+        if rule not in ("E1", "E3"):
+            return
+        path = self.run_dir / "STOP"
+        if path.is_file():
+            return
+        lines = [
+            rule,
+            f"iteration: {summary.get('iteration')}",
+            f"env_steps: {summary.get('env_steps')}",
+            f"e4: {summary.get('e4')}",
+            f"best_e4: {summary.get('best_e4')}",
+            f"best_iteration: {summary.get('best_iteration')}",
+            f"e1_streak: {summary.get('e1_streak')}",
+            f"e3_streak: {summary.get('e3_streak')}",
+            f"n_alive: {summary.get('n_alive')}",
+        ]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print(f"wrote {path} rule={rule}", flush=True)
 
     def _append_history(self, summary: dict) -> None:
         path = self.out_dir / "val_history.csv"
@@ -179,56 +214,231 @@ class Watcher:
                 writer.writeheader()
             writer.writerow({key: summary.get(key, "") for key in HISTORY_FIELDS})
 
-    def run(self, poll_s: float = 60.0, once: bool = False, latest_only: bool = True) -> None:
+    def run(self, poll_s: float = 30.0, once: bool = False, latest_only: bool = True) -> None:
         while True:
-            pending = self.pending()
+            pending = self.pending_fast()
             if latest_only and len(pending) > 1:
-                # Validation is slower than training; skip to the newest checkpoint.
-                skipped = pending[:-1]
-                self.state["done"] = list(self.state.get("done") or []) + [str(p) for p in skipped]
+                skipped = [str(path) for path, _meta in pending[:-1]]
+                self.state["done"] = list(self.state.get("done") or []) + skipped
                 pending = pending[-1:]
-            for checkpoint in pending:
-                summary = self.evaluate(checkpoint)
-                print(json.dumps({k: summary[k] for k in ("checkpoint", "val_survive_full",
-                                                          "val_mae_ip_ramp", "val_mae_ip_flat",
-                                                          "wall_s")}, ensure_ascii=False,
-                                 default=str), flush=True)
+            for checkpoint, meta in pending:
+                summary = self.evaluate(checkpoint, meta)
+                print(json.dumps({
+                    "checkpoint": summary["checkpoint"],
+                    "iteration": summary["iteration"],
+                    "e4": summary["e4"],
+                    "n_alive": summary["n_alive"],
+                    "p_dv": summary["p_dv"],
+                    "rule": summary["rule"],
+                    "wall_s": summary["wall_s"],
+                }, ensure_ascii=False, default=str), flush=True)
             if once:
                 return
-            if (self.run_dir / "STOP").is_file() and not self.pending():
+            if self._training_finished() and not self.pending_fast():
                 return
             time.sleep(float(poll_s))
 
+    def _training_finished(self) -> bool:
+        return (self.run_dir / "TRAIN_DONE").is_file()
+
+    def confirm(self, endpoints) -> dict:
+        """12-episode confirmation on up to 8 candidates, then write best.json."""
+        from .evaluate_suite import confirm_specs, fast_eval_specs, run_jobs, write_episodes
+
+        ports = list(endpoints or self.endpoints)
+        history = self._read_history()
+        catalog = {}
+        by_name = load_catalog(self.run_dir)
+        for path in find_checkpoints(self.run_dir):
+            meta = by_name.get(path.name) or {}
+            if "iteration" in meta:
+                catalog[int(meta["iteration"])] = str(path)
+        rows = []
+        for item in history:
+            checkpoint = str(item.get("checkpoint") or "")
+            if not checkpoint:
+                continue
+            rows.append({
+                "checkpoint": checkpoint,
+                "iteration": int(float(item["iteration"])) if _finite(item.get("iteration")) else 0,
+                "env_steps": float(item["env_steps"]) if _finite(item.get("env_steps")) else 0,
+                "e4": float(item["e4"]) if _finite(item.get("e4")) else float("nan"),
+                "n_alive": int(float(item["n_alive"])) if _finite(item.get("n_alive")) else 0,
+                "n_total": int(float(item["n_total"])) if _finite(item.get("n_total")) else 4,
+                "p_dv": float(item["p_dv"]) if _finite(item.get("p_dv")) else float("nan"),
+            })
+        candidates = select_candidates(rows, catalog)
+        for candidate in candidates:
+            meta = by_name.get(Path(str(candidate.get("checkpoint") or "")).name) or {}
+            if _finite(meta.get("env_steps")):
+                candidate["env_steps"] = float(meta["env_steps"])
+            if _finite(meta.get("iteration")):
+                candidate["iteration"] = int(meta["iteration"])
+        self._fill_fast(candidates, ports, fast_eval_specs, run_jobs, write_episodes)
+        jobs = []
+        for candidate in candidates:
+            for spec in confirm_specs():
+                jobs.append({
+                    "checkpoint": candidate["checkpoint"],
+                    "spec": spec,
+                    "seed": int(spec["eval_seeds"][0]),
+                })
+        results = run_jobs(self.cfg, jobs, ports) if jobs else []
+        by_ckpt: dict[str, list] = {}
+        for row in results:
+            by_ckpt.setdefault(str(row.get("checkpoint")), []).append(row)
+        scored = []
+        for candidate in candidates:
+            mine = by_ckpt.get(str(candidate["checkpoint"]), [])
+            if mine:
+                write_episodes(self.out_dir / Path(candidate["checkpoint"]).name / "confirm.csv", mine)
+            table = [row for row in mine if row.get("group") == "table" or row.get("target_mode") == "table"]
+            alive = [row for row in mine if int(row.get("survive_full") or 0) == 1 and _finite(row.get("e_bar"))]
+            two_dead = [
+                row for row in mine
+                if row.get("group") == "two_phase" and int(row.get("survive_full") or 0) != 1
+            ]
+            scored.append({
+                "checkpoint": candidate["checkpoint"],
+                "iteration": int(candidate.get("iteration") or 0),
+                "env_steps": int(float(candidate.get("env_steps") or 0)),
+                "e12": _mean(alive, "e_bar"),
+                "table_alive": sum(int(row.get("survive_full") or 0) == 1 for row in table),
+                "table_total": len(table),
+                "p_dv": float(candidate.get("p_dv") or float("nan")),
+                "n_alive": len(alive),
+                "n_total": len(mine),
+                "rel_ip": _mean(alive, "rel_ip"),
+                "rel_rmin": _mean(alive, "rel_rmin"),
+                "rel_rmax": _mean(alive, "rel_rmax"),
+                "rel_kappa": _mean(alive, "rel_kappa"),
+                "two_phase_failed": len(two_dead),
+                "source": candidate.get("source", ""),
+            })
+        (self.out_dir / "confirm_scores.json").write_text(
+            json.dumps(scored, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+        picked = choose_best(scored)
+        gate_met = picked is not None
+        if picked is None and scored:
+            finite = [row for row in scored if _finite(row.get("e12"))]
+            pool = finite or scored
+            picked = dict(min(pool, key=lambda row: (
+                -int(row.get("table_alive") or 0),
+                float(row["e12"]) if _finite(row.get("e12")) else 1e9,
+                int(row.get("env_steps") or 0),
+            )))
+        if picked is None:
+            raise RuntimeError("没有可复核的检查点")
+        picked["gate_met"] = bool(gate_met)
+        self._install_best(picked)
+        return picked
+
+    def _fill_fast(self, candidates, ports, fast_eval_specs, run_jobs, write_episodes) -> None:
+        missing = [row for row in candidates if not _finite(row.get("p_dv"))]
+        if not missing:
+            return
+        jobs = []
+        for candidate in missing:
+            for spec in fast_eval_specs():
+                jobs.append({
+                    "checkpoint": candidate["checkpoint"],
+                    "spec": spec,
+                    "seed": int(spec["eval_seeds"][0]),
+                })
+        results = run_jobs(self.cfg, jobs, ports)
+        grouped: dict[str, list] = {}
+        for row in results:
+            grouped.setdefault(str(row.get("checkpoint")), []).append(row)
+        for candidate in missing:
+            rows = grouped.get(str(candidate["checkpoint"]), [])
+            if not rows:
+                continue
+            write_episodes(self.out_dir / Path(candidate["checkpoint"]).name / "val.csv", rows)
+            summary = _fast_summary(rows)
+            candidate["p_dv"] = summary["p_dv"]
+            candidate["e4"] = summary["e4"]
+            candidate["n_alive"] = summary["n_alive"]
+            candidate["n_total"] = summary["n_total"]
+
+    def _install_best(self, picked: dict) -> None:
+        source = Path(picked["checkpoint"])
+        dest = self.run_dir / "best"
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(source, dest)
+        payload = {
+            "checkpoint": str(source),
+            "copied_to": str(dest),
+            "iteration": int(picked.get("iteration") or 0),
+            "env_steps": int(picked.get("env_steps") or 0),
+            "e12": picked.get("e12"),
+            "rel_ip": picked.get("rel_ip"),
+            "rel_rmin": picked.get("rel_rmin"),
+            "rel_rmax": picked.get("rel_rmax"),
+            "rel_kappa": picked.get("rel_kappa"),
+            "n_alive": int(picked.get("n_alive") or 0),
+            "n_total": int(picked.get("n_total") or 0),
+            "table_alive": int(picked.get("table_alive") or 0),
+            "table_total": int(picked.get("table_total") or 0),
+            "p_dv": picked.get("p_dv"),
+            "two_phase_failed": int(picked.get("two_phase_failed") or 0),
+            "gate_met": bool(picked.get("gate_met")),
+            "source": picked.get("source", ""),
+        }
+        text = json.dumps(payload, indent=2, ensure_ascii=False, default=str)
+        (self.out_dir / "best.json").write_text(text, encoding="utf-8")
+        (self.run_dir / "best.json").write_text(text, encoding="utf-8")
+        print(f"best iteration={payload['iteration']} e12={payload['e12']} gate={payload['gate_met']}",
+              flush=True)
+
+    def _read_history(self) -> list[dict]:
+        path = self.out_dir / "val_history.csv"
+        if not path.is_file():
+            return []
+        with path.open(encoding="utf-8") as handle:
+            return list(csv.DictReader(handle))
+
+
+def _build_cfg(profile: str, run_dir: Path):
+    import os
+
+    from .profiles import apply_run_meta, build_config
+
+    os.environ.pop("DINA_PLANT_ENDPOINTS", None)
+    cfg = build_config(profile=profile, start_plants=False, record=False)
+    apply_run_meta(cfg, run_dir)
+    return cfg
+
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="评估节点：轮询检查点并跑 val 套件")
+    parser = argparse.ArgumentParser(description="14795 快验、早停，以及训练结束后的复核")
     parser.add_argument("--run-dir", required=True)
     parser.add_argument("--endpoints", default="",
-                        help="评估节点的 plant：host:port 列表或 @登记目录；默认 DINA_EVAL_ENDPOINTS")
+                        help="host:port 列表或 @登记目录。快验用 4 个，复核可传 36 个")
     parser.add_argument("--out", default="")
     parser.add_argument("--profile", default="full")
-    parser.add_argument("--grid-every", type=int, default=0, help="每 N 个检查点加跑一次 grid")
-    parser.add_argument("--val-split", default="val",
-                        help="每个检查点的主评估 split，默认 val；table14795_clean 只跑无噪声 14795 表任务")
-    parser.add_argument("--poll-s", type=float, default=60.0)
+    parser.add_argument("--grid-every", type=int, default=0, help="保留参数，训练中不再跑网格")
+    parser.add_argument("--val-split", default="fast", help="保留参数，快验固定为 fast")
+    parser.add_argument("--poll-s", type=float, default=30.0)
     parser.add_argument("--once", action="store_true")
-    parser.add_argument("--all", action="store_true", help="不跳过积压的旧检查点")
+    parser.add_argument("--all", action="store_true", help="不跳过积压的旧快验点")
+    parser.add_argument("--confirm", action="store_true", help="训练停止后复核并写出 best")
     args = parser.parse_args(argv)
 
     import os
 
     from .multinode import endpoints_from_env, parse_endpoints
-    from .profiles import apply_run_meta, build_config
 
     endpoints = parse_endpoints(args.endpoints) if args.endpoints else endpoints_from_env(
         "DINA_EVAL_ENDPOINTS")
     if not endpoints and os.environ.get("DINA_PLANT_MODE", "") != "surrogate":
         raise SystemExit("评估节点没有 plant endpoint（--endpoints 或 DINA_EVAL_ENDPOINTS）")
-    os.environ.pop("DINA_PLANT_ENDPOINTS", None)
-    cfg = build_config(profile=args.profile, start_plants=False, record=False)
-    apply_run_meta(cfg, args.run_dir)
-    watcher = Watcher(cfg, Path(args.run_dir), endpoints, Path(args.out) if args.out else None,
-                      grid_every=args.grid_every, val_split=args.val_split)
+    cfg = _build_cfg(args.profile, Path(args.run_dir))
+    watcher = Watcher(cfg, Path(args.run_dir), endpoints,
+                      Path(args.out) if args.out else None)
+    if args.confirm:
+        watcher.confirm(endpoints)
+        return 0
     watcher.run(poll_s=args.poll_s, once=args.once, latest_only=not args.all)
     return 0
 

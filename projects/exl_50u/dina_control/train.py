@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import traceback
+from pathlib import Path
 
 from fusion_control.system.base_system import UnitSystem
 
@@ -22,6 +25,9 @@ def run_training(config):
         config=config.system,
     )
     artifact = system.train_controller(config.trainer)
+    if os.environ.get("DINA_SKIP_FINAL_ROLLOUT", "").strip().lower() in ("1", "true", "yes"):
+        print("skip final plant rollout", flush=True)
+        return artifact
     try:
         from .plot_diagnostics import write_diagnostics
         write_diagnostics(
@@ -40,8 +46,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         choices=["smoke-surrogate", "smoke-dina", "medium", "full"])
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--run-tag", default="main")
-    parser.add_argument("--obs-version", default=None, choices=["v1", "v2", "v3"],
-                        help="默认 v3（只含误差，22 维）")
+    parser.add_argument("--obs-version", default=None, choices=["v1", "v2", "v3", "v4"],
+                        help="默认 v4（误差、目标变化率、上一步电压、11 路电流，25 维）")
     parser.add_argument("--obs-blocks", default=None, help="只对 v2 有效")
     parser.add_argument("--target-mode", default=None,
                         help="默认 two_phase（两段式随机目标 + 表 + 自身实验）")
@@ -153,10 +159,20 @@ def main(argv=None):
     run_dir_file = os.environ.get("DINA_RUN_DIR_FILE", "").strip()
     if run_dir_file:
         # The eval node's checkpoint watcher reads the run directory from here.
-        from pathlib import Path
         Path(run_dir_file).parent.mkdir(parents=True, exist_ok=True)
         Path(run_dir_file).write_text(str(cfg.run_dir), encoding="utf-8")
-    return run_training(cfg)
+    done = {"status": "ok"}
+    try:
+        return run_training(cfg)
+    except BaseException as exc:
+        done = {"status": "error", "error": repr(exc), "traceback": traceback.format_exc()}
+        raise
+    finally:
+        try:
+            (Path(cfg.run_dir) / "TRAIN_DONE").write_text(
+                json.dumps(done, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError as exc:
+            print(f"TRAIN_DONE write failed: {exc}", flush=True)
 
 
 if __name__ == "__main__":

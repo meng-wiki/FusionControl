@@ -124,19 +124,19 @@ class TestDinaEnvWindow(unittest.TestCase):
 
     def test_14079_uses_experiment_table(self):
         from projects.exl_50u.dina_control.references import (
-            TEST_SHOT, experiment_csv_path, ka500_target,
+            SHOT_14079, experiment_csv_path, ka500_target,
         )
         try:
-            csv_path = experiment_csv_path(TEST_SHOT)
+            csv_path = experiment_csv_path(SHOT_14079)
         except FileNotFoundError:
             self.skipTest("14079.csv 不在本机")
-        cfg = _sim_config(apply_noise=False, shot=TEST_SHOT, train_shots=[TEST_SHOT],
+        cfg = _sim_config(apply_noise=False, shot=SHOT_14079, train_shots=[SHOT_14079],
                           max_steps=500)
         cfg["csv_14079"] = csv_path
         sim = DinaSimulator("dina_test", cfg)
         obs, info = sim.reset()
         self.assertEqual(sim.max_steps, 500)
-        self.assertEqual(info["shot"], TEST_SHOT)
+        self.assertEqual(info["shot"], SHOT_14079)
         ip_ref_kA = float(obs[4]) * IP_OBS_SCALE
         self.assertGreater(abs(ip_ref_kA - float(ka500_target(700.0)[0])), 20.0)
         last = None

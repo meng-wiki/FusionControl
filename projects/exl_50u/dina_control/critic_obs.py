@@ -40,6 +40,9 @@ CRITIC_BLOCKS = (
 CRITIC_DIM = int(sum(width for _, width in CRITIC_BLOCKS))
 OBS_WITH_CRITIC_DIM = POLICY_DIM + CRITIC_DIM
 VF_HIDDENS = (128, 128)
+# Absolute target is critic-only on v4. Nominal 500 kA / 0.31 m / 1.25 m / 1.9
+# keeps the four numbers near 1; the policy never sees them.
+ABS_TARGET_SCALE = (500.0, 0.31, 1.25, 1.9)
 
 
 def critic_offset(name: str) -> tuple[int, int]:
@@ -79,6 +82,15 @@ def critic_obs_spec() -> dict:
             "start_bias": "voltage_box",
         },
     }
+
+
+def absolute_target_block(target) -> np.ndarray:
+    """Four absolute targets for the critic, scaled by the nominal flat-top."""
+    raw = np.asarray(target, dtype=float).ravel()
+    values = np.zeros(4, dtype=float)
+    values[:min(4, raw.size)] = raw[:4]
+    scale = np.asarray(ABS_TARGET_SCALE, dtype=float)
+    return saturate_critic(values / scale)
 
 
 def saturate_critic(values) -> np.ndarray:

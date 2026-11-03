@@ -93,7 +93,7 @@ class TestObsV3(unittest.TestCase):
         for target_fn in (refs.ka500_target, refs.ka400_14079_target):
             plant = ShiftPlant(offset=offset)
             plant.target_fn = target_fn
-            shot = 14795 if target_fn is refs.ka500_target else refs.TEST_SHOT
+            shot = 14795 if target_fn is refs.ka500_target else refs.SHOT_14079
             sims.append((DinaSimulator("leak", _cfg(plant, shot=shot, fixed_shot=shot,
                                                     train_shots=[shot], target_mode="fixed")),
                          target_fn))
@@ -164,7 +164,7 @@ class TestStartBias(unittest.TestCase):
         # 14488 at 740 ms has V_CS = +133 V, above the CS box: clipped inside it.
         high = start_bias_volts(14488, 740)
         self.assertLess(high[0], ACTION_MAX[0])
-        self.assertTrue(inverted_voltage_path(refs.TEST_SHOT).is_file())
+        self.assertTrue(inverted_voltage_path(refs.SHOT_14079).is_file())
 
     @unittest.skipUnless(HAVE_CSV, "DINA inverted_voltage csv 不在本机")
     def test_zero_action_applies_bias_and_prev_action_reports_total(self):
@@ -255,7 +255,7 @@ class TestTestShotTable(unittest.TestCase):
         for t in (750.0, 800.0, 1000.0, 1199.0):
             self.assertAlmostEqual(refs.ka400_14079_target(t)[3], 1.7)
         book = refs.ReferenceBook()
-        np.testing.assert_allclose(book.target(refs.TEST_SHOT, 900.0), [400, 0.31, 1.25, 1.7])
+        np.testing.assert_allclose(book.target(refs.SHOT_14079, 900.0), [400, 0.31, 1.25, 1.7])
 
     def test_phase_boundary(self):
         self.assertEqual(refs.phase_of(799.0), "ramp")
@@ -379,12 +379,22 @@ class TestPhaseSplitEval(unittest.TestCase):
                 lo, hi = refs.SHAPE_RANGES[key]
                 self.assertTrue(lo <= value <= hi)
         test = _suite_for("test")
-        self.assertTrue(all(spec["shot"] == refs.TEST_SHOT and spec["max_steps"] == 500
-                            for spec in test))
-        self.assertEqual({spec["apply_noise"] for spec in test}, {False, True})
+        self.assertEqual(len(test), 4)
+        self.assertTrue(all(spec["shot"] == refs.TEST_SHOT and spec["apply_noise"] for spec in test))
+        self.assertEqual(sorted(spec["max_steps"] for spec in test), [400, 400, 400, 440])
+        self.assertEqual(sorted(spec["eval_seeds"][0] for spec in test), [301, 302, 303, 304])
+        fast = _suite_for("fast")
+        self.assertEqual([spec["eval_seeds"][0] for spec in fast], [101, 102, 103, 104])
+        self.assertTrue(all(spec["apply_noise"] and spec["max_steps"] == 1200 - spec["start_ms"]
+                            for spec in fast))
+        confirm = _suite_for("confirm")
+        self.assertEqual(len(confirm), 12)
+        self.assertEqual(sum(spec["target_mode"] == "table" for spec in confirm), 9)
+        self.assertNotIn("own_experiment", {spec["target_mode"] for spec in confirm})
         val = _suite_for("val")
         self.assertTrue(any(spec["target_mode"] == "two_phase" for spec in val))
         self.assertTrue(any(spec["target_mode"] == "table" for spec in val))
+        self.assertFalse(any(spec["target_mode"] == "own_experiment" for spec in val))
 
     def test_grid_episode_rolls_on_shift_plant(self):
         from projects.exl_50u.dina_control import evaluate_suite as ev
@@ -559,23 +569,35 @@ class TestEvalWatcher(unittest.TestCase):
 
         def fake_suite(cfg, checkpoint, split="val", ports=None):
             calls.append((Path(checkpoint).name, split, tuple(ports or ())))
-            err = 0.10 if checkpoint.endswith("10") else 0.05
-            return [{"split": split, "target_mode": "table", "apply_noise": False,
-                     "survive_full": 1, "survive_ramp": 1.0, "ip_800_900": 480.0,
-                     "mae_ip_rel_ramp": err, "mae_ip_rel_flat": err}]
+            err = 0.02 if checkpoint.endswith("000040") else 0.05
+            row = {
+                "survive_full": 1, "e_bar": err, "p_dv_mean": 1.0,
+                "rel_ip": err, "rel_rmin": err, "rel_rmax": err, "rel_kappa": err,
+                "mae_ip_kA": 2.0, "mae_rmin_mm": 3.0, "mae_rmax_mm": 4.0, "mae_kappa": 0.02,
+            }
+            return [dict(row) for _ in range(4)]
 
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp)
-            for name in ("checkpoint_000010", "checkpoint_000020"):
+            catalog = {}
+            for name, iteration, steps in (
+                ("checkpoint_000005", 5, 4800),
+                ("checkpoint_000020", 20, 19200),
+                ("checkpoint_000040", 40, 38400),
+            ):
                 (run / "trial" / name / "policies" / "default_policy").mkdir(parents=True)
-                time.sleep(0.01)
-            watcher = Watcher(None, run, [("cn9", 5560)], grid_every=2, run_suite=fake_suite)
+                catalog[name] = {"iteration": iteration, "env_steps": steps}
+            (run / "checkpoint_catalog.json").write_text(json.dumps(catalog), encoding="utf-8")
+            watcher = Watcher(None, run, [("cn9", 5560)], run_suite=fake_suite)
             watcher.run(once=True, latest_only=False)
-            best = json.loads((run / "eval_node" / "best.json").read_text())
-            self.assertTrue(best["checkpoint"].endswith("checkpoint_000020"))
-            self.assertIn(("checkpoint_000020", "grid", (("cn9", 5560),)), calls)
+            names = [item[0] for item in calls]
+            self.assertEqual(names, ["checkpoint_000020", "checkpoint_000040"])
+            self.assertTrue(all(item[1] == "fast" for item in calls))
+            self.assertAlmostEqual(watcher.fast_state["best_e4"], 0.02)
+            self.assertEqual(watcher.fast_state["best_iteration"], 40)
+            self.assertFalse((run / "eval_node" / "best.json").is_file())
             self.assertTrue((run / "eval_node" / "val_history.csv").is_file())
-            self.assertEqual(watcher.pending(), [])
+            self.assertEqual(watcher.pending_fast(), [])
 
 
 if __name__ == "__main__":

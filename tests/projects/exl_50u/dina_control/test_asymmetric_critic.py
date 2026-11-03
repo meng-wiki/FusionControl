@@ -145,8 +145,8 @@ class TestPrivilegedBlockDoesNotChangeAction(unittest.TestCase):
 
         cfg = get_config(start_docker=False)
         spec = critic_obs_spec()
-        self.assertEqual(cfg.simulator.critic_obs["policy_dim"], spec["policy_dim"])
-        self.assertEqual(cfg.simulator.critic_obs["blocks"], spec["blocks"])
+        self.assertEqual(cfg.simulator.critic_obs["policy_dim"], 25)
+        self.assertEqual(cfg.simulator.critic_obs["blocks"], list(spec["blocks"]) + ["target_abs"])
         first = config_fingerprint(cfg)
         changed = dict(cfg.simulator.critic_obs)
         changed["vf_hiddens"] = [32, 32]

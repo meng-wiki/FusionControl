@@ -14,18 +14,20 @@ import numpy as np
 
 from .references import TARGET_KEYS
 
-REWARD_WEIGHTS = (1.5, 1.0, 1.5, 1.0)
-# wide_bad blends a second, wider softplus so Ip and Rmax still have a
-# gradient when the narrow channel has already flattened. Other channels
-# stay single-scale. The operator pipeline only sees good/bad.
+# One tolerance is Ip 10 kA, Rmin 5 mm, Rmax 10 mm, kappa 0.05, written as a
+# relative error on the nominal 500 kA / 0.31 m / 1.25 m / 1.9. Every channel
+# uses good = 0, bad = 3 tolerances, wide_bad = 10 tolerances, blended 50/50.
+# Marginal reward at equal tolerance error is the weight ratio 1.4 : 1 : 1 : 0.8.
+REWARD_WEIGHTS = (1.4, 1.0, 1.0, 0.8)
 SOFTPLUS = (
-    {"good": 0.0, "bad": 0.06, "wide_bad": 0.25},
-    {"good": 0.001, "bad": 0.1},
-    {"good": 0.002, "bad": 0.1, "wide_bad": 0.3},
-    {"good": 0.005, "bad": 0.2},
+    {"good": 0.0, "bad": 0.060, "wide_bad": 0.200},
+    {"good": 0.0, "bad": 0.048, "wide_bad": 0.161},
+    {"good": 0.0, "bad": 0.024, "wide_bad": 0.080},
+    {"good": 0.0, "bad": 0.079, "wide_bad": 0.263},
 )
 TERMINAL_PENALTY = -1000.0
 REWARD_SCALE = 100.0
+REWARD_FLOOR = -20.0
 _EPS = 1e-10
 
 
@@ -122,13 +124,25 @@ def _as_vector(data, keys: Sequence[str] = TARGET_KEYS) -> np.ndarray:
     return np.asarray(data, dtype=float).ravel()[:len(keys)]
 
 
+def channel_scores(measurement, target) -> list[float]:
+    """Per-channel softplus score in 0..1, before the smooth-min."""
+    rel = relative_errors(measurement, target)
+    return [channel_score(float(rel[i]), SOFTPLUS[i]) for i in range(4)]
+
+
 def compute_tracking_reward(measurement, target) -> float:
     """Four-channel relative-error softplus + smooth-max, scaled to 100."""
-    meas = _as_vector(measurement)
-    ref = _as_vector(target)
-    rel = relative_errors(meas, ref)
-    parts = [channel_score(rel[i], SOFTPLUS[i]) for i in range(4)]
+    parts = channel_scores(measurement, target)
     return float(_smooth_max(parts, REWARD_WEIGHTS, alpha=-1.0) * REWARD_SCALE)
+
+
+def combine_step_reward(tracking: float, coil: float, voltage: float) -> float:
+    """Percent-scale step reward before the simulator's 0.01 multiplier.
+
+    Living steps stay at or above -20, so a penalty never looks cheaper than
+    the disruption penalty.
+    """
+    return float(max(REWARD_FLOOR, float(tracking) - float(coil) - float(voltage)))
 
 
 class DinaTrackingReward:
