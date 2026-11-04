@@ -16,7 +16,7 @@ import numpy as np
 
 from projects.exl_50u.dina_control import references as refs
 from projects.exl_50u.dina_control.curriculum import (
-    CHECK_EVERY_STEPS, FORCE_AFTER_STEPS, GatedState, gated_next_level, level_spec,
+    CHECK_EVERY_STEPS, FORCE_AFTER_STEPS, GatedState, gate_fail, gated_next_level, level_spec,
 )
 from projects.exl_50u.dina_control.default_ray import ACTION_MAX, ACTION_MIN, dina_root
 from projects.exl_50u.dina_control.dina_simulator import DinaSimulator
@@ -339,6 +339,21 @@ class TestGatedCurriculum(unittest.TestCase):
             back = GatedState()
             self.assertTrue(restore_gated_state(back, str(path)))
         self.assertEqual((back.level, back.passes, back.forced), (0.5, 2, 1))
+
+    def test_l0_fail_gate_is_0_20_and_force_is_60k(self):
+        self.assertEqual(FORCE_AFTER_STEPS, 60_000)
+        self.assertEqual(gate_fail(0.0), 0.20)
+        self.assertEqual(gate_fail(0.5), 0.15)
+        self.assertEqual(gate_fail(0.75), 0.15)
+        l0 = GatedState()
+        self.assertEqual(gated_next_level(l0, CHECK_EVERY_STEPS, 0.05, 0.05, 0.05, 0.16), 0.0)
+        self.assertEqual(l0.passes, 1)
+        blocked = GatedState()
+        self.assertEqual(gated_next_level(blocked, CHECK_EVERY_STEPS, 0.05, 0.05, 0.05, 0.21), 0.0)
+        self.assertEqual(blocked.passes, 0)
+        l1 = GatedState(level=0.5)
+        self.assertEqual(gated_next_level(l1, CHECK_EVERY_STEPS, 0.05, 0.05, 0.05, 0.16), 0.5)
+        self.assertEqual(l1.passes, 0)
 
     def test_fail_rate_blocks_and_l15_is_the_next_level(self):
         state = GatedState(level=0.5)

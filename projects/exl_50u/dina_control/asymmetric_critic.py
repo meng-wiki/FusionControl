@@ -19,14 +19,21 @@ LOG_STD_FLOOR = math.log(0.08)
 
 CUSTOM_MODEL_NAME = "dina_asymmetric_critic"
 _REGISTERED = False
-# Local smoothness of the policy mean (CAPS spatial term): coeff * E|mu(s) - mu(s + eps)|^2,
-# eps ~ N(0, sigma^2) on the policy observation only. coeff 0 turns it off.
+# CAPS spatial term: coeff * E|mu(s) - mu(s + eps)|^2, eps ~ N(0, sigma^2) on the
+# policy observation only. The temporal term is λ_T * E Σ_j (μ_j(o_{t+1}) - μ_j(o_t))^2.
+# A coefficient of 0 turns that term off.
 SMOOTH_COEFF = 2.0
 SMOOTH_SIGMA = 0.05
+TEMPORAL_COEFF = 2.0
 
 
-def smooth_config(coeff: float = SMOOTH_COEFF, sigma: float = SMOOTH_SIGMA) -> dict:
-    return {"coeff": float(coeff), "sigma": float(sigma)}
+def smooth_config(coeff: float = SMOOTH_COEFF, sigma: float = SMOOTH_SIGMA,
+                  temporal_coeff: float = TEMPORAL_COEFF) -> dict:
+    return {
+        "coeff": float(coeff),
+        "sigma": float(sigma),
+        "temporal_coeff": float(temporal_coeff),
+    }
 
 
 def _slim_stack(sizes, in_size, activation):
@@ -102,10 +109,63 @@ def build_model_class():
             smooth = dict(custom.get("smooth") or {})
             self.smooth_coeff = float(smooth.get("coeff", 0.0))
             self.smooth_sigma = float(smooth.get("sigma", SMOOTH_SIGMA))
+            self.temporal_coeff = float(smooth.get("temporal_coeff", 0.0))
             self._smooth_penalty = None
+            self._smooth_temporal_penalty = None
 
         def policy_mean(self, policy_obs):
             return self._logits(self._hidden_layers(policy_obs))
+
+        def _policy_obs(self, obs):
+            flat = obs.float().reshape(obs.shape[0], -1)
+            return flat[:, :self.policy_dim]
+
+        def _flag(self, value, n):
+            if value is None:
+                return None
+            flag = value.reshape(-1).bool()
+            if flag.numel() == 1 and n > 1:
+                flag = flag.expand(n)
+            return flag
+
+        def _batch_tensor(self, loss_inputs, *keys):
+            for key in keys:
+                if key in loss_inputs and loss_inputs[key] is not None:
+                    return loss_inputs[key]
+            return None
+
+        def _spatial_penalty(self, loss_inputs):
+            policy_obs = self._policy_obs(loss_inputs["obs"])
+            noisy = policy_obs + self.smooth_sigma * torch.randn_like(policy_obs)
+            diff = self.policy_mean(policy_obs) - self.policy_mean(noisy)
+            penalty = diff.pow(2).sum(dim=-1).mean()
+            self._smooth_penalty = penalty.detach()
+            return penalty
+
+        def _temporal_penalty(self, loss_inputs):
+            """Mean-action step change. Pairs that end the episode are left out."""
+            nxt = self._batch_tensor(loss_inputs, "new_obs", "next_obs")
+            if nxt is None:
+                raise RuntimeError("时间平滑项需要样本批里的 new_obs")
+            cur = self.policy_mean(self._policy_obs(loss_inputs["obs"]))
+            nxt_mean = self.policy_mean(self._policy_obs(nxt))
+            per = (nxt_mean - cur).pow(2).sum(dim=-1)
+            n = int(per.shape[0])
+            terminated = self._flag(self._batch_tensor(loss_inputs, "terminateds"), n)
+            truncated = self._flag(self._batch_tensor(loss_inputs, "truncateds"), n)
+            if terminated is None and truncated is None:
+                done = self._flag(self._batch_tensor(loss_inputs, "dones"), n)
+                mask = ~done if done is not None else torch.ones(
+                    n, dtype=torch.bool, device=per.device)
+            else:
+                mask = torch.ones(n, dtype=torch.bool, device=per.device)
+                if terminated is not None:
+                    mask = mask & ~terminated
+                if truncated is not None:
+                    mask = mask & ~truncated
+            penalty = per[mask].mean() if bool(mask.any()) else per.sum() * 0.0
+            self._smooth_temporal_penalty = penalty.detach()
+            return penalty
 
         def forward(self, input_dict, state, seq_lens):
             obs = input_dict["obs_flat"].float()
@@ -120,22 +180,30 @@ def build_model_class():
             return logits, state
 
         def custom_loss(self, policy_loss, loss_inputs):
-            if self.smooth_coeff <= 0.0:
+            spatial = self._spatial_penalty(loss_inputs) if self.smooth_coeff > 0.0 else None
+            temporal = self._temporal_penalty(loss_inputs) if self.temporal_coeff > 0.0 else None
+            if spatial is None and temporal is None:
                 return policy_loss
-            obs = loss_inputs["obs"].float()
-            policy_obs = obs.reshape(obs.shape[0], -1)[:, :self.policy_dim]
-            noisy = policy_obs + self.smooth_sigma * torch.randn_like(policy_obs)
-            diff = self.policy_mean(policy_obs) - self.policy_mean(noisy)
-            penalty = diff.pow(2).sum(dim=-1).mean()
-            self._smooth_penalty = penalty.detach()
+
+            def _add(loss):
+                total = loss
+                if spatial is not None:
+                    total = total + self.smooth_coeff * spatial
+                if temporal is not None:
+                    total = total + self.temporal_coeff * temporal
+                return total
+
             if isinstance(policy_loss, (list, tuple)):
-                return [loss + self.smooth_coeff * penalty for loss in policy_loss]
-            return policy_loss + self.smooth_coeff * penalty
+                return [_add(loss) for loss in policy_loss]
+            return _add(policy_loss)
 
         def metrics(self):
-            if self._smooth_penalty is None:
-                return {}
-            return {"smooth_penalty": float(self._smooth_penalty)}
+            out = {}
+            if self._smooth_penalty is not None:
+                out["smooth_penalty"] = float(self._smooth_penalty)
+            if self._smooth_temporal_penalty is not None:
+                out["smooth_temporal_penalty"] = float(self._smooth_temporal_penalty)
+            return out
 
         def value_function(self):
             if self._last_flat_in is None:

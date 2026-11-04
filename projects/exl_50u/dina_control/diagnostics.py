@@ -83,6 +83,16 @@ def note_step(episode) -> None:
                 for index, value in enumerate(errors[:4]):
                     _add(data, f"diag_abs_{mode}_{phase}_{index}", value)
                 _add(data, f"diag_abs_{mode}_{phase}_n", 1.0)
+        rel = list(info.get("rel_err") or [])
+        try:
+            start_ms = int(float(info.get("start_ms")))
+        except (TypeError, ValueError):
+            start_ms = None
+        if (phase == "flat" and start_ms in STARTS and len(rel) >= 4
+                and all(_ok(value) for value in rel[:4])):
+            for index, value in enumerate(rel[:4]):
+                _add(data, f"diag_relflat_{start_ms}_{index}", abs(float(value)))
+            _add(data, f"diag_relflat_{start_ms}_n", 1.0)
     ratios = list(info.get("ipf_ratio") or [])
     peaks = data.setdefault("diag_ipf_peak", [0.0] * 11)
     if ratios:
@@ -248,6 +258,10 @@ def _diag_row(result: dict, iteration: int, action_std: list[float]) -> dict:
         "err_rmin": _num(_dig(result, "dina/err_rmin")),
         "err_rmax": _num(_dig(result, "dina/err_rmax")),
         "err_kappa": _num(_dig(result, "dina/err_kappa")),
+        "smooth_penalty": _num(_dig(
+            result, "info/learner/default_policy/model/smooth_penalty")),
+        "smooth_temporal_penalty": _num(_dig(
+            result, "info/learner/default_policy/model/smooth_temporal_penalty")),
     }
     if not math.isfinite(row["reach_800_frac"]):
         row["reach_800_frac"] = _metric(result, "survive_800")
@@ -265,6 +279,9 @@ def _diag_row(result: dict, iteration: int, action_std: list[float]) -> dict:
                     result, f"diag_abs_{mode}_{phase}_{index}", f"diag_abs_{mode}_{phase}_n")
     for start in STARTS:
         row[f"fail_rate_{start}"] = _metric(result, f"diag_dead_{start}")
+        for index, name in enumerate(CHANNELS):
+            row[f"rel_flat_{start}_{name}"] = _ratio(
+                result, f"diag_relflat_{start}_{index}", f"diag_relflat_{start}_n")
     for index in range(11):
         row[f"ipf_peak_{index}"] = _metric(result, f"diag_ipf_peak_{index}")
         row[f"ipf_over90_{index}"] = _ratio(result, f"diag_over_{index}", "diag_ipf_n")

@@ -6,6 +6,7 @@ Every episode runs to CUTOFF_MS and is summarized separately for the ramp
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -440,6 +441,26 @@ def spec_start(info) -> int:
         return 700
 
 
+_RLLIB_LOCK = threading.Lock()
+_RLLIB_READY = False
+
+
+def ensure_rllib_loaded() -> None:
+    """Import ``ray.rllib.algorithms.ppo`` once before any worker thread does.
+
+    Several threads constructing a policy for the first time otherwise race
+    inside ``ray.rllib`` and raise ``cannot access submodule 'algorithms'``.
+    """
+    global _RLLIB_READY
+    if _RLLIB_READY:
+        return
+    with _RLLIB_LOCK:
+        if _RLLIB_READY:
+            return
+        import ray.rllib.algorithms.ppo  # noqa: F401
+        _RLLIB_READY = True
+
+
 def _action_fn(checkpoint, observation_dim: int):
     if not checkpoint or str(checkpoint) == "zero":
         return None
@@ -448,28 +469,36 @@ def _action_fn(checkpoint, observation_dim: int):
     if str(checkpoint) == "teacher":
         # Residual-teacher env with a zero residual executes the v1 teacher.
         return lambda _obs: np.zeros(6, dtype=np.float32)
-    from fusion_control.controller.rl.ray_controller import RayController
+    from .asymmetric_critic import ensure_registered
 
-    path = Path(checkpoint)
-    policy = path / "policies" / "default_policy"
-    model_path = str(policy if policy.is_dir() else path)
-    controller = RayController(name="DINA_Suite", config={
-        "model_path": model_path,
-        "observation_dim": int(observation_dim),
-        "action_dim": 6,
-        "action_low": -1.0,
-        "action_high": 1.0,
-        "algorithm": "PPO",
-        "device": "cpu",
-        "deterministic": True,
-    })
-    if not controller.is_initialized:
-        raise RuntimeError(f"策略没有加载成功: {model_path}")
+    with _RLLIB_LOCK:
+        global _RLLIB_READY
+        if not _RLLIB_READY:
+            import ray.rllib.algorithms.ppo  # noqa: F401
+            _RLLIB_READY = True
+        ensure_registered()
+        from fusion_control.controller.rl.ray_controller import RayController
 
-    def fn(obs):
-        return np.asarray(controller.policy(obs), dtype=np.float32).ravel()
+        path = Path(checkpoint)
+        policy = path / "policies" / "default_policy"
+        model_path = str(policy if policy.is_dir() else path)
+        controller = RayController(name="DINA_Suite", config={
+            "model_path": model_path,
+            "observation_dim": int(observation_dim),
+            "action_dim": 6,
+            "action_low": -1.0,
+            "action_high": 1.0,
+            "algorithm": "PPO",
+            "device": "cpu",
+            "deterministic": True,
+        })
+        if not controller.is_initialized:
+            raise RuntimeError(f"策略没有加载成功: {model_path}")
 
-    return fn
+        def fn(obs):
+            return np.asarray(controller.policy(obs), dtype=np.float32).ravel()
+
+        return fn
 
 
 def _endpoint(item):
@@ -511,6 +540,7 @@ def run_suite(cfg, checkpoint=None, split: str = "val", max_steps: int | None = 
     if limit is not None:
         episodes = episodes[:int(limit)]
     obs_dim = int(getattr(cfg, "observation_dim", 8))
+    ensure_rllib_loaded()
     if action_fn is None:
         action_fn = _action_fn(checkpoint, obs_dim)
     host_port = port
@@ -571,13 +601,15 @@ def run_jobs(cfg, jobs, ports=None) -> list[dict]:
     from .engine_factory import make_engine
 
     obs_dim = int(getattr(cfg, "observation_dim", 8))
+    ensure_rllib_loaded()
     action_fns = {}
-
-    def action_for(checkpoint):
-        key = str(checkpoint)
+    for job in jobs:
+        key = str(job["checkpoint"])
         if key not in action_fns:
             action_fns[key] = _action_fn(key, obs_dim)
-        return action_fns[key]
+
+    def action_for(checkpoint):
+        return action_fns[str(checkpoint)]
 
     port_list = list(ports or []) or [getattr(cfg, "socket_eval_port", None)]
 

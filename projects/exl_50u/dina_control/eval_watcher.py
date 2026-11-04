@@ -18,6 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .curriculum import STARTS
 from .selection import (
     FAST_EVERY, PDV_GATE, choose_best, empty_fast_state, note_fast_eval,
     select_candidates,
@@ -29,6 +30,7 @@ HISTORY_FIELDS = (
     "n_alive", "n_total", "p_dv", "e1_streak", "e3_streak",
     "best_e4", "best_iteration", "rule",
     "mae_ip_kA", "mae_rmin_mm", "mae_rmax_mm", "mae_kappa",
+    *(f"kappa_flat_{start}" for start in STARTS),
     "wall_s",
 )
 
@@ -80,7 +82,7 @@ def _fast_summary(rows: list[dict]) -> dict:
         row for row in rows
         if int(row.get("survive_full") or 0) == 1 and _finite(row.get("e_bar"))
     ]
-    return {
+    summary = {
         "e4": _mean(finished, "e_bar"),
         "n_alive": len(finished),
         "n_total": len(rows),
@@ -94,6 +96,17 @@ def _fast_summary(rows: list[dict]) -> dict:
         "mae_rmax_mm": _mean(finished, "mae_rmax_mm"),
         "mae_kappa": _mean(finished, "mae_kappa"),
     }
+    for start in STARTS:
+        mine = []
+        for row in finished:
+            try:
+                got = int(float(row.get("start_ms")))
+            except (TypeError, ValueError):
+                continue
+            if got == int(start):
+                mine.append(row)
+        summary[f"kappa_flat_{start}"] = _mean(mine, "mae_kappa_flat")
+    return summary
 
 
 class Watcher:

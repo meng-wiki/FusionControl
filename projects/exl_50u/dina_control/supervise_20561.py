@@ -15,12 +15,23 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r2-results")
+ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r3-results")
 NOTIFY_REPO = Path("/home/nkuai/data/workarea/fc-notify-20561")
 NOTIFY_REMOTE = "git@github.com:meng-wiki/FusionControl.git"
-TRAIN_SESSION = "dina-20561-r2-train"
-EVAL_SESSION = "dina-20561-r2-eval"
-RUN_TAG = "p20561r2"
+TRAIN_SESSION = "dina-20561-r3-train"
+EVAL_SESSION = "dina-20561-r3-eval"
+RUN_TAG = "p20561r3"
+# Section 7 of the round-3 plan. These are read-only notes, not stop rules.
+L2_START_LIMIT = 180_000
+FAST_ALIVE_FROM = 100_000
+TRACK_FROM = 200_000
+REL_KAPPA_LIMIT = 0.035
+REL_IP_LIMIT = 0.045
+FAST_PDV_LIMIT = 1.6
+BEST_E4_AT = 300_000
+BEST_E4_LIMIT = 0.0350
+L2_FAIL_LIMIT = 0.17
+NONFINITE_LIMIT = 0.01
 POLL_S = 1800
 STALE_PROGRESS_S = 30 * 60
 STOP_MAIL_WAIT_S = 90 * 60
@@ -132,7 +143,7 @@ def send_mail(kind: str, body: str, state: dict, state_path: Path) -> None:
     note.parent.mkdir(parents=True, exist_ok=True)
     note.write_text(body.rstrip() + "\n", encoding="utf-8")
     subprocess.check_call(["git", "add", "notify/latest.md"], cwd=NOTIFY_REPO)
-    title = f"20561 方案第 2 轮：{kind}"
+    title = f"20561 方案第 3 轮：{kind}"
     first = next((line.strip() for line in body.splitlines() if line.strip()), kind)
     subprocess.check_call(
         ["git", "commit", "-m", title, "-m", first],
@@ -142,6 +153,39 @@ def send_mail(kind: str, body: str, state: dict, state_path: Path) -> None:
     sent.add(kind)
     state["sent"] = sorted(sent)
     _save_state(state_path, state)
+
+
+def _l2_start_steps(run_dir: Path | None) -> float:
+    if run_dir is None:
+        return float("nan")
+    path = run_dir / "curriculum.json"
+    if not path.is_file():
+        return float("nan")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return float("nan")
+    history = ((payload.get("gated") or {}).get("history") or [])
+    total = 0
+    for item in history:
+        try:
+            total += int(item.get("steps_at_previous_level") or 0)
+            level = float(item.get("level") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if level >= 1.0 - 1e-9:
+            return float(total)
+    return float("nan")
+
+
+def _worker_restarts(run_dir: Path | None) -> float:
+    if run_dir is None:
+        return float("nan")
+    progress = _progress(run_dir)
+    rows = _read_csv(progress) if progress else []
+    if not rows:
+        return float("nan")
+    return _num(rows[-1], "num_remote_worker_restarts")
 
 
 def _snapshot(root: Path, run_dir: Path | None) -> dict:
@@ -187,6 +231,22 @@ def _snapshot(root: Path, run_dir: Path | None) -> dict:
         "e1": latest.get("e1_streak", ""),
         "recent": recent,
         "entropy0": _num(diag_rows[0], "entropy") if diag_rows else float("nan"),
+        "steps_f": _num(last, "env_steps") if last else float("nan"),
+        "level_f": _num(last, "curriculum_level") if last else float("nan"),
+        "temporal": _num(last, "smooth_temporal_penalty") if last else float("nan"),
+        "fast_steps": _num(latest, "env_steps") if latest else float("nan"),
+        "fast_rel_ip": _num(latest, "rel_ip") if latest else float("nan"),
+        "fast_rel_kappa": _num(latest, "rel_kappa") if latest else float("nan"),
+        "fast_pdv_f": _num(latest, "p_dv") if latest else float("nan"),
+        "fast_kappa_flat": [
+            latest.get(f"kappa_flat_{start}", "") for start in (660, 700, 720, 740)
+        ],
+        "rel_flat_kappa": [
+            _num(last, f"rel_flat_{start}_kappa") if last else float("nan")
+            for start in (660, 680, 700, 720, 740)
+        ],
+        "l2_steps": _l2_start_steps(run_dir),
+        "restarts": _worker_restarts(run_dir),
     }
 
 
@@ -210,6 +270,42 @@ def _anomaly(snap: dict) -> str:
             notes.append("最新快验至少 2 条没跑到终点")
     except (TypeError, ValueError):
         pass
+    return "；".join(notes)
+
+
+def _section7(snap: dict) -> str:
+    """Misses against the round-3 watch table. Empty when nothing applies yet."""
+    notes = []
+    steps = snap["steps_f"]
+    l2 = snap["l2_steps"]
+    if l2 == l2 and l2 > L2_START_LIMIT:
+        notes.append(f"L2 开始步数 {int(l2)} > {L2_START_LIMIT}")
+    elif steps == steps and steps > L2_START_LIMIT and l2 != l2:
+        notes.append(f"已过 {L2_START_LIMIT} 步，L2 还没开始")
+    fast_steps = snap["fast_steps"]
+    try:
+        alive = int(float(snap["fast_alive"])) if snap["fast_alive"] != "" else None
+    except (TypeError, ValueError):
+        alive = None
+    if fast_steps == fast_steps and fast_steps >= FAST_ALIVE_FROM and alive is not None and alive < 4:
+        notes.append(f"{int(fast_steps)} 步快验存活 {alive}/4")
+    if fast_steps == fast_steps and fast_steps >= TRACK_FROM:
+        if snap["fast_rel_kappa"] == snap["fast_rel_kappa"] and snap["fast_rel_kappa"] > REL_KAPPA_LIMIT:
+            notes.append(f"rel_κ {snap['fast_rel_kappa']:.4f} > {REL_KAPPA_LIMIT}")
+        if snap["fast_rel_ip"] == snap["fast_rel_ip"] and snap["fast_rel_ip"] > REL_IP_LIMIT:
+            notes.append(f"rel_Ip {snap['fast_rel_ip']:.4f} > {REL_IP_LIMIT}")
+    if snap["fast_pdv_f"] == snap["fast_pdv_f"] and snap["fast_pdv_f"] > FAST_PDV_LIMIT:
+        notes.append(f"快验 P_ΔV {snap['fast_pdv_f']:.3f} > {FAST_PDV_LIMIT}")
+    if steps == steps and steps >= BEST_E4_AT and snap["best_e4"] == snap["best_e4"] \
+            and snap["best_e4"] > BEST_E4_LIMIT:
+        notes.append(f"30 万步后最好 ē4 {snap['best_e4']:.5f} > {BEST_E4_LIMIT}")
+    if snap["level_f"] == snap["level_f"] and snap["level_f"] >= 1.0 - 1e-9 \
+            and snap["fail"] == snap["fail"] and snap["fail"] > L2_FAIL_LIMIT:
+        notes.append(f"L2 未存活率 {snap['fail']:.3f} > {L2_FAIL_LIMIT}")
+    if snap["nonfinite"] == snap["nonfinite"] and snap["nonfinite"] > NONFINITE_LIMIT:
+        notes.append(f"nonfinite_rate {snap['nonfinite']:.3f} > {NONFINITE_LIMIT}")
+    if snap["restarts"] == snap["restarts"] and snap["restarts"] > 0:
+        notes.append(f"worker 重启 {int(snap['restarts'])} 次")
     return "；".join(notes)
 
 
@@ -242,6 +338,11 @@ def _line(snap: dict, alive: bool, progress_age_s: float | None) -> str:
         f"fast_pdv={snap['fast_pdv']}",
         f"best_e4={_fmt(snap['best_e4'])}@{snap['best_iteration']}",
         f"e1={snap['e1']}",
+        f"temporal={_fmt(snap['temporal'], 4)}",
+        f"l2_steps={_fmt(snap['l2_steps'], 0)}",
+        f"restarts={_fmt(snap['restarts'], 0)}",
+        f"fast_kappa_flat={','.join(str(value) for value in snap['fast_kappa_flat'])}",
+        "rel_flat_kappa=" + "/".join(_fmt(value) for value in snap["rel_flat_kappa"]),
     ])
 
 
@@ -331,6 +432,9 @@ def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks
     note = _anomaly(snap)
     if note:
         line += " 异常=" + note
+    expect = _section7(snap)
+    if expect:
+        line += " 期望外=" + expect
     if checks and checks % 4 == 0 and run_dir:
         line += " 图：" + _figure_note(run_dir, snap)
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -354,7 +458,8 @@ def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks
         print("训练已停，等复核结束再发停止邮件", flush=True)
         return False
     kind, extra = _classify_stop(root, run_dir, progress)
-    extra = "\n".join(part for part in (_best_note(run_dir), extra) if part)
+    watched = _section7(snap) or "第 7 节期望：这一拍没有超出。"
+    extra = "\n".join(part for part in (_best_note(run_dir), watched, extra) if part)
     send_mail(kind, _mail_body(kind, snap, run_dir, extra), state, state_path)
     return True
 

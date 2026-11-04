@@ -14,16 +14,15 @@ import numpy as np
 
 from .references import TARGET_KEYS
 
-# One tolerance is Ip 10 kA, Rmin 5 mm, Rmax 10 mm, kappa 0.05, written as a
-# relative error on the nominal 500 kA / 0.31 m / 1.25 m / 1.9. Every channel
-# uses good = 0, bad = 3 tolerances, wide_bad = 10 tolerances, blended 50/50.
-# Marginal reward at equal tolerance error is the weight ratio 1.4 : 1 : 1 : 0.8.
-REWARD_WEIGHTS = (1.4, 1.0, 1.0, 0.8)
+# ē4 is the equal-weight mean of the four relative errors, so the reward uses
+# the same width and the same weight on every channel. bad / wide_bad are the
+# rounded geometric means of the previous per-channel bands (0.050 / 0.160).
+REWARD_WEIGHTS = (1.0, 1.0, 1.0, 1.0)
 SOFTPLUS = (
-    {"good": 0.0, "bad": 0.060, "wide_bad": 0.200},
-    {"good": 0.0, "bad": 0.048, "wide_bad": 0.161},
-    {"good": 0.0, "bad": 0.024, "wide_bad": 0.080},
-    {"good": 0.0, "bad": 0.079, "wide_bad": 0.263},
+    {"good": 0.0, "bad": 0.050, "wide_bad": 0.160},
+    {"good": 0.0, "bad": 0.050, "wide_bad": 0.160},
+    {"good": 0.0, "bad": 0.050, "wide_bad": 0.160},
+    {"good": 0.0, "bad": 0.050, "wide_bad": 0.160},
 )
 # Curriculum endpoints. Level 0/0.5/0.75/1 maps to -600/-1800/-2400/-3000.
 TERMINAL_SCHEDULE = (-600.0, -3000.0)
@@ -59,6 +58,7 @@ def reward_function_config(target_values: Sequence[float] | None = None) -> dict
             "params": {
                 "good": params["good"],
                 "bad": params["bad"],
+                "wide_bad": params["wide_bad"],
                 "channels": [i],
             },
         })

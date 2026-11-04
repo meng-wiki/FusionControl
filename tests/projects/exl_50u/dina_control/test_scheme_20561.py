@@ -298,5 +298,60 @@ class TestRound2(unittest.TestCase):
         self.assertTrue(info1["replayed"])
 
 
+class TestRound3Diagnostics(unittest.TestCase):
+    def test_flat_relative_error_is_split_by_start(self):
+        from projects.exl_50u.dina_control.diagnostics import _diag_row, note_step
+
+        class Ep:
+            def __init__(self, info):
+                self.user_data = {}
+                self.custom_metrics = {}
+                self.length = 10
+                self.info = info
+
+            def last_info_for(self):
+                return self.info
+
+        flat = {
+            "phase": "flat", "start_ms": 720, "failure": False,
+            "rel_err": [0.01, -0.02, 0.03, -0.04],
+        }
+        ep = Ep(flat)
+        note_step(ep)
+        note_step(ep)
+        self.assertAlmostEqual(ep.user_data["diag_relflat_720_3"], 0.08)
+        self.assertAlmostEqual(ep.user_data["diag_relflat_720_n"], 2.0)
+        ramp = Ep({"phase": "ramp", "start_ms": 720, "failure": False,
+                   "rel_err": [0.5, 0.5, 0.5, 0.5]})
+        note_step(ramp)
+        self.assertNotIn("diag_relflat_720_n", ramp.user_data)
+        result = {"env_runners": {"custom_metrics": {
+            "diag_relflat_720_3_mean": 0.08,
+            "diag_relflat_720_n_mean": 2.0,
+        }}, "info": {"learner": {"default_policy": {"model": {
+            "smooth_temporal_penalty": 0.058,
+        }}}}}
+        row = _diag_row(result, 1, [])
+        self.assertAlmostEqual(row["rel_flat_720_kappa"], 0.04)
+        self.assertAlmostEqual(row["smooth_temporal_penalty"], 0.058)
+
+    def test_fast_summary_reports_kappa_flat_by_start(self):
+        from projects.exl_50u.dina_control.eval_watcher import _fast_summary
+
+        def row(start, kappa, alive=1):
+            return {
+                "survive_full": alive, "e_bar": 0.04, "start_ms": start,
+                "mae_kappa_flat": kappa, "rel_ip": 0.03, "rel_rmin": 0.03,
+                "rel_rmax": 0.03, "rel_kappa": 0.04, "p_dv_mean": 1.2,
+                "mae_ip_kA": 1.0, "mae_rmin_mm": 1.0, "mae_rmax_mm": 1.0, "mae_kappa": 0.05,
+            }
+
+        summary = _fast_summary([row(720, 0.112), row(660, 0.051), row(680, 0.2, alive=0)])
+        self.assertAlmostEqual(summary["kappa_flat_720"], 0.112)
+        self.assertAlmostEqual(summary["kappa_flat_660"], 0.051)
+        self.assertTrue(math.isnan(summary["kappa_flat_680"]))
+        self.assertTrue(math.isnan(summary["kappa_flat_740"]))
+
+
 if __name__ == "__main__":
     unittest.main()

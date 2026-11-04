@@ -49,12 +49,18 @@ LEVELS = (
 GATE_EARLY = 0.10
 GATE_ERR_RAMP = 0.10
 GATE_ERR_FLAT = 0.08
-GATE_FAIL = 0.15
+# Unfinished-episode share. L0 lets 0.20 through; L1 and L1.5 stay at 0.15.
+GATE_FAIL_BY_LEVEL = {"L0": 0.20, "L1": 0.15, "L1.5": 0.15, "L2": 0.15}
 GATE_PASSES = 3
 CHECK_EVERY_STEPS = 6000
-FORCE_AFTER_STEPS = 120_000
+FORCE_AFTER_STEPS = 60_000
 MAX_FORCED = 3
 STARTS = ALL_STARTS
+
+
+def gate_fail(level: float) -> float:
+    """Fail-rate gate for the table level that contains ``level``."""
+    return float(GATE_FAIL_BY_LEVEL[str(level_spec(level)["name"])])
 
 
 def level_spec(level: float) -> dict:
@@ -109,7 +115,7 @@ def gated_next_level(state: GatedState, steps: int, early_frac: float,
     values = [float(early_frac), float(err_ip_ramp), float(err_ip_flat), float(fail_frac)]
     passed = all(math.isfinite(v) for v in values) and (
         values[0] <= GATE_EARLY and values[1] <= GATE_ERR_RAMP
-        and values[2] <= GATE_ERR_FLAT and values[3] <= GATE_FAIL)
+        and values[2] <= GATE_ERR_FLAT and values[3] <= gate_fail(state.level))
     state.passes = state.passes + 1 if passed else 0
     forced = state.steps_at_level >= FORCE_AFTER_STEPS
     if state.passes >= GATE_PASSES or forced:

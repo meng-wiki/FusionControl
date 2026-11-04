@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 
 from projects.exl_50u.dina_control.rewards import (
-    REWARD_WEIGHTS, SOFTPLUS, _smooth_max, channel_score, compute_tracking_reward,
+    REWARD_WEIGHTS, SOFTPLUS, channel_score, compute_tracking_reward,
 )
 
 
@@ -31,27 +31,28 @@ class TestDinaReward(unittest.TestCase):
         reward = compute_tracking_reward(self._obs(target), target)
         self.assertAlmostEqual(reward, 100.0, places=5)
 
-    def test_every_channel_uses_the_same_tolerance_shape(self):
-        self.assertEqual(REWARD_WEIGHTS, (1.4, 1.0, 1.0, 0.8))
+    def test_every_channel_uses_the_same_band_and_weight(self):
+        self.assertEqual(REWARD_WEIGHTS, (1.0, 1.0, 1.0, 1.0))
         for spec in SOFTPLUS:
-            self.assertEqual(spec["good"], 0.0)
-            self.assertIn("wide_bad", spec)
-            self.assertGreater(spec["wide_bad"], spec["bad"])
+            self.assertEqual(spec, {"good": 0.0, "bad": 0.050, "wide_bad": 0.160})
+        reward = compute_tracking_reward(self._obs(self.target), self.target)
+        self.assertAlmostEqual(reward, 99.8, delta=0.3)
         self.assertAlmostEqual(channel_score(0.0, SOFTPLUS[0]), 1.0, places=5)
 
-    def test_equal_tolerance_marginals_follow_the_weights(self):
-        base = [spec["bad"] / 3.0 for spec in SOFTPLUS]
-        step = 1.0e-4
+    def test_same_relative_error_scores_the_same_on_every_channel(self):
+        scores = []
+        for index in range(4):
+            values = self.target.copy()
+            values[index] = self.target[index] * 1.04
+            scores.append(compute_tracking_reward(self._obs(values), self.target))
+        for score in scores[1:]:
+            self.assertAlmostEqual(score, scores[0], places=6)
 
-        def reward(errors):
-            parts = [channel_score(errors[index], SOFTPLUS[index]) for index in range(4)]
-            return _smooth_max(parts, REWARD_WEIGHTS, alpha=-1.0) * 100.0
-
-        margins = []
-        for index, tol in enumerate(base):
-            moved = list(base)
-            moved[index] += step
-            margins.append((reward(base) - reward(moved)) / step * tol)
-        ratios = [margins[index] / margins[1] for index in range(4)]
-        for got, want in zip(ratios, (1.4, 1.0, 1.0, 0.8)):
-            self.assertAlmostEqual(got, want, delta=0.05)
+    def test_operator_config_uses_equal_bands(self):
+        from projects.exl_50u.dina_control.rewards import reward_function_config
+        cfg = reward_function_config()
+        self.assertEqual(cfg["reward_operators"][-1]["params"]["weights"], [1.0, 1.0, 1.0, 1.0])
+        bads = [op["params"]["bad"] for op in cfg["reward_operators"] if op["name"] == "reward_softplus"]
+        wides = [op["params"]["wide_bad"] for op in cfg["reward_operators"] if op["name"] == "reward_softplus"]
+        self.assertEqual(bads, [0.05, 0.05, 0.05, 0.05])
+        self.assertEqual(wides, [0.16, 0.16, 0.16, 0.16])
