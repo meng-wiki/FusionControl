@@ -34,7 +34,7 @@ class TestDinaReward(unittest.TestCase):
     def test_every_channel_uses_the_same_band_and_weight(self):
         self.assertEqual(REWARD_WEIGHTS, (1.0, 1.0, 1.0, 1.0))
         for spec in SOFTPLUS:
-            self.assertEqual(spec, {"good": 0.0, "bad": 0.050, "wide_bad": 0.160})
+            self.assertEqual(spec, {"good": 0.0, "bad": 0.050, "wide_bad": 0.250})
         reward = compute_tracking_reward(self._obs(self.target), self.target)
         self.assertAlmostEqual(reward, 99.8, delta=0.3)
         self.assertAlmostEqual(channel_score(0.0, SOFTPLUS[0]), 1.0, places=5)
@@ -55,4 +55,10 @@ class TestDinaReward(unittest.TestCase):
         bads = [op["params"]["bad"] for op in cfg["reward_operators"] if op["name"] == "reward_softplus"]
         wides = [op["params"]["wide_bad"] for op in cfg["reward_operators"] if op["name"] == "reward_softplus"]
         self.assertEqual(bads, [0.05, 0.05, 0.05, 0.05])
-        self.assertEqual(wides, [0.16, 0.16, 0.16, 0.16])
+        self.assertEqual(wides, [0.25, 0.25, 0.25, 0.25])
+
+    def test_zero_error_is_100_and_three_percent_is_about_55_9(self):
+        self.assertAlmostEqual(compute_tracking_reward(self._obs(self.target), self.target), 100.0, places=5)
+        shifted = self.target * 1.03
+        score = compute_tracking_reward(self._obs(shifted), self.target)
+        self.assertAlmostEqual(score, 55.85, delta=0.15)

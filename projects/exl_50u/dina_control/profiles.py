@@ -148,9 +148,12 @@ def apply_profile(cfg, profile: str, *, num_plants: int | None = None):
     training.model.fcnet_hiddens = list(spec["fcnet_hiddens"])
     custom = getattr(training.model, "custom_model_config", None)
     smooth = custom.get("smooth") if custom is not None and hasattr(custom, "get") else None
-    if smooth is not None and "temporal_coeff" not in smooth:
-        from .asymmetric_critic import TEMPORAL_COEFF
-        smooth["temporal_coeff"] = float(TEMPORAL_COEFF)
+    if smooth is not None:
+        from .asymmetric_critic import TEMPORAL_COEFF, TEMPORAL_DEADBAND
+        if "temporal_coeff" not in smooth:
+            smooth["temporal_coeff"] = float(TEMPORAL_COEFF)
+        if "temporal_deadband" not in smooth:
+            smooth["temporal_deadband"] = float(TEMPORAL_DEADBAND)
     cfg.trainer.checkpoint.checkpoint_frequency = int(spec["checkpoint_frequency"])
     cfg.trainer.checkpoint.num_to_keep = None
     if spec["num_iters"]:

@@ -20,19 +20,23 @@ LOG_STD_FLOOR = math.log(0.08)
 CUSTOM_MODEL_NAME = "dina_asymmetric_critic"
 _REGISTERED = False
 # CAPS spatial term: coeff * E|mu(s) - mu(s + eps)|^2, eps ~ N(0, sigma^2) on the
-# policy observation only. The temporal term is λ_T * E Σ_j (μ_j(o_{t+1}) - μ_j(o_t))^2.
-# A coefficient of 0 turns that term off.
+# policy observation only. The temporal term is a deadband hinge,
+# λ_T * E Σ_j max(0, |μ_j(o_{t+1}) - μ_j(o_t)| - δ)^2.
+# A coefficient of 0 turns that term off. δ = 0.12 is two P_ΔV units.
 SMOOTH_COEFF = 2.0
 SMOOTH_SIGMA = 0.05
-TEMPORAL_COEFF = 2.0
+TEMPORAL_COEFF = 1.0
+TEMPORAL_DEADBAND = 0.12
 
 
 def smooth_config(coeff: float = SMOOTH_COEFF, sigma: float = SMOOTH_SIGMA,
-                  temporal_coeff: float = TEMPORAL_COEFF) -> dict:
+                  temporal_coeff: float = TEMPORAL_COEFF,
+                  temporal_deadband: float = TEMPORAL_DEADBAND) -> dict:
     return {
         "coeff": float(coeff),
         "sigma": float(sigma),
         "temporal_coeff": float(temporal_coeff),
+        "temporal_deadband": float(temporal_deadband),
     }
 
 
@@ -110,8 +114,11 @@ def build_model_class():
             self.smooth_coeff = float(smooth.get("coeff", 0.0))
             self.smooth_sigma = float(smooth.get("sigma", SMOOTH_SIGMA))
             self.temporal_coeff = float(smooth.get("temporal_coeff", 0.0))
+            self.temporal_deadband = float(smooth.get("temporal_deadband", 0.0))
             self._smooth_penalty = None
             self._smooth_temporal_penalty = None
+            self._smooth_temporal_raw = None
+            self._smooth_temporal_active_frac = None
 
         def policy_mean(self, policy_obs):
             return self._logits(self._hidden_layers(policy_obs))
@@ -143,13 +150,19 @@ def build_model_class():
             return penalty
 
         def _temporal_penalty(self, loss_inputs):
-            """Mean-action step change. Pairs that end the episode are left out."""
+            """Deadband hinge on the mean-action step. Episode-ending pairs are left out.
+
+            L_T / λ_T = E Σ_j max(0, |Δμ_j| − δ)^2. Steps inside δ are free.
+            """
             nxt = self._batch_tensor(loss_inputs, "new_obs", "next_obs")
             if nxt is None:
                 raise RuntimeError("时间平滑项需要样本批里的 new_obs")
             cur = self.policy_mean(self._policy_obs(loss_inputs["obs"]))
             nxt_mean = self.policy_mean(self._policy_obs(nxt))
-            per = (nxt_mean - cur).pow(2).sum(dim=-1)
+            delta = (nxt_mean - cur).abs()
+            per = (delta - self.temporal_deadband).clamp(min=0).pow(2).sum(dim=-1)
+            raw = (nxt_mean - cur).pow(2).sum(dim=-1)
+            active = (delta > self.temporal_deadband).any(dim=-1).float()
             n = int(per.shape[0])
             terminated = self._flag(self._batch_tensor(loss_inputs, "terminateds"), n)
             truncated = self._flag(self._batch_tensor(loss_inputs, "truncateds"), n)
@@ -163,8 +176,17 @@ def build_model_class():
                     mask = mask & ~terminated
                 if truncated is not None:
                     mask = mask & ~truncated
-            penalty = per[mask].mean() if bool(mask.any()) else per.sum() * 0.0
+            if bool(mask.any()):
+                penalty = per[mask].mean()
+                raw_mean = raw[mask].mean()
+                active_frac = active[mask].mean()
+            else:
+                penalty = per.sum() * 0.0
+                raw_mean = penalty
+                active_frac = penalty
             self._smooth_temporal_penalty = penalty.detach()
+            self._smooth_temporal_raw = raw_mean.detach()
+            self._smooth_temporal_active_frac = active_frac.detach()
             return penalty
 
         def forward(self, input_dict, state, seq_lens):
@@ -203,6 +225,8 @@ def build_model_class():
                 out["smooth_penalty"] = float(self._smooth_penalty)
             if self._smooth_temporal_penalty is not None:
                 out["smooth_temporal_penalty"] = float(self._smooth_temporal_penalty)
+                out["smooth_temporal_raw"] = float(self._smooth_temporal_raw)
+                out["smooth_temporal_active_frac"] = float(self._smooth_temporal_active_frac)
             return out
 
         def value_function(self):

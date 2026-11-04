@@ -7,7 +7,8 @@ import numpy as np
 import torch
 
 from projects.exl_50u.dina_control.asymmetric_critic import (
-    SMOOTH_COEFF, SMOOTH_SIGMA, TEMPORAL_COEFF, ensure_registered, smooth_config,
+    SMOOTH_COEFF, SMOOTH_SIGMA, TEMPORAL_COEFF, TEMPORAL_DEADBAND,
+    ensure_registered, smooth_config,
 )
 from projects.exl_50u.dina_control.critic_obs import OBS_WITH_CRITIC_DIM, POLICY_DIM
 
@@ -109,6 +110,8 @@ class TestPolicySmooth(unittest.TestCase):
     def test_temporal_term_masks_episode_boundaries(self):
         model = _model(smooth_config())
         model.smooth_coeff = 0.0
+        with torch.no_grad():
+            model._logits._model[0].weight.mul_(30.0)
         batch = _batch(n=4, seed=1)
         batch["new_obs"] = batch["obs"].clone()
         batch["new_obs"][2:] = batch["new_obs"][2:] + 1.0
@@ -124,12 +127,54 @@ class TestPolicySmooth(unittest.TestCase):
         self.assertAlmostEqual(
             float(counted[0]), TEMPORAL_COEFF * model.metrics()["smooth_temporal_penalty"], places=5)
 
+    def test_deadband_is_zero_inside_and_square_outside(self):
+        model = _model(smooth_config())
+        model.smooth_coeff = 0.0
+        batch = _batch(n=2, seed=0)
+        cur = torch.zeros(2, 6)
+        nxt = torch.zeros(2, 6)
+        nxt[0, 0] = 0.10
+        nxt[1, 1] = -0.30
+        marker = POLICY_DIM - 1
+
+        def fake(policy_obs):
+            return cur if float(policy_obs[0, marker]) < 0.5 else nxt
+
+        batch["obs"][:, marker] = 0.0
+        batch["new_obs"][:, marker] = 1.0
+        model.policy_mean = fake
+        out = model.custom_loss([torch.tensor(0.0)], batch)
+        hinge = (0.18 ** 2) / 2
+        self.assertAlmostEqual(model.metrics()["smooth_temporal_penalty"], hinge, places=6)
+        self.assertAlmostEqual(
+            model.metrics()["smooth_temporal_raw"], (0.10 ** 2 + 0.30 ** 2) / 2, places=6)
+        self.assertAlmostEqual(model.metrics()["smooth_temporal_active_frac"], 0.5, places=6)
+        self.assertAlmostEqual(float(out[0]), TEMPORAL_COEFF * hinge, places=5)
+        self.assertEqual(TEMPORAL_DEADBAND, 0.12)
+        self.assertEqual(TEMPORAL_COEFF, 1.0)
+
     def test_temporal_gradient_stays_on_the_policy(self):
         model = _model(smooth_config())
         model.smooth_coeff = 0.0
-        batch = _batch(n=8, seed=3)
-        batch["new_obs"] = batch["obs"] + 0.05
+        with torch.no_grad():
+            hidden = model._hidden_layers[0]._model[0]
+            hidden.weight.zero_()
+            hidden.bias.zero_()
+            hidden.weight[0, 0] = 5.0
+            second = model._hidden_layers[1]._model[0]
+            second.weight.zero_()
+            second.bias.zero_()
+            second.weight[0, 0] = 1.0
+            head = model._logits._model[0]
+            head.weight.zero_()
+            head.bias.zero_()
+            head.weight[0, 0] = 2.0
+        batch = _batch(n=4, seed=3)
+        batch["obs"].zero_()
+        batch["new_obs"] = torch.zeros_like(batch["obs"])
+        batch["new_obs"][:, 0] = 1.0
         out = model.custom_loss([torch.tensor(0.0)], batch)
+        self.assertGreater(model.metrics()["smooth_temporal_penalty"], 0.0)
         out[0].backward()
         self.assertGreater(float(model._logits._model[0].weight.grad.abs().sum()), 0.0)
         for param in model._critic.parameters():
@@ -146,7 +191,8 @@ class TestSmoothConfig(unittest.TestCase):
         cfg = get_config(start_docker=False)
         smooth = dict(cfg.trainer.training.model.custom_model_config["smooth"])
         self.assertEqual(smooth, {
-            "coeff": SMOOTH_COEFF, "sigma": SMOOTH_SIGMA, "temporal_coeff": TEMPORAL_COEFF,
+            "coeff": SMOOTH_COEFF, "sigma": SMOOTH_SIGMA,
+            "temporal_coeff": TEMPORAL_COEFF, "temporal_deadband": TEMPORAL_DEADBAND,
         })
         before = config_fingerprint(cfg)
         cfg.trainer.training.model.custom_model_config["smooth"] = {"coeff": 0.0, "sigma": SMOOTH_SIGMA}

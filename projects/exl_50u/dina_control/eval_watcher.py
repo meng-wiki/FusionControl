@@ -31,6 +31,7 @@ HISTORY_FIELDS = (
     "best_e4", "best_iteration", "rule",
     "mae_ip_kA", "mae_rmin_mm", "mae_rmax_mm", "mae_kappa",
     *(f"kappa_flat_{start}" for start in STARTS),
+    *(f"cs_x_{start}" for start in STARTS),
     "wall_s",
 )
 
@@ -106,7 +107,32 @@ def _fast_summary(rows: list[dict]) -> dict:
             if got == int(start):
                 mine.append(row)
         summary[f"kappa_flat_{start}"] = _mean(mine, "mae_kappa_flat")
+        started = []
+        for row in rows:
+            try:
+                got = int(float(row.get("start_ms")))
+            except (TypeError, ValueError):
+                continue
+            if got == int(start):
+                started.append(row)
+        summary[f"cs_x_{start}"] = _mean_cs(started)
     return summary
+
+
+def _mean_cs(rows) -> float:
+    """Mean CS-channel step ratio x = |ΔV| / s. Dead episodes still count."""
+    values = []
+    for row in rows:
+        text = str(row.get("dv_mean") or "").strip()
+        if not text:
+            continue
+        try:
+            value = float(text.split(",")[0])
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value):
+            values.append(value)
+    return float(np.mean(values)) if values else float("nan")
 
 
 class Watcher:

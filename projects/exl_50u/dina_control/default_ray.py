@@ -760,7 +760,8 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     model.free_log_std = True
     if obs_version in ("v3", "v4"):
         from .asymmetric_critic import (
-            CUSTOM_MODEL_NAME, TEMPORAL_COEFF, ensure_registered, smooth_config,
+            CUSTOM_MODEL_NAME, TEMPORAL_COEFF, TEMPORAL_DEADBAND,
+            ensure_registered, smooth_config,
         )
         from .critic_obs import POLICY_DIM, VF_HIDDENS
         ensure_registered()
@@ -776,7 +777,8 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
         model.custom_model_config = {
             "policy_dim": int(policy_dim),
             "vf_hiddens": list(VF_HIDDENS),
-            "smooth": smooth_config(temporal_coeff=TEMPORAL_COEFF),
+            "smooth": smooth_config(
+                temporal_coeff=TEMPORAL_COEFF, temporal_deadband=TEMPORAL_DEADBAND),
         }
 
     run = trainer.run = ml_collections.ConfigDict()

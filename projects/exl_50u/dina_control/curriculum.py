@@ -53,7 +53,9 @@ GATE_ERR_FLAT = 0.08
 GATE_FAIL_BY_LEVEL = {"L0": 0.20, "L1": 0.15, "L1.5": 0.15, "L2": 0.15}
 GATE_PASSES = 3
 CHECK_EVERY_STEPS = 6000
-FORCE_AFTER_STEPS = 60_000
+FORCE_AFTER_STEPS = 90_000
+# A forced promotion also needs the latest unfinished-episode share at or under this.
+FORCE_FAIL_CAP = 0.25
 MAX_FORCED = 3
 STARTS = ALL_STARTS
 
@@ -103,26 +105,35 @@ def gated_next_level(state: GatedState, steps: int, early_frac: float,
 
     A check happens once CHECK_EVERY_STEPS new steps have accumulated (at most
     once per call). GATE_PASSES consecutive passing checks promote one table
-    level (0 → 0.5 → 0.75 → 1). FORCE_AFTER_STEPS at one level forces a
-    promotion and counts it. ``fail_frac`` is the share of episodes that did
-    not survive, at any step.
+    level (0 → 0.5 → 0.75 → 1). Reaching FORCE_AFTER_STEPS forces a promotion
+    only when the latest unfinished-episode share is at most FORCE_FAIL_CAP;
+    otherwise the level stays and the next check is still every 6,000 steps.
+    ``fail_frac`` is the share of episodes that did not survive, at any step.
     """
     state.steps_at_level += int(steps)
     state.steps_since_check += int(steps)
     if state.level >= 1.0 or state.steps_since_check < CHECK_EVERY_STEPS:
         return state.level
     state.steps_since_check = 0
-    values = [float(early_frac), float(err_ip_ramp), float(err_ip_flat), float(fail_frac)]
+    fail = float(fail_frac)
+    values = [float(early_frac), float(err_ip_ramp), float(err_ip_flat), fail]
     passed = all(math.isfinite(v) for v in values) and (
         values[0] <= GATE_EARLY and values[1] <= GATE_ERR_RAMP
         and values[2] <= GATE_ERR_FLAT and values[3] <= gate_fail(state.level))
     state.passes = state.passes + 1 if passed else 0
-    forced = state.steps_at_level >= FORCE_AFTER_STEPS
-    if state.passes >= GATE_PASSES or forced:
-        state.forced += int(forced and state.passes < GATE_PASSES)
+    force_ready = (
+        state.steps_at_level >= FORCE_AFTER_STEPS
+        and math.isfinite(fail) and fail <= FORCE_FAIL_CAP)
+    if state.passes >= GATE_PASSES or force_ready:
+        is_forced = bool(force_ready and state.passes < GATE_PASSES)
+        state.forced += int(is_forced)
         state.level = next_table_level(state.level)
-        state.history.append({"level": state.level, "forced": bool(forced and state.passes < GATE_PASSES),
-                              "steps_at_previous_level": state.steps_at_level})
+        state.history.append({
+            "level": state.level,
+            "forced": is_forced,
+            "steps_at_previous_level": state.steps_at_level,
+            "fail_frac": fail,
+        })
         state.passes = 0
         state.steps_at_level = 0
     return state.level

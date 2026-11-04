@@ -16,7 +16,8 @@ import numpy as np
 
 from projects.exl_50u.dina_control import references as refs
 from projects.exl_50u.dina_control.curriculum import (
-    CHECK_EVERY_STEPS, FORCE_AFTER_STEPS, GatedState, gate_fail, gated_next_level, level_spec,
+    CHECK_EVERY_STEPS, FORCE_AFTER_STEPS, FORCE_FAIL_CAP, GatedState, gate_fail,
+    gated_next_level, level_spec,
 )
 from projects.exl_50u.dina_control.default_ray import ACTION_MAX, ACTION_MIN, dina_root
 from projects.exl_50u.dina_control.dina_simulator import DinaSimulator
@@ -340,8 +341,9 @@ class TestGatedCurriculum(unittest.TestCase):
             self.assertTrue(restore_gated_state(back, str(path)))
         self.assertEqual((back.level, back.passes, back.forced), (0.5, 2, 1))
 
-    def test_l0_fail_gate_is_0_20_and_force_is_60k(self):
-        self.assertEqual(FORCE_AFTER_STEPS, 60_000)
+    def test_l0_fail_gate_is_0_20_and_force_is_90k(self):
+        self.assertEqual(FORCE_AFTER_STEPS, 90_000)
+        self.assertEqual(FORCE_FAIL_CAP, 0.25)
         self.assertEqual(gate_fail(0.0), 0.20)
         self.assertEqual(gate_fail(0.5), 0.15)
         self.assertEqual(gate_fail(0.75), 0.15)
@@ -366,6 +368,21 @@ class TestGatedCurriculum(unittest.TestCase):
                 gated_next_level(state, CHECK_EVERY_STEPS, 0.05, 0.05, 0.05, 0.15), 0.5)
         self.assertEqual(
             gated_next_level(state, CHECK_EVERY_STEPS, 0.05, 0.05, 0.05, 0.15), 0.75)
+
+    def test_force_stays_when_fail_rate_is_above_the_cap(self):
+        held = GatedState()
+        self.assertEqual(gated_next_level(held, FORCE_AFTER_STEPS, 0.5, 0.5, 0.5, 0.26), 0.0)
+        self.assertEqual(held.history, [])
+        self.assertEqual(held.forced, 0)
+        promoted = GatedState()
+        self.assertEqual(
+            gated_next_level(promoted, FORCE_AFTER_STEPS, 0.5, 0.5, 0.5, 0.24), 0.5)
+        self.assertEqual(promoted.forced, 1)
+        self.assertTrue(promoted.history[-1]["forced"])
+        self.assertAlmostEqual(promoted.history[-1]["fail_frac"], 0.24)
+        exact = GatedState()
+        self.assertEqual(
+            gated_next_level(exact, FORCE_AFTER_STEPS, 0.5, 0.5, 0.5, FORCE_FAIL_CAP), 0.5)
 
 
 def _row(t, ip, ip_ref, failure=False, start=700, shape=(0.31, 1.25, 1.9), ref=(0.31, 1.25, 1.9)):

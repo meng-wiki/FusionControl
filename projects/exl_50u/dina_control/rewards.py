@@ -15,14 +15,14 @@ import numpy as np
 from .references import TARGET_KEYS
 
 # ē4 is the equal-weight mean of the four relative errors, so the reward uses
-# the same width and the same weight on every channel. bad / wide_bad are the
-# rounded geometric means of the previous per-channel bands (0.050 / 0.160).
+# the same width and the same weight on every channel. Round 4 keeps bad at
+# 0.050 and opens wide_bad to 0.250 so the large-error slope comes back.
 REWARD_WEIGHTS = (1.0, 1.0, 1.0, 1.0)
 SOFTPLUS = (
-    {"good": 0.0, "bad": 0.050, "wide_bad": 0.160},
-    {"good": 0.0, "bad": 0.050, "wide_bad": 0.160},
-    {"good": 0.0, "bad": 0.050, "wide_bad": 0.160},
-    {"good": 0.0, "bad": 0.050, "wide_bad": 0.160},
+    {"good": 0.0, "bad": 0.050, "wide_bad": 0.250},
+    {"good": 0.0, "bad": 0.050, "wide_bad": 0.250},
+    {"good": 0.0, "bad": 0.050, "wide_bad": 0.250},
+    {"good": 0.0, "bad": 0.050, "wide_bad": 0.250},
 )
 # Curriculum endpoints. Level 0/0.5/0.75/1 maps to -600/-1800/-2400/-3000.
 TERMINAL_SCHEDULE = (-600.0, -3000.0)

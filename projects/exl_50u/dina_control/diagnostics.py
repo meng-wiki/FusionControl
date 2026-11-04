@@ -262,6 +262,10 @@ def _diag_row(result: dict, iteration: int, action_std: list[float]) -> dict:
             result, "info/learner/default_policy/model/smooth_penalty")),
         "smooth_temporal_penalty": _num(_dig(
             result, "info/learner/default_policy/model/smooth_temporal_penalty")),
+        "smooth_temporal_raw": _num(_dig(
+            result, "info/learner/default_policy/model/smooth_temporal_raw")),
+        "smooth_temporal_active_frac": _num(_dig(
+            result, "info/learner/default_policy/model/smooth_temporal_active_frac")),
     }
     if not math.isfinite(row["reach_800_frac"]):
         row["reach_800_frac"] = _metric(result, "survive_800")

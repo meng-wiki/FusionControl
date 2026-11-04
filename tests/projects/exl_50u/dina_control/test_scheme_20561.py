@@ -330,10 +330,14 @@ class TestRound3Diagnostics(unittest.TestCase):
             "diag_relflat_720_n_mean": 2.0,
         }}, "info": {"learner": {"default_policy": {"model": {
             "smooth_temporal_penalty": 0.058,
+            "smooth_temporal_raw": 0.091,
+            "smooth_temporal_active_frac": 0.4,
         }}}}}
         row = _diag_row(result, 1, [])
         self.assertAlmostEqual(row["rel_flat_720_kappa"], 0.04)
         self.assertAlmostEqual(row["smooth_temporal_penalty"], 0.058)
+        self.assertAlmostEqual(row["smooth_temporal_raw"], 0.091)
+        self.assertAlmostEqual(row["smooth_temporal_active_frac"], 0.4)
 
     def test_fast_summary_reports_kappa_flat_by_start(self):
         from projects.exl_50u.dina_control.eval_watcher import _fast_summary
@@ -344,6 +348,7 @@ class TestRound3Diagnostics(unittest.TestCase):
                 "mae_kappa_flat": kappa, "rel_ip": 0.03, "rel_rmin": 0.03,
                 "rel_rmax": 0.03, "rel_kappa": 0.04, "p_dv_mean": 1.2,
                 "mae_ip_kA": 1.0, "mae_rmin_mm": 1.0, "mae_rmax_mm": 1.0, "mae_kappa": 0.05,
+                "dv_mean": "1.7,0.2,0.2,0.2,0.2,0.2" if start != 660 else "0.4,0.1,0.1,0.1,0.1,0.1",
             }
 
         summary = _fast_summary([row(720, 0.112), row(660, 0.051), row(680, 0.2, alive=0)])
@@ -351,6 +356,10 @@ class TestRound3Diagnostics(unittest.TestCase):
         self.assertAlmostEqual(summary["kappa_flat_660"], 0.051)
         self.assertTrue(math.isnan(summary["kappa_flat_680"]))
         self.assertTrue(math.isnan(summary["kappa_flat_740"]))
+        self.assertAlmostEqual(summary["cs_x_720"], 1.7)
+        self.assertAlmostEqual(summary["cs_x_660"], 0.4)
+        self.assertAlmostEqual(summary["cs_x_680"], 1.7)
+        self.assertTrue(math.isnan(summary["cs_x_740"]))
 
 
 if __name__ == "__main__":
