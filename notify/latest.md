@@ -1,12 +1,15 @@
-情形：代码已推送
-时刻：2026-11-04 13:23:33 UTC
+情形：训练已启动
+时刻：2026-11-04 13:28:31 UTC
 
 分支：cursor/allstarts-20561-r3-impl
 提交：dbda0d2bfd1576d9e0ab68a4ec7cd9dc7b3d1e5d
-仓库：https://github.com/meng-wiki/FusionControl/tree/cursor/allstarts-20561-r3-impl
-基线：cursor/allstarts-20561-r2-impl 的 d819437
-比较：https://github.com/meng-wiki/FusionControl/compare/cursor/allstarts-20561-r2-impl...cursor/allstarts-20561-r3-impl
+tmux：dina-20561-r3-train、dina-20561-r3-eval、dina-20561-r3-monitor
+日志：/home/nkuai/data/workarea/dina-20561-r3-results/train.log
+运行目录：/home/nkuai/data/workarea/dina-20561-r3-results/DINA_RAY/p20561r3_s0_2a4b6d44
 
-按第 3 轮方案改了四路等权奖励（bad 0.050、wide_bad 0.160，权重 1/1/1/1）、课程（L0 未存活率 0.20，强制晋级 6 万步）、均值动作时间平滑（λ_T=2.0），并在复核进线程池之前先导入 ray.rllib、串行装好策略。训练还没开。
+当前轮次：第 2 轮，1920 步，课程 L0。
+训练 plant 在 5994–6025，快验 plant 在 6026–6029。5900–5993 仍有 72 个端口被占，没有动。
 
-没有动 cursor-worker 和别的会话。没有重开 p20561_s0_5059668c 和 p20561r2_s0_6b71a275。没有推 main，没有合并 notify。
+时间平滑项已在记，smooth_temporal_penalty=0.000465。worker 重启 0 次。这一轮回合还没结束，回报和四路误差还是 nan。快验还没开始（每 20 轮一次）。
+
+没有动 cursor-worker 和别的会话。没有重开 p20561_s0_5059668c 和 p20561r2_s0_6b71a275。没有推 main。
