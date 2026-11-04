@@ -67,7 +67,7 @@ PROFILES = {
         "plant_mode": "native",
         "num_plants": 32,
         "base_max_steps": 200,
-        "full_max_steps": 400,
+        "full_max_steps": 540,
         "rollout_fragment_length": None,
         "train_batch_size": None,
         "minibatch_size": None,

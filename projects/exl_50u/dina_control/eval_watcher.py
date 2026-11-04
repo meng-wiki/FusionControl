@@ -19,7 +19,8 @@ from pathlib import Path
 import numpy as np
 
 from .selection import (
-    FAST_EVERY, choose_best, empty_fast_state, note_fast_eval, select_candidates,
+    FAST_EVERY, PDV_GATE, choose_best, empty_fast_state, note_fast_eval,
+    select_candidates,
 )
 
 HISTORY_FIELDS = (
@@ -242,7 +243,11 @@ class Watcher:
         return (self.run_dir / "TRAIN_DONE").is_file()
 
     def confirm(self, endpoints) -> dict:
-        """12-episode confirmation on up to 8 candidates, then write best.json."""
+        """12-episode confirmation on up to 8 candidates, then write best.json.
+
+        A candidate has to survive every table episode and keep mean P_ΔV at or
+        below ``PDV_GATE`` (2.0 under the reduced voltage penalty).
+        """
         from .evaluate_suite import confirm_specs, fast_eval_specs, run_jobs, write_episodes
 
         ports = list(endpoints or self.endpoints)
@@ -388,8 +393,10 @@ class Watcher:
         text = json.dumps(payload, indent=2, ensure_ascii=False, default=str)
         (self.out_dir / "best.json").write_text(text, encoding="utf-8")
         (self.run_dir / "best.json").write_text(text, encoding="utf-8")
-        print(f"best iteration={payload['iteration']} e12={payload['e12']} gate={payload['gate_met']}",
-              flush=True)
+        print(
+            f"best iteration={payload['iteration']} e12={payload['e12']} "
+            f"gate={payload['gate_met']} pdv_gate={PDV_GATE}",
+            flush=True)
 
     def _read_history(self) -> list[dict]:
         path = self.out_dir / "val_history.csv"

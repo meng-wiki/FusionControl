@@ -11,6 +11,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from .coil_limits import COIL_NAMES
+from .selection import PDV_GATE
 
 _CHANNELS = (("ip", "Ip (kA)"), ("rmin", "Rmin (mm)"), ("rmax", "Rmax (mm)"), ("kappa", "kappa"))
 _PAIRS = ("CS", "PF1=2", "PF3=4", "PF5=6", "PF7=8", "PF9=10")
@@ -262,7 +263,7 @@ def _validation(out: Path, run_dir: Path) -> list[Path]:
     if history:
         x = _col(history, "env_steps") / 1000.0
         ax.plot(x, _col(history, "p_dv"), "o-", label="fast-eval P_dV")
-    ax.axhline(5.0, color="C3", linestyle="--", label="5-point gate")
+    ax.axhline(PDV_GATE, color="C3", linestyle="--", label=f"{PDV_GATE:g}-point gate")
     ax.set_xlabel("Environment steps (thousands)")
     ax.set_ylabel("P_dV (points / step)")
     ax.set_title("Voltage Step on Validation (Shot 14795)")

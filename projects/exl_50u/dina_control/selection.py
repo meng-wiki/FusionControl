@@ -13,7 +13,7 @@ E1_PATIENCE = 6
 E1_FACTOR = 0.98
 E3_PATIENCE = 2
 E3_FAILS = 2
-PDV_GATE = 5.0
+PDV_GATE = 2.0
 TIE_FACTOR = 1.01
 CORE_COUNT = 4
 NEIGHBOR_DELTAS = (-10, -5, 5, 10)
@@ -87,7 +87,7 @@ def _row_pdv(row: dict):
 def select_candidates(rows: list[dict], catalog: dict | None = None) -> list[dict]:
     """Top fast-eval checkpoints plus ±5/±10 iteration neighbors, at most 8.
 
-    A core slot wants 4/4 survival and mean ``P_ΔV`` ≤ 5. If fewer than four
+    A core slot wants 4/4 survival and mean ``P_ΔV`` ≤ 2. If fewer than four
     checkpoints pass, the lowest ``P_ΔV`` rows fill the rest. Neighbors are
     looked up in ``catalog`` (iteration -> checkpoint path).
     """

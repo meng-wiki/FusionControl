@@ -14,7 +14,14 @@ class CurriculumState:
     forced: int = 0
 
 
-def horizon_for(level: float, base: int = 200, full: int = 500) -> int:
+def horizon_for(level: float, base: int = 200, full: int = 540) -> int:
+    """Steps for ``level`` from the gated table: 200 / 200 / 300 / 540.
+
+    A caller that passes its own shorter ``base`` or ``full`` (smoke, probes)
+    keeps the old split: below 0.75 uses ``base``, otherwise ``full``.
+    """
+    if int(base) == 200 and int(full) in (500, 540):
+        return int(level_spec(level)["horizon"])
     return int(base) if float(level) < 0.75 else int(full)
 
 
@@ -32,18 +39,22 @@ LEVELS = (
     {"name": "L1", "level": 0.5, "ip_scale": (0.80, 1.10), "shape_frac": 0.6,
      "start_ms": ALL_STARTS, "horizon": 200, "p_ip_change": 0.5, "p_shape_change": 0.3,
      "physics": ("client",), "physics_amp": 0.5},
+    {"name": "L1.5", "level": 0.75, "ip_scale": (0.75, 1.10), "shape_frac": 0.8,
+     "start_ms": ALL_STARTS, "horizon": 300, "p_ip_change": 0.5, "p_shape_change": 0.3,
+     "physics": ("client", "vs_pid", "dina"), "physics_amp": 0.5},
     {"name": "L2", "level": 1.0, "ip_scale": (0.70, 1.10), "shape_frac": 1.0,
-     "start_ms": ALL_STARTS, "horizon": 400, "p_ip_change": 0.5,
+     "start_ms": ALL_STARTS, "horizon": 540, "p_ip_change": 0.5,
      "p_shape_change": 0.3, "physics": ("client", "vs_pid", "dina"), "physics_amp": 1.0},
 )
-LEVEL_STEP = 0.5
 GATE_EARLY = 0.10
 GATE_ERR_RAMP = 0.10
 GATE_ERR_FLAT = 0.08
+GATE_FAIL = 0.15
 GATE_PASSES = 3
 CHECK_EVERY_STEPS = 6000
-FORCE_AFTER_STEPS = 240_000
-MAX_FORCED = 2
+FORCE_AFTER_STEPS = 120_000
+MAX_FORCED = 3
+STARTS = ALL_STARTS
 
 
 def level_spec(level: float) -> dict:
@@ -54,6 +65,15 @@ def level_spec(level: float) -> dict:
         if value + 1e-9 >= float(spec["level"]):
             chosen = spec
     return dict(chosen)
+
+
+def next_table_level(level: float) -> float:
+    """The next table level after ``level``, or 1.0 at the top."""
+    current = float(level)
+    for spec in LEVELS:
+        if float(spec["level"]) > current + 1e-9:
+            return float(spec["level"])
+    return float(LEVELS[-1]["level"])
 
 
 @dataclass
@@ -71,26 +91,30 @@ class GatedState:
 
 
 def gated_next_level(state: GatedState, steps: int, early_frac: float,
-                     err_ip_ramp: float, err_ip_flat: float) -> float:
-    """Promotion rule of plan 4.3, counted in environment steps.
+                     err_ip_ramp: float, err_ip_flat: float,
+                     fail_frac: float = 0.0) -> float:
+    """Promotion rule counted in environment steps.
 
     A check happens once CHECK_EVERY_STEPS new steps have accumulated (at most
-    once per call). GATE_PASSES consecutive passing checks promote one level;
-    FORCE_AFTER_STEPS at one level forces a promotion and counts it.
+    once per call). GATE_PASSES consecutive passing checks promote one table
+    level (0 → 0.5 → 0.75 → 1). FORCE_AFTER_STEPS at one level forces a
+    promotion and counts it. ``fail_frac`` is the share of episodes that did
+    not survive, at any step.
     """
     state.steps_at_level += int(steps)
     state.steps_since_check += int(steps)
     if state.level >= 1.0 or state.steps_since_check < CHECK_EVERY_STEPS:
         return state.level
     state.steps_since_check = 0
-    values = [float(early_frac), float(err_ip_ramp), float(err_ip_flat)]
+    values = [float(early_frac), float(err_ip_ramp), float(err_ip_flat), float(fail_frac)]
     passed = all(math.isfinite(v) for v in values) and (
-        values[0] <= GATE_EARLY and values[1] <= GATE_ERR_RAMP and values[2] <= GATE_ERR_FLAT)
+        values[0] <= GATE_EARLY and values[1] <= GATE_ERR_RAMP
+        and values[2] <= GATE_ERR_FLAT and values[3] <= GATE_FAIL)
     state.passes = state.passes + 1 if passed else 0
     forced = state.steps_at_level >= FORCE_AFTER_STEPS
     if state.passes >= GATE_PASSES or forced:
         state.forced += int(forced and state.passes < GATE_PASSES)
-        state.level = min(1.0, state.level + LEVEL_STEP)
+        state.level = next_table_level(state.level)
         state.history.append({"level": state.level, "forced": bool(forced and state.passes < GATE_PASSES),
                               "steps_at_previous_level": state.steps_at_level})
         state.passes = 0

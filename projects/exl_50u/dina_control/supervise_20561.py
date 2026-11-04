@@ -15,12 +15,15 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-results")
+ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r2-results")
 NOTIFY_REPO = Path("/home/nkuai/data/workarea/fc-notify-20561")
 NOTIFY_REMOTE = "git@github.com:meng-wiki/FusionControl.git"
-TRAIN_SESSION = "dina-20561-train"
+TRAIN_SESSION = "dina-20561-r2-train"
+EVAL_SESSION = "dina-20561-r2-eval"
+RUN_TAG = "p20561r2"
 POLL_S = 1800
 STALE_PROGRESS_S = 30 * 60
+STOP_MAIL_WAIT_S = 90 * 60
 FIGURES = ("val_score.png", "kl.png", "entropy.png", "coil_near_limit.png", "voltage_step_val.png")
 
 
@@ -62,7 +65,7 @@ def _session_alive(name: str) -> bool:
 
 def _train_pids() -> list[int]:
     try:
-        out = subprocess.check_output(["pgrep", "-f", "run-tag p20561"], text=True)
+        out = subprocess.check_output(["pgrep", "-f", f"run-tag {RUN_TAG}"], text=True)
     except subprocess.CalledProcessError:
         return []
     pids = []
@@ -129,7 +132,7 @@ def send_mail(kind: str, body: str, state: dict, state_path: Path) -> None:
     note.parent.mkdir(parents=True, exist_ok=True)
     note.write_text(body.rstrip() + "\n", encoding="utf-8")
     subprocess.check_call(["git", "add", "notify/latest.md"], cwd=NOTIFY_REPO)
-    title = f"20561 方案训练：{kind}"
+    title = f"20561 方案第 2 轮：{kind}"
     first = next((line.strip() for line in body.splitlines() if line.strip()), kind)
     subprocess.check_call(
         ["git", "commit", "-m", title, "-m", first],
@@ -170,6 +173,8 @@ def _snapshot(root: Path, run_dir: Path | None) -> dict:
         "err_rmax": _mean(recent, "err_rmax"),
         "err_kappa": _mean(recent, "err_kappa"),
         "p_dv": _mean(recent, "p_dv"),
+        "nonfinite": _mean(recent, "nonfinite_rate"),
+        "fail": _mean(recent, "fail_rate"),
         "p_coil": _mean(recent, "p_coil"),
         "max_peak": max(finite_peaks) if finite_peaks else float("nan"),
         "fast_iter": latest.get("iteration", ""),
@@ -197,6 +202,8 @@ def _anomaly(snap: dict) -> str:
         notes.append("线圈超限终止率连续 20 轮 > 5%")
     if len(recent) >= 20 and all(_num(row, "p_dv") > 20 for row in recent[-20:]):
         notes.append("P_ΔV 连续 20 轮 > 20")
+    if len(recent) >= 20 and all(_num(row, "nonfinite_rate") > 0.01 for row in recent[-20:]):
+        notes.append("nonfinite_rate 连续 20 轮 > 0.01")
     alive = snap["fast_alive"]
     try:
         if alive != "" and int(float(alive)) <= 2:
@@ -224,6 +231,8 @@ def _line(snap: dict, alive: bool, progress_age_s: float | None) -> str:
         f"coil20={_fmt(snap['coil'], 3)}",
         f"err20={_fmt(snap['err_ip'])}/{_fmt(snap['err_rmin'])}/{_fmt(snap['err_rmax'])}/{_fmt(snap['err_kappa'])}",
         f"p_dv20={_fmt(snap['p_dv'], 3)}",
+        f"nonfinite20={_fmt(snap['nonfinite'], 3)}",
+        f"fail20={_fmt(snap['fail'], 3)}",
         f"p_coil20={_fmt(snap['p_coil'], 3)}",
         f"max_peak={_fmt(snap['max_peak'], 3)}",
         f"fast_iter={snap['fast_iter']}",
@@ -250,7 +259,8 @@ def _mail_body(kind: str, snap: dict, run_dir: Path | None, extra: str = "") -> 
         f"最近 20 轮：回报 {_fmt(snap['return'], 3)}，破裂率 {_fmt(snap['disrupt'], 3)}，"
         f"线圈超限 {_fmt(snap['coil'], 3)}，四路相对误差 "
         f"{_fmt(snap['err_ip'])}/{_fmt(snap['err_rmin'])}/{_fmt(snap['err_rmax'])}/{_fmt(snap['err_kappa'])}，"
-        f"P_ΔV {_fmt(snap['p_dv'], 3)}",
+        f"P_ΔV {_fmt(snap['p_dv'], 3)}，nonfinite {_fmt(snap['nonfinite'], 3)}，"
+        f"未存活 {_fmt(snap['fail'], 3)}",
         extra,
         f"运行目录：{run}",
         "图：",
@@ -278,6 +288,36 @@ def _classify_stop(root: Path, run_dir: Path | None, progress: Path | None) -> t
     return "进程退出", "训练会话或主进程已不在，没有 STOP，日志末尾没有 Traceback"
 
 
+def _best_note(run_dir: Path | None) -> str:
+    if run_dir is None:
+        return ""
+    path = run_dir / "best.json"
+    if not path.is_file():
+        return "best.json 还没有。复核若还在跑，这封信会等它结束再发。"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "best.json 读不出来。"
+    return (
+        f"best：第 {payload.get('iteration')} 轮，ē12={payload.get('e12')}，"
+        f"P_ΔV={payload.get('p_dv')}，table {payload.get('table_alive')}/{payload.get('table_total')}，"
+        f"gate_met={payload.get('gate_met')}，目录 {payload.get('copied_to')}"
+    )
+
+
+def _stop_ready(state: dict, run_dir: Path | None) -> bool:
+    """Wait out the confirmation pass, then send the stop mail."""
+    if run_dir is not None and (run_dir / "best.json").is_file():
+        return True
+    if not _session_alive(EVAL_SESSION):
+        return True
+    started = state.get("train_dead_since")
+    if not isinstance(started, (int, float)):
+        state["train_dead_since"] = time.time()
+        return False
+    return time.time() - float(started) >= STOP_MAIL_WAIT_S
+
+
 def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks: int) -> bool:
     """Return True when training has stopped and the stop mail has been sent."""
     run_dir = _run_dir(root)
@@ -297,21 +337,26 @@ def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks
     with log_path.open("a", encoding="utf-8") as handle:
         handle.write(line + "\n")
     print(line, flush=True)
+    if alive:
+        state.pop("train_dead_since", None)
     if alive and age is not None and age >= STALE_PROGRESS_S:
         send_mail(
             "疑似卡住",
             _mail_body("疑似卡住", snap, run_dir, f"进程还在，progress.csv 已经 {int(age)} 秒没有更新。没有动进程。"),
             state, state_path,
         )
-    if not alive and snap["iteration"] != "":
-        kind, extra = _classify_stop(root, run_dir, progress)
-        send_mail(kind, _mail_body(kind, snap, run_dir, extra), state, state_path)
-        return True
-    if not alive and (root / "train.log").is_file() and (root / "TRAIN_LAUNCHED").is_file():
-        kind, extra = _classify_stop(root, run_dir, progress)
-        send_mail(kind, _mail_body(kind, snap, run_dir, extra), state, state_path)
-        return True
-    return False
+    stopped = (not alive and snap["iteration"] != "") or (
+        not alive and (root / "train.log").is_file() and (root / "TRAIN_LAUNCHED").is_file()
+    )
+    if not stopped:
+        return False
+    if not _stop_ready(state, run_dir):
+        print("训练已停，等复核结束再发停止邮件", flush=True)
+        return False
+    kind, extra = _classify_stop(root, run_dir, progress)
+    extra = "\n".join(part for part in (_best_note(run_dir), extra) if part)
+    send_mail(kind, _mail_body(kind, snap, run_dir, extra), state, state_path)
+    return True
 
 
 def _figure_note(run_dir: Path, snap: dict) -> str:

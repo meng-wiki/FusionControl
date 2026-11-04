@@ -80,6 +80,17 @@ class TestPrivilegedBlockDoesNotChangeAction(unittest.TestCase):
         self.assertTrue(hasattr(model, "_append_free_log_std"))
         self.assertIsNotNone(model._logits._model[0].bias)
 
+    def test_log_std_output_is_clamped(self):
+        import math
+        from projects.exl_50u.dina_control.asymmetric_critic import LOG_STD_FLOOR
+
+        model = _model()
+        with torch.no_grad():
+            model._append_free_log_std.log_std.fill_(-5.0)
+        action, _ = model({"obs": torch.zeros(2, OBS_WITH_CRITIC_DIM)})
+        self.assertTrue(torch.all(action[:, 6:] >= LOG_STD_FLOOR - 1e-6))
+        self.assertAlmostEqual(LOG_STD_FLOOR, math.log(0.08), places=12)
+
     def test_nonfinite_privileged_does_not_poison_the_next_policy_update(self):
         """The iter-53 crash: a NaN critic feature made V NaN, GAE/standardize
         turned the whole advantage batch into NaN, and the next minibatch's
@@ -98,8 +109,8 @@ class TestPrivilegedBlockDoesNotChangeAction(unittest.TestCase):
         self.assertEqual(float(block[lo]), CLIP)
         self.assertEqual(float(block[lo + 1]), -CLIP)
         err_lo, _ = critic_offset("true_err")
-        self.assertEqual(float(block[err_lo]), CLIP)
-        self.assertNotEqual(float(block[lo + 2]), 0.0)
+        self.assertEqual(float(block[err_lo]), 0.0)
+        self.assertEqual(float(block[lo + 2]), 0.0)
 
         model = _model()
         _pin_policy(model)

@@ -9,16 +9,18 @@ from projects.exl_50u.dina_control.coil_limits import coil_limit_name, coil_pena
 from projects.exl_50u.dina_control.default_ray import ACTION_MAX, ACTION_MIN
 from projects.exl_50u.dina_control.diagnostics import checkpoint_name
 from projects.exl_50u.dina_control.obs_v4 import OBS_V4_DIM, OBS_V4_TOTAL, coil_observation, compose_v4
-from projects.exl_50u.dina_control.rewards import combine_step_reward
+from projects.exl_50u.dina_control.rewards import (
+    SURVIVAL_BONUS, combine_step_reward, terminal_penalty_for,
+)
 from projects.exl_50u.dina_control.selection import choose_best, note_fast_eval, select_candidates
 from projects.exl_50u.dina_control.train_callback import LOG_STD_MIN
 from projects.exl_50u.dina_control.voltage_step import voltage_step_penalty, voltage_step_scale
 
 
 class TestSchemeNumbers(unittest.TestCase):
-    def test_log_std_floor_is_ln_0_05(self):
-        self.assertAlmostEqual(LOG_STD_MIN, math.log(0.05), places=12)
-        self.assertAlmostEqual(LOG_STD_MIN, -3.0, delta=0.01)
+    def test_log_std_floor_is_ln_0_08(self):
+        self.assertAlmostEqual(LOG_STD_MIN, math.log(0.08), places=12)
+        self.assertAlmostEqual(LOG_STD_MIN, -2.526, delta=0.001)
 
     def test_voltage_scales_and_full_box_penalty(self):
         scale = voltage_step_scale(ACTION_MIN, ACTION_MAX)
@@ -29,13 +31,13 @@ class TestSchemeNumbers(unittest.TestCase):
         only_cs = previous.copy()
         only_cs[0] = ACTION_MAX[0]
         penalty, _ratio = voltage_step_penalty(only_cs, previous, scale)
-        self.assertAlmostEqual(penalty, 32.8, delta=0.05)
+        self.assertAlmostEqual(penalty, 13.1, delta=0.05)
         slow = previous.copy()
         slow[0] = previous[0] + 10.0
         small, _ratio = voltage_step_penalty(slow, previous, scale)
-        self.assertAlmostEqual(small, 0.022, delta=0.002)
+        self.assertAlmostEqual(small, 0.0087, delta=0.001)
         capped, _ratio = voltage_step_penalty(full, previous, scale)
-        self.assertEqual(capped, 50.0)
+        self.assertEqual(capped, 20.0)
 
     def test_coil_penalty_and_name(self):
         amps = np.zeros(11)
@@ -47,9 +49,11 @@ class TestSchemeNumbers(unittest.TestCase):
         amps[7] = -12000.0
         self.assertEqual(coil_limit_name(amps), "CS")
 
-    def test_reward_floor(self):
-        self.assertEqual(combine_step_reward(10.0, 30.0, 50.0), -20.0)
-        self.assertAlmostEqual(combine_step_reward(47.0, 2.0, 0.1), 44.9)
+    def test_reward_floor_then_survival_bonus(self):
+        self.assertEqual(SURVIVAL_BONUS, 25.0)
+        # Floor first: 10 - 30 - 50 = -70 -> -20, then +25.
+        self.assertEqual(combine_step_reward(10.0, 30.0, 50.0), 5.0)
+        self.assertAlmostEqual(combine_step_reward(47.0, 2.0, 0.1), 69.9)
 
     def test_coil_observation_keeps_sign(self):
         amps = np.zeros(11)
@@ -90,7 +94,7 @@ class TestSchemeNumbers(unittest.TestCase):
                 "e4": e4,
                 "n_alive": 4,
                 "n_total": 4,
-                "p_dv": 1.0 + index,
+                "p_dv": 1.0,
             })
         catalog = {405: "/ckpt/neighbor"}
         # rank-1 among these is iteration 440 (e4 0.020). Neighbors are not in catalog
@@ -100,11 +104,11 @@ class TestSchemeNumbers(unittest.TestCase):
         self.assertEqual(chosen[0]["checkpoint"], "/ckpt/2")
         scored = [
             {"checkpoint": "/a", "iteration": 400, "env_steps": 4000, "e12": 0.0200,
-             "table_alive": 9, "table_total": 9, "p_dv": 4.0},
+             "table_alive": 9, "table_total": 9, "p_dv": 1.5},
             {"checkpoint": "/b", "iteration": 420, "env_steps": 3000, "e12": 0.0201,
-             "table_alive": 9, "table_total": 9, "p_dv": 4.0},
+             "table_alive": 9, "table_total": 9, "p_dv": 1.5},
             {"checkpoint": "/c", "iteration": 440, "env_steps": 1000, "e12": 0.0300,
-             "table_alive": 9, "table_total": 9, "p_dv": 4.0},
+             "table_alive": 9, "table_total": 9, "p_dv": 1.5},
             {"checkpoint": "/d", "iteration": 460, "env_steps": 100, "e12": 0.0100,
              "table_alive": 8, "table_total": 9, "p_dv": 1.0},
         ]
@@ -180,8 +184,8 @@ class TestV4Simulator(unittest.TestCase):
         self.assertLess(float(obs[21]), 0.0)
         _obs, reward, terminated, _truncated, info = sim.step(np.ones(6, dtype=np.float32))
         self.assertFalse(terminated)
-        self.assertGreater(float(info["p_dv"]), 10.0)
-        self.assertLess(reward, 1.0)
+        self.assertGreater(float(info["p_dv"]), 4.0)
+        self.assertLess(reward, 1.3)
         self.assertGreater(reward, 0.2)
 
     def test_coil_limit_terminates(self):
@@ -195,7 +199,103 @@ class TestV4Simulator(unittest.TestCase):
         self.assertTrue(terminated)
         self.assertFalse(truncated)
         self.assertEqual(info["failure_reason"], "coil_limit:PF7")
-        self.assertAlmostEqual(reward, -10.0)
+        self.assertAlmostEqual(reward, -30.0)
+
+
+class TestRound2(unittest.TestCase):
+    def test_terminal_schedule_four_levels(self):
+        self.assertEqual(terminal_penalty_for(0.0), -600.0)
+        self.assertEqual(terminal_penalty_for(0.5), -1800.0)
+        self.assertEqual(terminal_penalty_for(0.75), -2400.0)
+        self.assertEqual(terminal_penalty_for(1.0), -3000.0)
+
+    def test_nan_policy_obs_is_finite(self):
+        coils = np.full(11, np.nan)
+        coils[0] = np.inf
+        coils[1] = -np.inf
+        obs = compose_v4(
+            [np.nan, np.inf, -np.inf, 1.0],
+            [np.nan, 0.0, 0.0, 0.0],
+            [np.nan, 0.0, 0.0, 0.0, 0.0, 0.0],
+            coils,
+        )
+        self.assertEqual(obs.shape, (OBS_V4_DIM,))
+        self.assertTrue(np.isfinite(obs).all())
+        self.assertEqual(float(obs[0]), 0.0)
+        self.assertAlmostEqual(float(obs[14]), 1.2)
+        self.assertAlmostEqual(float(obs[15]), -1.2)
+        self.assertEqual(float(obs[16]), 0.0)
+
+    def test_l2_horizon_stops_at_1200_ms(self):
+        from projects.exl_50u.dina_control.dina_simulator import DinaSimulator
+
+        def run(start):
+            sim = DinaSimulator("cut", _cfg(
+                _Plant([0.0] * 12),
+                curriculum_mode="gated",
+                curriculum_level=1.0,
+                level_table=True,
+                base_max_steps=200,
+                full_max_steps=540,
+                max_steps=200,
+                start_ms_override=start,
+                cutoff_ms=1200.0,
+                terminal_schedule=[-600.0, -3000.0],
+                is_evaluation=False,
+            ))
+            self.assertEqual(sim.max_steps, 540)
+            self.assertAlmostEqual(sim.reward_fn.terminal_reward, -3000.0)
+            sim.reset()
+            steps, info, truncated = 0, {}, False
+            while not truncated:
+                _obs, _reward, terminated, truncated, info = sim.step(np.zeros(6))
+                steps += 1
+                self.assertFalse(terminated)
+                self.assertLess(steps, 600)
+            return steps, info
+
+        steps, info = run(660)
+        self.assertEqual(steps, 540)
+        self.assertAlmostEqual(info["time_ms"], 1200.0)
+        steps, info = run(740)
+        self.assertEqual(steps, 460)
+        self.assertAlmostEqual(info["time_ms"], 1200.0)
+
+    def test_nonfinite_plant_ends_as_disruption_and_replays(self):
+        from projects.exl_50u.dina_control.dina_simulator import DinaSimulator
+
+        class NanPlant(_Plant):
+            def step(self, action=None, **kwargs):
+                obs = super().step(action)
+                obs["Ip"] = float("nan")
+                obs["I_PF"][3] = float("inf")
+                return obs
+
+        sim = DinaSimulator("nan", _cfg(
+            NanPlant([0.0] * 12),
+            curriculum_mode="gated",
+            curriculum_level=0.75,
+            base_max_steps=200,
+            full_max_steps=540,
+            max_steps=200,
+            terminal_schedule=[-600.0, -3000.0],
+            fixed_shot=None,
+            early_replay={"enabled": True, "prob": 1.0, "max_size": 32, "max_tries": 2},
+            reward_scale=0.005,
+            is_evaluation=False,
+        ))
+        obs, info0 = sim.reset()
+        self.assertTrue(np.isfinite(obs).all())
+        self.assertFalse(info0["replayed"])
+        self.assertAlmostEqual(sim.reward_fn.terminal_reward, -2400.0)
+        obs, reward, terminated, truncated, info = sim.step(np.zeros(6))
+        self.assertTrue(terminated)
+        self.assertFalse(truncated)
+        self.assertEqual(info["failure_reason"], "nonfinite")
+        self.assertTrue(np.isfinite(obs).all())
+        self.assertAlmostEqual(reward, -2400.0 * 0.005)
+        _obs, info1 = sim.reset()
+        self.assertTrue(info1["replayed"])
 
 
 if __name__ == "__main__":

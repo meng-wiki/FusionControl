@@ -16,7 +16,7 @@ from .obs_v2 import DEFAULT_BLOCKS, obs_dim
 from .references import (
     CUTOFF_MS, EVAL_SHOT, IP_RATE_MAX_KA_PER_MS, TARGET_KEYS, TRAIN_SHOTS, ka500_target,
 )
-from .rewards import TERMINAL_PENALTY, reward_function_config
+from .rewards import TERMINAL_PENALTY, TERMINAL_SCHEDULE, reward_function_config
 
 _TRUE = ("1", "true", "yes", "on")
 
@@ -60,7 +60,7 @@ ACTION_MAX = [100, 230, pf34_vlim(), 172, 348, 348]
 PF34_PAIR = 2
 PF34_COILS = (3, 4)
 PLANT_ACTION_DIM = 11
-REWARD_SCALE = 0.01
+REWARD_SCALE = 0.005
 
 
 def volt_to_normalized(volt: float, index: int = 0,
@@ -221,17 +221,17 @@ def two_phase_target_rand() -> dict:
 
 
 def early_replay_config() -> dict:
-    """Reset-time replay of episodes that disrupted before 80 steps.
+    """Reset-time replay of every terminated episode, not only early disruptions.
 
     DINA_EARLY_REPLAY is the replay probability per reset; 0 turns it off.
     """
     raw = os.environ.get("DINA_EARLY_REPLAY", "").strip()
-    prob = float(raw) if raw else 0.25
-    return {"enabled": prob > 0.0, "prob": prob, "max_size": 16, "max_tries": 2}
+    prob = float(raw) if raw else 0.30
+    return {"enabled": prob > 0.0, "prob": prob, "max_size": 32, "max_tries": 2}
 
 
 def _horizon_from_env():
-    raw = os.environ.get("DINA_HORIZON", "200,400").strip()
+    raw = os.environ.get("DINA_HORIZON", "200,540").strip()
     parts = [int(part) for part in raw.split(",") if part.strip()]
     if len(parts) == 1:
         return parts[0], parts[0]
@@ -590,7 +590,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     simulator.curriculum_ramp_iters = 60
     simulator.curriculum_level = float(os.environ.get("DINA_CURRICULUM_START", "0") or 0)
     simulator.dref_tau_ms = float(os.environ.get("DINA_DREF_TAU_MS", "50") or 50)
-    simulator.terminal_schedule = [-200.0, -1000.0]
+    simulator.terminal_schedule = [float(value) for value in TERMINAL_SCHEDULE]
     simulator.early_replay = early_replay_config()
     if obs_version in ("v3", "v4"):
         from .critic_obs import critic_obs_spec
@@ -698,6 +698,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     resources.num_gpus = 0
     framework = trainer.framework = ml_collections.ConfigDict()
     framework.framework = "torch"
+    framework.torch_skip_nan_gradients = True
 
     api_stack = trainer.api_stack = ml_collections.ConfigDict()
     api_stack.enable_rl_module_and_learner = False
@@ -733,11 +734,11 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     )
     training.minibatch_size = int(os.environ.get("DINA_MINIBATCH", "") or 200)
     training.num_epochs = int(os.environ.get("DINA_NUM_EPOCHS", "") or 10)
-    training.gamma = 0.99
-    training.lambda_ = 0.95
+    training.gamma = 0.995
+    training.lambda_ = 0.97
     training.kl_target = 0.01
     training.kl_coeff = 0.2
-    training.vf_loss_coeff = 0.25
+    training.vf_loss_coeff = 0.10
     training.clip_param = 0.2
     # Ray 先对价值误差取平方再截断。百分制回报下 1000 会把梯度截成 0。
     # 奖励已乘 0.01，价值大约在 100 以内，1e4 不再截掉正常样本。

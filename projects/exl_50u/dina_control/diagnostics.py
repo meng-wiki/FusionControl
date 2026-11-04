@@ -14,6 +14,8 @@ from pathlib import Path
 import numpy as np
 
 from .coil_limits import COIL_NAMES
+from .curriculum import STARTS
+from .voltage_step import PENALTY_CAP
 
 PHASES = ("ramp", "flat")
 MODES = ("two_phase", "table")
@@ -40,7 +42,7 @@ def note_step(episode) -> None:
     if _ok(info.get("p_dv")):
         _add(data, "diag_pdv_sum", info["p_dv"])
         _add(data, "diag_pdv_n", 1.0)
-        if float(info["p_dv"]) >= 49.999:
+        if float(info["p_dv"]) >= float(PENALTY_CAP) - 0.001:
             _add(data, "diag_pdv_cap_n", 1.0)
     if _ok(info.get("p_coil")) and not info.get("failure"):
         _add(data, "diag_pcoil_sum", info["p_coil"])
@@ -92,16 +94,23 @@ def note_step(episode) -> None:
             if float(value) > 0.9:
                 _add(data, f"diag_over_{index}", 1.0)
     reason = str(info.get("failure_reason") or "")
+    try:
+        data["diag_start_ms"] = int(float(info.get("start_ms")))
+    except (TypeError, ValueError):
+        pass
     if info.get("failure") and reason.startswith("coil_limit"):
         data["diag_coil"] = 1.0
         data["diag_coil_name"] = reason.split(":", 1)[-1]
         data["diag_disrupt"] = 0.0
+        data["diag_nonfinite"] = 0.0
     elif info.get("failure"):
         data["diag_disrupt"] = 1.0
         data["diag_coil"] = 0.0
+        data["diag_nonfinite"] = 1.0 if reason == "nonfinite" else 0.0
     else:
         data["diag_disrupt"] = 0.0
         data["diag_coil"] = 0.0
+        data["diag_nonfinite"] = 0.0
 
 
 def commit_episode(episode) -> None:
@@ -124,7 +133,16 @@ def commit_episode(episode) -> None:
         metrics[f"diag_coil_term_{index}"] = 1.0 if name == coil else 0.0
     length = int(getattr(episode, "length", 0) or 0)
     metrics["diag_early_disrupt"] = 1.0 if data.get("diag_disrupt") and length < 80 else 0.0
-    metrics["diag_completed"] = 0.0 if data.get("diag_disrupt") or data.get("diag_coil") else 1.0
+    dead = 1.0 if data.get("diag_disrupt") or data.get("diag_coil") else 0.0
+    metrics["diag_dead"] = dead
+    metrics["diag_nonfinite"] = float(data.get("diag_nonfinite") or 0.0)
+    metrics["diag_completed"] = 0.0 if dead else 1.0
+    try:
+        start = int(data.get("diag_start_ms"))
+    except (TypeError, ValueError):
+        start = None
+    if start in STARTS:
+        metrics[f"diag_dead_{start}"] = dead
 
 
 def _dig(result: dict, path: str):
@@ -220,6 +238,8 @@ def _diag_row(result: dict, iteration: int, action_std: list[float]) -> dict:
         "p_dv_cap_frac": _ratio(result, "diag_pdv_cap_n", "diag_pdv_n"),
         "disrupt_rate": _metric(result, "diag_disrupt"),
         "coil_limit_rate": _metric(result, "diag_coil_term"),
+        "nonfinite_rate": _metric(result, "diag_nonfinite"),
+        "fail_rate": _metric(result, "diag_dead"),
         "early_disrupt_rate": _metric(result, "diag_early_disrupt"),
         "episode_len_mean": _num(_dig(result, "env_runners/episode_len_mean")),
         "full_horizon_frac": _metric(result, "diag_completed"),
@@ -243,6 +263,8 @@ def _diag_row(result: dict, iteration: int, action_std: list[float]) -> dict:
             for mode in MODES:
                 row[f"mae_{name}_{phase}_{mode}"] = _ratio(
                     result, f"diag_abs_{mode}_{phase}_{index}", f"diag_abs_{mode}_{phase}_n")
+    for start in STARTS:
+        row[f"fail_rate_{start}"] = _metric(result, f"diag_dead_{start}")
     for index in range(11):
         row[f"ipf_peak_{index}"] = _metric(result, f"diag_ipf_peak_{index}")
         row[f"ipf_over90_{index}"] = _ratio(result, f"diag_over_{index}", "diag_ipf_n")

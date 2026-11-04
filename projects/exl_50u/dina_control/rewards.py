@@ -25,10 +25,20 @@ SOFTPLUS = (
     {"good": 0.0, "bad": 0.024, "wide_bad": 0.080},
     {"good": 0.0, "bad": 0.079, "wide_bad": 0.263},
 )
-TERMINAL_PENALTY = -1000.0
+# Curriculum endpoints. Level 0/0.5/0.75/1 maps to -600/-1800/-2400/-3000.
+TERMINAL_SCHEDULE = (-600.0, -3000.0)
+TERMINAL_PENALTY = float(TERMINAL_SCHEDULE[1])
 REWARD_SCALE = 100.0
 REWARD_FLOOR = -20.0
+SURVIVAL_BONUS = 25.0
 _EPS = 1e-10
+
+
+def terminal_penalty_for(level: float, schedule: Sequence[float] = TERMINAL_SCHEDULE) -> float:
+    """Linear terminal penalty. The four table levels land on -600/-1800/-2400/-3000."""
+    low, high = float(schedule[0]), float(schedule[1])
+    clamped = min(max(float(level), 0.0), 1.0)
+    return low + (high - low) * clamped
 
 
 def reward_function_config(target_values: Sequence[float] | None = None) -> dict:
@@ -137,12 +147,13 @@ def compute_tracking_reward(measurement, target) -> float:
 
 
 def combine_step_reward(tracking: float, coil: float, voltage: float) -> float:
-    """Percent-scale step reward before the simulator's 0.01 multiplier.
+    """Percent-scale step reward before the simulator's reward_scale.
 
-    Living steps stay at or above -20, so a penalty never looks cheaper than
-    the disruption penalty.
+    The -20 floor is applied first. The survival bonus is added after that,
+    so a living step is at least +5 even when tracking has already collapsed.
     """
-    return float(max(REWARD_FLOOR, float(tracking) - float(coil) - float(voltage)))
+    floored = max(REWARD_FLOOR, float(tracking) - float(coil) - float(voltage))
+    return float(floored + SURVIVAL_BONUS)
 
 
 class DinaTrackingReward:

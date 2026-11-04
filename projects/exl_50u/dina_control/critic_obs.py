@@ -76,7 +76,7 @@ def critic_obs_spec() -> dict:
             "noise_mult": NOISE_MULT_SCALE,
             "vs_pid": VS_PID_SCALE,
             "clip": CLIP,
-            "nonfinite": "clip_rail",
+            "nonfinite": "nan_to_num",
             "ipf": "ipf_scale_A",
             "true_err": "v3.err_scale",
             "start_bias": "voltage_box",
@@ -96,15 +96,12 @@ def absolute_target_block(target) -> np.ndarray:
 def saturate_critic(values) -> np.ndarray:
     """Put a scaled critic block on the fixed clip.
 
-    ``np.clip`` already parks ±inf on the rails. NaN is not a measured zero:
-    it is outside every finite scale, so it sits on the positive rail, the
-    same place as +inf. Callers must not replace it with 0.
+    Non-finite inputs are replaced before the clip: NaN becomes 0, +inf sits
+    on +CLIP and -inf sits on -CLIP.
     """
     data = np.asarray(values, dtype=np.float32).ravel()
-    data = np.clip(data, -CLIP, CLIP)
-    if not np.isfinite(data).all():
-        data = np.where(np.isfinite(data), data, np.float32(CLIP))
-    return data
+    data = np.nan_to_num(data, nan=0.0, posinf=np.float32(CLIP), neginf=np.float32(-CLIP))
+    return np.clip(data, -CLIP, CLIP)
 
 
 def saturate_critic_tensor(priv):

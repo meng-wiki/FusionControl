@@ -241,7 +241,7 @@ class TestTwoPhaseTargets(unittest.TestCase):
         self.assertTrue(starts.issubset({660, 680, 700, 720, 740}) and len(starts) > 2)
         self.assertEqual(sim._params_dict()["mode"], "two_phase")
         sim.set_curriculum_level(1.0)
-        self.assertEqual(sim.max_steps, 400)
+        self.assertEqual(sim.max_steps, 540)
         starts = {sim.reset()[1]["start_ms"] for _ in range(40)}
         self.assertTrue(starts.issubset({660, 680, 700, 720, 740}) and len(starts) > 2)
 
@@ -299,7 +299,7 @@ class TestGatedCurriculum(unittest.TestCase):
         self.assertEqual(gated_next_level(state, CHECK_EVERY_STEPS, 0.05, 0.05, 0.05), 0.5)
         self.assertEqual(state.forced, 0)
 
-    def test_failed_check_resets_and_force_after_240k(self):
+    def test_failed_check_resets_and_force_after_120k(self):
         state = GatedState()
         gated_next_level(state, CHECK_EVERY_STEPS, 0.05, 0.05, 0.05)
         gated_next_level(state, CHECK_EVERY_STEPS, 0.20, 0.05, 0.05)
@@ -316,7 +316,11 @@ class TestGatedCurriculum(unittest.TestCase):
         self.assertEqual(level_spec(0.0)["horizon"], 200)
         for level in (0.0, 0.5, 1.0):
             self.assertEqual(level_spec(level)["start_ms"], (660, 680, 700, 720, 740))
-        self.assertEqual(level_spec(1.0)["horizon"], 400)
+        self.assertEqual(level_spec(0.75)["name"], "L1.5")
+        self.assertEqual(level_spec(0.75)["horizon"], 300)
+        self.assertEqual(level_spec(0.75)["physics_amp"], 0.5)
+        self.assertEqual(level_spec(0.75)["physics"], ("client", "vs_pid", "dina"))
+        self.assertEqual(level_spec(1.0)["horizon"], 540)
         self.assertIn("dina", level_spec(1.0)["physics"])
         for spec in (level_spec(0.0), level_spec(0.5), level_spec(1.0)):
             self.assertGreater(min(spec["start_ms"]) + spec["horizon"], 800)
@@ -335,6 +339,18 @@ class TestGatedCurriculum(unittest.TestCase):
             back = GatedState()
             self.assertTrue(restore_gated_state(back, str(path)))
         self.assertEqual((back.level, back.passes, back.forced), (0.5, 2, 1))
+
+    def test_fail_rate_blocks_and_l15_is_the_next_level(self):
+        state = GatedState(level=0.5)
+        for _ in range(3):
+            self.assertEqual(
+                gated_next_level(state, CHECK_EVERY_STEPS, 0.05, 0.05, 0.05, 0.20), 0.5)
+        self.assertEqual(state.passes, 0)
+        for _ in range(2):
+            self.assertEqual(
+                gated_next_level(state, CHECK_EVERY_STEPS, 0.05, 0.05, 0.05, 0.15), 0.5)
+        self.assertEqual(
+            gated_next_level(state, CHECK_EVERY_STEPS, 0.05, 0.05, 0.05, 0.15), 0.75)
 
 
 def _row(t, ip, ip_ref, failure=False, start=700, shape=(0.31, 1.25, 1.9), ref=(0.31, 1.25, 1.9)):

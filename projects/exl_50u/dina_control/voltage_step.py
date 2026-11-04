@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import numpy as np
 
-PENALTY_CAP = 50.0
-# Huber on |dV| / s, then 0.5 * sum, capped. s is 3% of each voltage box,
+PENALTY_COEF = 0.2
+PENALTY_CAP = 20.0
+# Huber on |dV| / s, then coef * sum, capped. s is 3% of each voltage box,
 # rounded to 0.1 V: CS 48.0, PF1=2 13.8, PF3=4 10.3, PF5=6 10.3,
 # PF7=8 20.9, PF9=10 20.9.
 
@@ -34,5 +35,5 @@ def voltage_step_penalty(volts, previous, scale) -> tuple[float, np.ndarray]:
     delta = np.abs(now[:width] - prev[:width])
     step = np.maximum(np.asarray(scale, dtype=float).ravel()[:width], 1e-9)
     ratio = delta / step
-    penalty = float(min(PENALTY_CAP, 0.5 * float(np.sum(huber(ratio)))))
+    penalty = float(min(PENALTY_CAP, PENALTY_COEF * float(np.sum(huber(ratio)))))
     return penalty, ratio

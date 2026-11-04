@@ -27,8 +27,8 @@ from .start_bias import (
     PIECEWISE_MAP, bias_map_action, bias_map_volts, box_normalized, start_bias_volts,
 )
 from .rewards import (
-    DinaTrackingReward, channel_scores, combine_step_reward, relative_errors,
-    reward_function_config,
+    DinaTrackingReward, TERMINAL_PENALTY, channel_scores, combine_step_reward,
+    relative_errors, reward_function_config, terminal_penalty_for,
 )
 from .voltage_step import voltage_step_penalty, voltage_step_scale
 
@@ -45,6 +45,29 @@ _BIAS_SCALE = np.array([30.0, 5.0, 5.0, 5.0, 5.0, 5.0])
 _MEAS_BIAS_SCALE = np.array([0.01, 0.003, 0.01, 0.02])
 # Same cut as early_frac: an episode shorter than this many steps is early.
 EARLY_STEPS = 80
+
+
+def _value_nonfinite(value) -> bool:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return True
+    return not bool(np.isfinite(number))
+
+
+def _plant_nonfinite(result: Dict[str, Any]) -> bool:
+    """True when a present Ip, Rmin, Rmax, kappa or I_PF[0..10] is not finite."""
+    if not isinstance(result, dict):
+        return False
+    for key in ("Ip", "Rmin", "Rmax", "kappa"):
+        if key not in result or result[key] is None:
+            continue
+        if _value_nonfinite(result[key]):
+            return True
+    coils = result.get("I_PF")
+    if coils is None:
+        return False
+    return any(_value_nonfinite(value) for value in list(coils)[:11])
 
 
 def scale_policy_obs(obs: np.ndarray) -> np.ndarray:
@@ -305,8 +328,9 @@ class DinaSimulator(_GymBase):
         if start_env:
             self.curriculum_level = float(start_env)
         self.curriculum_level = float(min(max(self.curriculum_level, 0.0), 1.0))
-        # Early-disruption replay: a reset may redraw the shot, start, physics and
-        # target of an episode that disrupted before EARLY_STEPS at this level.
+        # Failure replay: a reset may redraw the shot, start, physics and target
+        # of an episode that ended in disruption, a coil limit, a non-finite
+        # plant value, or a plant error. Truncation is not replayed.
         replay = dict(cfg.get("early_replay") or {})
         self.replay_prob = 0.0
         if replay.get("enabled", False) and not self.is_evaluation and self.fixed_shot is None:
@@ -349,7 +373,7 @@ class DinaSimulator(_GymBase):
             self.action_space = gym.spaces.Box(
                 low=self.action_low, high=self.action_high, dtype=self.dtype)
         self.reward_fn = DinaTrackingReward(
-            terminal_penalty=float(cfg.get("terminal_penalty", -1000.0)))
+            terminal_penalty=float(cfg.get("terminal_penalty", TERMINAL_PENALTY)))
         self.reward_scale = float(cfg.get("reward_scale", 1.0))
         self.reward_function = cfg.get(
             "reward_function", reward_function_config())
@@ -494,9 +518,17 @@ class DinaSimulator(_GymBase):
         schedule = self.config.get("terminal_schedule")
         if not schedule or self.is_evaluation:
             return
-        low, high = float(schedule[0]), float(schedule[1])
-        level = float(self.curriculum_level)
-        self.reward_fn.terminal_reward = low + (high - low) * level
+        self.reward_fn.terminal_reward = terminal_penalty_for(
+            self.curriculum_level, schedule)
+
+    def _episode_limit(self) -> int:
+        """Curriculum horizon, cut so the episode does not pass cutoff_ms."""
+        horizon = int(self.max_steps)
+        dt_ms = float(self.time_step) * 1000.0
+        if dt_ms <= 0.0:
+            return horizon
+        room = int(round((float(self.cutoff_ms) - float(self.start_ms)) / dt_ms))
+        return max(1, min(horizon, room))
 
     def _pull_curriculum(self) -> None:
         if self.ignore_curriculum_file:
@@ -984,15 +1016,14 @@ class DinaSimulator(_GymBase):
         state = copy.deepcopy(self.rng.bit_generator.state) if self.replay_prob > 0.0 else {}
         return state, 0
 
-    def _note_disruption(self) -> None:
-        """Queue the episode conditions for replay if it disrupted early."""
+    def _note_failure(self) -> None:
+        """Queue the episode conditions for replay after any termination."""
         cond = self._episode_cond
         self._episode_cond = None
         if cond is None or self.replay_prob <= 0.0:
             return
         state, tries = cond
-        # current_step counts completed steps; the disrupting step is one more.
-        if self.current_step + 1 < EARLY_STEPS and tries < self.replay_tries:
+        if tries < self.replay_tries:
             self._replay_buf.append((state, tries))
 
     def _reset_condition(self):
@@ -1110,19 +1141,34 @@ class DinaSimulator(_GymBase):
         try:
             result = self.engine.step(processed_action)
         except Exception as exc:
-            self._note_disruption()
-            return self._last_obs(), -1000.0 * self.reward_scale, True, False, {"error": str(exc)}
+            self._note_failure()
+            reward = self._terminal_reward()
+            info = {
+                "error": str(exc),
+                "failure": True,
+                "failure_reason": "plant_error",
+                "reward_scaled": reward,
+                "shot": self.shot,
+                "start_ms": int(self.start_ms),
+                "curriculum_level": float(self.curriculum_level),
+                "replayed": bool(self.replayed),
+                "terminal_reward": float(self.reward_fn.terminal_reward),
+            }
+            return self._last_obs(), reward, True, False, info
 
         p_dv, dv_x = self._pair_voltage_penalty(previous_volts)
         shaped = self.obs_version == "v4"
-        if isinstance(result, dict) and result.get("failure"):
-            self._note_disruption()
+        if not isinstance(result, dict):
+            result = {}
+        if _plant_nonfinite(result) or result.get("failure"):
+            self._note_failure()
+            reason = "nonfinite" if _plant_nonfinite(result) else "disruption"
             self._set_step_terms(
                 float("nan"), float("nan"), p_dv, dv_x, [],
                 float(self.reward_fn.terminal_reward))
             info = self._step_info(result)
             info["failure"] = True
-            info["failure_reason"] = "disruption"
+            info["failure_reason"] = reason
             info["reward_scaled"] = self._terminal_reward()
             return self._last_obs(), info["reward_scaled"], True, False, info
 
@@ -1135,6 +1181,7 @@ class DinaSimulator(_GymBase):
             p_dv, dv_x = 0.0, np.zeros(6)
         limit = coil_limit_name(coils) if shaped else None
         if limit:
+            self._note_failure()
             self._set_step_terms(
                 tracking, p_coil, p_dv, dv_x, scores, float(self.reward_fn.terminal_reward))
             info = self._step_info(result if isinstance(result, dict) else {})
@@ -1155,7 +1202,9 @@ class DinaSimulator(_GymBase):
         self.current_step += 1
         self.current_state = obs
         time_ms = float((result or {}).get("time_ms", 0.0) or 0.0) if isinstance(result, dict) else 0.0
-        truncated = self.current_step >= self.max_steps or time_ms >= self.cutoff_ms - 1e-6
+        truncated = (
+            self.current_step >= self._episode_limit()
+            or time_ms >= self.cutoff_ms - 1e-6)
         info = self._step_info(result if isinstance(result, dict) else {})
         info["failure_reason"] = ""
         info["reward_scaled"] = float(percent) * self.reward_scale

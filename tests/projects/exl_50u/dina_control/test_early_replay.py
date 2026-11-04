@@ -106,14 +106,14 @@ class TestEarlyReplay(unittest.TestCase):
             _run(sim, 50)
         self.assertEqual(flags, [False, True, True, False])
 
-    def test_late_disruption_and_truncation_are_not_replayed(self):
+    def test_any_termination_is_replayed_and_truncation_is_not(self):
         plant = CountdownPlant(fail_after=EARLY_STEPS)
         sim = _sim(plant, ON)
         sim.reset()
-        self.assertTrue(_run(sim, 500)["failure"])
-        self.assertFalse(sim.reset()[1]["replayed"])
+        self.assertTrue(_run(sim, 600)["failure"])
+        self.assertTrue(sim.reset()[1]["replayed"])
         plant.fail_after = None
-        info = _run(sim, 500)
+        info = _run(sim, 600)
         self.assertFalse(info.get("failure", False))
         self.assertFalse(sim.reset()[1]["replayed"])
 
@@ -204,7 +204,8 @@ class TestReplayConfig(unittest.TestCase):
         try:
             cfg = default_ray.early_replay_config()
             self.assertTrue(cfg["enabled"])
-            self.assertEqual(cfg["prob"], 0.25)
+            self.assertEqual(cfg["prob"], 0.30)
+            self.assertEqual(cfg["max_size"], 32)
             os.environ["DINA_EARLY_REPLAY"] = "0"
             self.assertFalse(default_ray.early_replay_config()["enabled"])
         finally:

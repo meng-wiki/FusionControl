@@ -38,6 +38,14 @@ def coil_observation(ipf_a, rng=None, noise_std: float = COIL_OBS_NOISE,
     return np.clip(amps / np.maximum(limit, 1.0), -COIL_OBS_CLIP, COIL_OBS_CLIP).astype(np.float32)
 
 
+def _finite_clip(values, limit: float) -> np.ndarray:
+    """``nan`` becomes 0 and ±inf sit on the rails, then the value is clipped."""
+    rail = float(limit)
+    data = np.asarray(values, dtype=float)
+    data = np.nan_to_num(data, nan=0.0, posinf=rail, neginf=-rail)
+    return np.clip(data, -rail, rail)
+
+
 def compose_v4(err, target_rate_per_ms, prev_action, coil_norm, scales: dict | None = None) -> np.ndarray:
     """Stack the four blocks. ``coil_norm`` is already scaled and noised."""
     cfg = scales or load_v3_scales()
@@ -53,9 +61,9 @@ def compose_v4(err, target_rate_per_ms, prev_action, coil_norm, scales: dict | N
     if coils.size < 11:
         coils = np.pad(coils, (0, 11 - coils.size))
     parts = [
-        np.clip(error / scale, -clip, clip),
-        np.clip(tau * rate / scale, -clip, clip),
-        np.clip(prev[:6], -1.0, 1.0),
-        np.clip(coils[:11], -COIL_OBS_CLIP, COIL_OBS_CLIP),
+        _finite_clip(error / scale, clip),
+        _finite_clip(tau * rate / scale, clip),
+        _finite_clip(prev[:6], 1.0),
+        _finite_clip(coils[:11], COIL_OBS_CLIP),
     ]
     return np.concatenate(parts).astype(np.float32)

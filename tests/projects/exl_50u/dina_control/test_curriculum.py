@@ -13,7 +13,8 @@ class TestCurriculum(unittest.TestCase):
     def test_horizon_and_three_passes(self):
         self.assertEqual(horizon_for(0.0), 200)
         self.assertEqual(horizon_for(0.74), 200)
-        self.assertEqual(horizon_for(0.75), 500)
+        self.assertEqual(horizon_for(0.75), 300)
+        self.assertEqual(horizon_for(1.0), 540)
         state = CurriculumState()
         for _ in range(2):
             self.assertEqual(next_level(state, 80.0, 0.0), 0.0)

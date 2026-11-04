@@ -15,9 +15,11 @@ from ray.rllib.callbacks.callbacks import RLlibCallback
 from .curriculum import CurriculumState, GatedState, gated_next_level, next_level
 from .monitor import EVAL_INTERVAL, SCORE_PER_REWARD, _num, eval_interval, format_monitor_line
 
+from .asymmetric_critic import LOG_STD_FLOOR
+
 LOG_STD_INIT = math.log(0.2)
 LOG_STD_MAX = math.log(0.35)
-LOG_STD_MIN = math.log(0.05)
+LOG_STD_MIN = LOG_STD_FLOOR
 LOG_STD_RESET = math.log(0.15)
 KL_COEFF_MIN = 0.01
 ERR_KEYS = ("err_ip", "err_rmin", "err_rmax", "err_kappa")
@@ -218,7 +220,7 @@ def _logits_bias(algorithm):
 
 
 def apply_log_std_(param, fill_if_wide: bool, reset_to: float | None = None) -> None:
-    """Clamp log_std to [log(0.05), log(0.35)]. Optionally fill or reset it."""
+    """Clamp log_std to [ln 0.08, log(0.35)]. Optionally fill or reset it."""
     import torch
 
     with torch.no_grad():
@@ -553,10 +555,12 @@ def _push_curriculum(callback, algorithm, result: dict, iteration: int) -> None:
     elif mode == "gated":
         previous = float(callback.gated.level)
         steps = _iteration_env_steps(callback, result)
+        fail_frac = _fail_fraction(result)
         level = gated_next_level(
             callback.gated, steps, early_fraction_from_result(result),
             _mean_metric(result, "err_ip_ramp_two_phase"),
-            _mean_metric(result, "err_ip_flat_two_phase"))
+            _mean_metric(result, "err_ip_flat_two_phase"),
+            fail_frac)
         callback.curriculum.level = level
         callback.curriculum.forced = int(callback.gated.forced)
         if level > previous + 1e-9:
@@ -594,6 +598,7 @@ def _push_curriculum(callback, algorithm, result: dict, iteration: int) -> None:
             for phase in PHASES:
                 dina[f"err_ip_{phase}_two_phase"] = _mean_metric(result, f"err_ip_{phase}_two_phase")
         dina["curriculum_forced"] = int(callback.curriculum.forced)
+        dina["fail_frac"] = _fail_fraction(result)
         dina["early_frac"] = early_fraction_from_result(result)
         dina["early_frac_fresh"] = _mean_metric(result, "early_fresh")
         dina["disrupted_fresh"] = _mean_metric(result, "disrupted_fresh")
@@ -685,6 +690,17 @@ def _apply_stop(callback, algorithm, result: dict, iteration: int,
         hold=hold or not rules_on, offline=offline)
     result["dina_stop"] = 1 if reason else 0
     return reason
+
+
+def _fail_fraction(result: dict) -> float:
+    """Share of episodes that did not survive this iteration."""
+    dead = _mean_metric(result, "diag_dead")
+    if math.isfinite(dead):
+        return float(dead)
+    completed = _mean_metric(result, "diag_completed")
+    if math.isfinite(completed):
+        return 1.0 - float(completed)
+    return float("nan")
 
 
 def early_fraction_from_result(result: dict) -> float:

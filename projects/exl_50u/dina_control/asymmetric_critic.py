@@ -8,9 +8,14 @@ policy trunk; changing the critic block must not change the action.
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from .critic_obs import CLIP, POLICY_DIM, VF_HIDDENS, saturate_critic_tensor
+
+# ln(0.08). The free_log_std head is clamped to this floor on the way out.
+LOG_STD_FLOOR = math.log(0.08)
 
 CUSTOM_MODEL_NAME = "dina_asymmetric_critic"
 _REGISTERED = False
@@ -109,6 +114,9 @@ def build_model_class():
             logits = self.policy_mean(flat[..., :self.policy_dim])
             if self.free_log_std:
                 logits = self._append_free_log_std(logits)
+                half = logits.shape[-1] // 2
+                log_std = logits[..., half:].clamp(min=LOG_STD_FLOOR)
+                logits = torch.cat([logits[..., :half], log_std], dim=-1)
             return logits, state
 
         def custom_loss(self, policy_loss, loss_inputs):
