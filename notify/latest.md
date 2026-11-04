@@ -1,16 +1,17 @@
-情形：训练已启动
-时刻：2026-11-03 17:04:16 UTC
+情形：早停
+时刻：2026-11-04 03:54:14 UTC
+训练在 2026-11-03 22:30:48 UTC 自行停下。规则 E3：第 240 轮，230400 步，连续两次快验各有至少 2 条没跑到终点。没有重启。
 
-分支：cursor/allstarts-20561-impl
-提交：a583c22504c65a12fdf9b2065f0e68ebbfdf171e
-tmux：dina-20561-train、dina-20561-eval；监督会话 dina-20561-monitor 随后启动
-日志：/home/nkuai/data/workarea/dina-20561-results/train.log
+最后一轮：第 246 轮，236160 步，课程 1.0。回报 105.3，破裂率 0.33，线圈超限 0.08。
+四路相对误差 0.052 / 0.048 / 0.033 / 0.075。P_ΔV 10.0。
+progress.csv 的 num_remote_worker_restarts 是 7。
+
+第 240 轮快验：存活 2/4，ē4=0.0346，P_ΔV=3.05。历史最好 ē4 没有写成数字，因为没有一次 4/4 都跑完。
 运行目录：/home/nkuai/data/workarea/dina-20561-results/DINA_RAY/p20561_s0_5059668c
+图：
+/home/nkuai/data/workarea/dina-20561-results/DINA_RAY/p20561_s0_5059668c/figures/val_score.png
+/home/nkuai/data/workarea/dina-20561-results/DINA_RAY/p20561_s0_5059668c/figures/kl.png
+/home/nkuai/data/workarea/dina-20561-results/DINA_RAY/p20561_s0_5059668c/figures/voltage_step_val.png
 
-当前轮次：第 3 轮，2880 步，课程 L0。32 个训练 plant 在 5900–5931，快验 plant 在 5940–5943。
-开训前 14795 / 700 ms 的线圈电流：CS +9.95 kA，PF7 −9.74 kA，符号和方案一致。
-
-最近一轮：回报 0.96，破裂率 0.50，线圈超限 0.50，四路相对误差 0.043/0.143/0.088/0.135，P_ΔV 18.8。快验还没开始（每 20 轮一次）。
-
+复核在加载 checkpoint_000001 时失败，best.json 还没有。best/ 是训练器按回报留下的，不是按四路相对误差选的。
 没有动 cursor-worker 和别的会话。没有推 main。
-20561 测试要等 best 选出之后，用 DINA-IMAS-exl-50u-main；训练没有因此推迟。
