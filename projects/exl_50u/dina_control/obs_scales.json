@@ -21,15 +21,15 @@
     "note": "v3 误差观测的固定缩放（Ip kA、Rmin m、Rmax m、κ），训练前写定，不从数据拟合；见 error-obs-retrain-plan 2.1 节。calib_obs_scale.py 不改写这一项。"
   },
   "integral": {
-    "channels": ["ip", "rmin", "rmax"],
+    "channels": ["ip", "kappa", "rmax"],
     "tau_ms": 100,
     "leak": null,
-    "clip": 3.0,
+    "clip": 5.0,
     "pause_dref": 0.5,
     "pause_err": 4.0,
     "pause_volt": 0.98,
     "pause_coil": 0.90,
-    "note": "v5 条件积分。Ip/Rmin/Rmax，不泄漏，回合清零，截断 ±3。κ 不加。见 20561 方案第 5 轮第 2 节。"
+    "note": "v6 条件积分。Ip/κ/Rmax，不泄漏，回合清零，截断 ±5。Rmin 不加。见 20561 方案第 6 轮第 3 节。"
   },
   "note": "各路 |I_PF| 的 99 分位数，由 calib_obs_scale.py 写入。PF3/PF4 两项来自 2026-10-08 的 M0（probes.py，ipf_p99_pf34_on）：v1 教师在 14488、14793、14794、14795 上各 200 步、PF3/PF4 接通且电压为 0 V 时的感应电流 99 分位数（此前单炮 14795 为 2073.1 / 2080.0 A）。"
 }

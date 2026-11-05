@@ -41,7 +41,11 @@ def load_integral(path: Path | None = None) -> dict:
     if source.is_file():
         payload = json.loads(source.read_text(encoding="utf-8"))
         stored = payload.get("integral") or {}
-        out.update(stored)
+        channels = [str(item).lower() for item in (stored.get("channels") or [])]
+        # The shared file now records v6 (κ, clip 5). A v5 integrator keeps
+        # its own defaults unless the file is still an Ip/Rmin/Rmax record.
+        if not channels or channels == list(INTEGRAL_CHANNELS):
+            out.update(stored)
     out["channels"] = list(INTEGRAL_CHANNELS)
     out["leak"] = None
     out["tau_ms"] = float(out["tau_ms"])
@@ -70,10 +74,12 @@ def integral_meta(spec: dict | None = None) -> dict:
 
 
 def resolved_obs_version(meta: dict | None) -> str:
-    """Old runs have no ``integral`` key and stay on the 25-d observation.
+    """Pick the observation from the recorded integral channels.
 
-    A recorded ``integral`` block selects v5. ``obs_version: v5`` without that
-    block is treated as v4 so a partial meta cannot widen the policy.
+    No integral block stays on the 25-d observation: ``obs_version`` v5 or v6
+    without that block is treated as v4 so a partial meta cannot widen the
+    policy. Channels containing ``rmin`` (clip 3) are v5. Channels containing
+    ``kappa`` are v6. An r5 checkpoint therefore still evaluates as v5.
     """
     meta = dict(meta or {})
     sim = meta.get("simulator") if isinstance(meta.get("simulator"), dict) else {}
@@ -81,10 +87,15 @@ def resolved_obs_version(meta: dict | None) -> str:
     if integral is None:
         integral = sim.get("integral")
     version = str(meta.get("obs_version") or sim.get("obs_version") or "v1").lower()
-    if not integral:
-        return "v4" if version == "v5" else version
-    if version in ("v4", "v5"):
+    if not isinstance(integral, dict) or not integral:
+        return "v4" if version in ("v5", "v6") else version
+    channels = [str(item).lower() for item in (integral.get("channels") or [])]
+    if "kappa" in channels:
+        return "v6"
+    if "rmin" in channels or version in ("v4", "v5"):
         return "v5"
+    if version == "v6":
+        return "v6"
     return version
 
 
@@ -105,6 +116,7 @@ class ErrorIntegrator:
                         "pause_coil", "dt_ms"):
                 if key in spec and spec[key] is not None:
                     cfg[key] = spec[key]
+        self.channels = tuple(INTEGRAL_CHANNELS)
         self.tau_ms = float(cfg["tau_ms"])
         self.clip = float(cfg["clip"])
         self.pause_dref = float(cfg["pause_dref"])

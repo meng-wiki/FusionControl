@@ -30,6 +30,14 @@ TERMINAL_PENALTY = float(TERMINAL_SCHEDULE[1])
 REWARD_SCALE = 100.0
 REWARD_FLOOR = -20.0
 SURVIVAL_BONUS = 25.0
+# Flat-top sustained-bias penalty. Three channels, each capped at 2 scales,
+# times 4, so the step deduction is at most 24. Applied before the -20 floor.
+BIAS_CHANNELS = ("ip", "rmax", "kappa")
+BIAS_SOURCE_INDEX = (0, 2, 3)
+BIAS_TAU_MS = 100.0
+BIAS_COEFF = 4.0
+BIAS_CAP = 2.0
+BIAS_DREF = 0.5
 _EPS = 1e-10
 
 
@@ -146,13 +154,78 @@ def compute_tracking_reward(measurement, target) -> float:
     return float(_smooth_max(parts, REWARD_WEIGHTS, alpha=-1.0) * REWARD_SCALE)
 
 
-def combine_step_reward(tracking: float, coil: float, voltage: float) -> float:
+def bias_penalty(means, active) -> float:
+    """``4 * Σ h_k * min(|m_k|, 2)``. One channel at |m|≥2 deducts 8."""
+    total = 0.0
+    values = list(means)
+    gates = list(active)
+    for index in range(3):
+        value = float(values[index]) if index < len(values) else 0.0
+        gate = float(gates[index]) if index < len(gates) else 0.0
+        if not math.isfinite(value):
+            value = 0.0
+        total += (1.0 if gate >= 0.5 else 0.0) * min(abs(value), BIAS_CAP)
+    return float(BIAS_COEFF * total)
+
+
+class BiasTracker:
+    """100 ms exponential mean of the true Ip / Rmax / κ error.
+
+    ``epsilon`` is (target − true measurement) / scale, with no delay and no
+    noise. ``dref`` is the same 4-vector the policy sees (50 ms × target rate
+    / scale). A channel whose |dref| is above 0.5 does not add to the penalty,
+    but its mean still updates.
+    """
+
+    def __init__(self, err_scale, tau_ms: float = BIAS_TAU_MS, dt_ms: float = 1.0):
+        scale = np.asarray(err_scale, dtype=float).ravel()
+        if scale.size < 4:
+            scale = np.pad(scale, (0, 4 - scale.size), constant_values=1.0)
+        self.scale = np.maximum(np.abs(scale[:4]), 1e-9)
+        self.tau_ms = float(tau_ms)
+        self.dt_ms = float(dt_ms)
+        self.m = np.zeros(3, dtype=float)
+        self.active = np.ones(3, dtype=float)
+        self.last_b = 0.0
+
+    def reset(self) -> None:
+        self.m[:] = 0.0
+        self.active[:] = 1.0
+        self.last_b = 0.0
+
+    def update(self, true_err, dref) -> tuple[np.ndarray, float]:
+        error = np.asarray(true_err, dtype=float).ravel()
+        rate = np.asarray(dref, dtype=float).ravel()
+        if error.size < 4:
+            error = np.pad(error, (0, 4 - error.size))
+        if rate.size < 4:
+            rate = np.pad(rate, (0, 4 - rate.size))
+        epsilon = np.array(
+            [float(error[index]) / float(self.scale[index]) for index in BIAS_SOURCE_INDEX],
+            dtype=float,
+        )
+        self.active = np.array(
+            [1.0 if abs(float(rate[index])) <= BIAS_DREF else 0.0 for index in BIAS_SOURCE_INDEX],
+            dtype=float,
+        )
+        alpha = self.dt_ms / self.tau_ms
+        self.m = self.m + alpha * (epsilon - self.m)
+        self.last_b = bias_penalty(self.m, self.active)
+        return self.m.copy(), float(self.last_b)
+
+
+def combine_step_reward(tracking: float, coil: float, voltage: float,
+                        bias: float = 0.0) -> float:
     """Percent-scale step reward before the simulator's reward_scale.
 
-    The -20 floor is applied first. The survival bonus is added after that,
-    so a living step is at least +5 even when tracking has already collapsed.
+    The sustained-bias term is deducted with the coil and voltage penalties.
+    The -20 floor is applied after that. The survival bonus is added after
+    the floor, so a living step is at least +5 even when tracking has collapsed.
     """
-    floored = max(REWARD_FLOOR, float(tracking) - float(coil) - float(voltage))
+    floored = max(
+        REWARD_FLOOR,
+        float(tracking) - float(coil) - float(voltage) - float(bias),
+    )
     return float(floored + SURVIVAL_BONUS)
 
 

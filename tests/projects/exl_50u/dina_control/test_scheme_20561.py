@@ -533,5 +533,80 @@ class TestRound5(unittest.TestCase):
         self.assertEqual(ep.custom_metrics["diag_dead"], 1.0)
 
 
+class TestRound6(unittest.TestCase):
+    def test_kappa_integral_ramps_and_clips_at_five(self):
+        from projects.exl_50u.dina_control.obs_v6 import ErrorIntegrator, compose_v6
+
+        integ = ErrorIntegrator()
+        error = np.array([0.0, 0.0, 0.0, 1.0])
+        quiet = np.zeros(4)
+        for _ in range(100):
+            integ.update(error, quiet, np.zeros(6), np.zeros(11))
+        np.testing.assert_allclose(integ.value(), [0.0, 1.0, 0.0], atol=1e-8)
+        for _ in range(400):
+            integ.update(error, quiet, np.zeros(6), np.zeros(11))
+        np.testing.assert_allclose(integ.value(), [0.0, 5.0, 0.0], atol=1e-6)
+        integ.update(error, quiet, np.zeros(6), np.zeros(11))
+        np.testing.assert_allclose(integ.value(), [0.0, 5.0, 0.0], atol=1e-6)
+        stacked = compose_v6(np.ones(4), np.zeros(4), np.zeros(6), np.zeros(11), [9, 9, 9])
+        np.testing.assert_allclose(stacked[25:28], [5.0, 5.0, 5.0], atol=1e-6)
+
+    def test_kappa_dref_and_pf7_pause_only_their_channels(self):
+        from projects.exl_50u.dina_control.obs_v6 import ErrorIntegrator
+
+        error = np.array([1.0, 0.0, 1.0, 1.0])
+        moving = ErrorIntegrator()
+        moving.update(error, np.array([0.0, 0.0, 0.0, 0.6]), np.zeros(6), np.zeros(11))
+        np.testing.assert_allclose(moving.value(), [0.01, 0.0, 0.01], atol=1e-8)
+
+        pf7 = ErrorIntegrator()
+        coil = np.zeros(11)
+        coil[7] = 0.90
+        pf7.update(error, np.zeros(4), np.zeros(6), coil)
+        np.testing.assert_allclose(pf7.value(), [0.01, 0.0, 0.0], atol=1e-8)
+
+    def test_r5_meta_still_resolves_to_v5(self):
+        from projects.exl_50u.dina_control.obs_v5 import OBS_V5_TOTAL, resolved_obs_version
+        from projects.exl_50u.dina_control.obs_v6 import OBS_V6_TOTAL
+
+        self.assertEqual(
+            resolved_obs_version({
+                "obs_version": "v5",
+                "integral": {"channels": ["ip", "rmin", "rmax"], "clip": 3.0},
+            }),
+            "v5",
+        )
+        self.assertEqual(
+            resolved_obs_version({
+                "obs_version": "v6",
+                "integral": {"channels": ["ip", "kappa", "rmax"], "clip": 5.0},
+            }),
+            "v6",
+        )
+        self.assertEqual(resolved_obs_version({"obs_version": "v6"}), "v4")
+        self.assertEqual(OBS_V5_TOTAL, 83)
+        self.assertEqual(OBS_V6_TOTAL, 86)
+
+    def test_bias_tracker_and_floor(self):
+        from projects.exl_50u.dina_control.rewards import (
+            BiasTracker, bias_penalty, combine_step_reward,
+        )
+
+        tracker = BiasTracker([25.0, 0.020, 0.050, 0.1])
+        error = np.array([25.0, 0.0, 0.0, 0.0])
+        for _ in range(300):
+            mean, penalty = tracker.update(error, np.zeros(4))
+        self.assertAlmostEqual(float(mean[0]), 1.0 - (0.99 ** 300), places=6)
+        self.assertAlmostEqual(float(mean[0]), 0.95, delta=0.005)
+        self.assertAlmostEqual(penalty, 4.0 * float(mean[0]), places=6)
+        self.assertAlmostEqual(penalty, 3.8, delta=0.02)
+        self.assertEqual(bias_penalty([3.0, 0.0, 0.0], [1.0, 1.0, 1.0]), 8.0)
+        held = BiasTracker([25.0, 0.020, 0.050, 0.1])
+        _mean, quiet = held.update(error, np.array([0.6, 0.0, 0.0, 0.0]))
+        self.assertEqual(quiet, 0.0)
+        self.assertEqual(combine_step_reward(50.0, 0.0, 0.0, bias=30.0), 45.0)
+        self.assertEqual(combine_step_reward(10.0, 0.0, 0.0, bias=40.0), 5.0)
+
+
 if __name__ == "__main__":
     unittest.main()

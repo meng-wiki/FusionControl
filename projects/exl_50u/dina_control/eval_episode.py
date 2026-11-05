@@ -96,7 +96,10 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
     version = resolved_obs_version(run_meta) if run_meta is not None else str(obs_version or "v1")
     blocks = obs_blocks or DEFAULT_BLOCKS
     if observation_dim is None or run_meta is not None:
-        if version == "v5":
+        if version == "v6":
+            from .obs_v6 import OBS_V6_TOTAL
+            observation_dim = OBS_V6_TOTAL
+        elif version == "v5":
             from .obs_v5 import OBS_V5_TOTAL
             observation_dim = OBS_V5_TOTAL
         elif version == "v4":
@@ -149,7 +152,7 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
     if run_meta is not None:
         sim_config["obs_version"] = version
         integral = run_meta.get("integral") or (run_meta.get("simulator") or {}).get("integral")
-        if version == "v5" and integral:
+        if version in ("v5", "v6") and integral:
             sim_config["integral"] = dict(integral)
         else:
             sim_config.pop("integral", None)
@@ -163,7 +166,7 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
     rel_rows = []
     ip_window = []
     flat_bias = []
-    z_end = [float("nan")] * 3
+    z_end = [float("nan")] * 4
     plant_error = 0
     try:
         obs, _info = simulator.reset()
@@ -187,15 +190,31 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
             target = info.get("target") if isinstance(info, dict) else None
             if phase == "flat" and target is not None and not info.get("failure"):
                 target = np.asarray(target, dtype=float).ravel()
-                if target.size >= 3 and math.isfinite(ip_ka):
+                if target.size >= 4 and math.isfinite(ip_ka):
                     flat_bias.append((
                         float(target[0]) - ip_ka,
                         (float(target[1]) - float(info.get("Rmin", float("nan")))) * 1000.0,
                         (float(target[2]) - float(info.get("Rmax", float("nan")))) * 1000.0,
+                        float(target[3]) - float(info.get("kappa", float("nan"))),
                     ))
             z_state = list(info.get("z_int") or []) if isinstance(info, dict) else []
+            channels = list(info.get("z_channels") or []) if isinstance(info, dict) else []
             if len(z_state) >= 3:
-                z_end = [float(value) for value in z_state[:3]]
+                if channels:
+                    named = {
+                        str(name): float(z_state[index])
+                        for index, name in enumerate(channels) if index < len(z_state)
+                    }
+                    z_end = [
+                        named.get("ip", float("nan")),
+                        named.get("rmin", float("nan")),
+                        named.get("rmax", float("nan")),
+                        named.get("kappa", float("nan")),
+                    ]
+                else:
+                    z_end = [
+                        float(z_state[0]), float(z_state[1]), float(z_state[2]), float("nan"),
+                    ]
             if isinstance(info, dict) and str(info.get("failure_reason") or "") == "plant_error":
                 plant_error = 1
             if trace_out is not None:
@@ -236,9 +255,11 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
         "bias_ip_flat_kA": float(np.mean([item[0] for item in flat_bias])) if flat_bias else float("nan"),
         "bias_rmin_flat_mm": float(np.mean([item[1] for item in flat_bias])) if flat_bias else float("nan"),
         "bias_rmax_flat_mm": float(np.mean([item[2] for item in flat_bias])) if flat_bias else float("nan"),
+        "bias_kappa_flat": float(np.mean([item[3] for item in flat_bias])) if flat_bias else float("nan"),
         "z_ip": z_end[0],
         "z_rmin": z_end[1],
         "z_rmax": z_end[2],
+        "z_kappa": z_end[3],
         "plant_error": int(plant_error),
         "obs_version": version,
     }

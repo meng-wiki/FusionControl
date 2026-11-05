@@ -31,8 +31,10 @@ HISTORY_FIELDS = (
     "best_e4", "best_iteration", "rule",
     "mae_ip_kA", "mae_rmin_mm", "mae_rmax_mm", "mae_kappa",
     "n_plant_error",
-    "bias_ip_flat_kA", "bias_rmin_flat_mm", "bias_rmax_flat_mm",
-    "z_ip", "z_rmin", "z_rmax",
+    "bias_ip_flat_kA", "bias_rmin_flat_mm", "bias_rmax_flat_mm", "bias_kappa_flat",
+    "z_ip", "z_rmin", "z_rmax", "z_kappa", "n_z_cap",
+    *(f"bias_ip_{start}" for start in (660, 720)),
+    *(f"bias_rmax_{start}" for start in (660, 720)),
     *(f"kappa_flat_{start}" for start in STARTS),
     *(f"cs_x_{start}" for start in STARTS),
     *(f"ip_800_{start}" for start in (660, 700, 720, 740)),
@@ -85,6 +87,18 @@ def _mean(rows, key) -> float:
     return float(np.mean(values)) if values else float("nan")
 
 
+def _z_at_cap(row: dict, clip: float = 5.0) -> bool:
+    """True when any recorded integral sits on the v6 rail."""
+    for key in ("z_ip", "z_kappa", "z_rmax"):
+        try:
+            value = float(row.get(key))
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value) and abs(abs(value) - float(clip)) <= 1e-4:
+            return True
+    return False
+
+
 def _fast_summary(rows: list[dict]) -> dict:
     finished = [
         row for row in rows
@@ -107,9 +121,12 @@ def _fast_summary(rows: list[dict]) -> dict:
         "bias_ip_flat_kA": _mean(finished, "bias_ip_flat_kA"),
         "bias_rmin_flat_mm": _mean(finished, "bias_rmin_flat_mm"),
         "bias_rmax_flat_mm": _mean(finished, "bias_rmax_flat_mm"),
+        "bias_kappa_flat": _mean(finished, "bias_kappa_flat"),
         "z_ip": _mean(rows, "z_ip"),
         "z_rmin": _mean(rows, "z_rmin"),
         "z_rmax": _mean(rows, "z_rmax"),
+        "z_kappa": _mean(rows, "z_kappa"),
+        "n_z_cap": sum(1 for row in rows if _z_at_cap(row)),
     }
     for start in STARTS:
         mine = []
@@ -126,6 +143,9 @@ def _fast_summary(rows: list[dict]) -> dict:
             summary[f"rel_ip_{start}"] = _mean(mine, "rel_ip")
             summary[f"rmax_flat_{start}"] = _mean(mine, "mae_rmax_mm_flat")
             summary[f"max_ip_780_{start}"] = _mean(mine, "max_ip_rel_780_840")
+            if int(start) in (660, 720):
+                summary[f"bias_ip_{start}"] = _mean(mine, "bias_ip_flat_kA")
+                summary[f"bias_rmax_{start}"] = _mean(mine, "bias_rmax_flat_mm")
         started = []
         for row in rows:
             try:

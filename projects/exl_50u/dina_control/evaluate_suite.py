@@ -154,7 +154,8 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
             "volt_tv": nan, "obs_delay_steps": 0, "ip_800_900": nan,
             "max_ip_rel_780_840": nan, "cs_v_mean_ramp": nan,
             "bias_ip_flat_kA": nan, "bias_rmin_flat_mm": nan, "bias_rmax_flat_mm": nan,
-            "z_ip": nan, "z_rmin": nan, "z_rmax": nan, "plant_error": 0,
+            "bias_kappa_flat": nan,
+            "z_ip": nan, "z_rmin": nan, "z_rmax": nan, "z_kappa": nan, "plant_error": 0,
         }
         for prefix in ("ramp", "flat"):
             empty.update(_phase_metrics(prefix, np.zeros(0, dtype=bool), *(np.zeros(0),) * 2,
@@ -229,9 +230,11 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
         "bias_ip_flat_kA": _mean((ip_ref - ip)[flat]) if flat.any() else nan,
         "bias_rmin_flat_mm": _mean(((shape_ref[0] - shape[0]) * 1000.0)[flat]) if flat.any() else nan,
         "bias_rmax_flat_mm": _mean(((shape_ref[1] - shape[1]) * 1000.0)[flat]) if flat.any() else nan,
+        "bias_kappa_flat": _mean((shape_ref[2] - shape[2])[flat]) if flat.any() else nan,
         "z_ip": _finite(rows[-1].get("z_ip")),
         "z_rmin": _finite(rows[-1].get("z_rmin")),
         "z_rmax": _finite(rows[-1].get("z_rmax")),
+        "z_kappa": _finite(rows[-1].get("z_kappa")),
         "plant_error": plant_error,
         "max_ip_rel_780_840": float(np.nanmax(rel[window])) if window.any() else nan,
         "max_ip_kA_780_840": float(np.nanmax(np.abs(ip_err[window]))) if window.any() else nan,
@@ -435,9 +438,15 @@ def _roll_episode(simulator, action_fn, max_steps: int) -> list[dict]:
             "ipf_ratio": [float(value) for value in list(info.get("ipf_ratio") or [])[:11]],
         }
         z_state = list(info.get("z_int") or [])
-        row["z_ip"] = float(z_state[0]) if len(z_state) > 0 else float("nan")
-        row["z_rmin"] = float(z_state[1]) if len(z_state) > 1 else float("nan")
-        row["z_rmax"] = float(z_state[2]) if len(z_state) > 2 else float("nan")
+        channels = [str(name) for name in (info.get("z_channels") or ("ip", "rmin", "rmax"))]
+        named = {
+            name: float(z_state[index])
+            for index, name in enumerate(channels) if index < len(z_state)
+        }
+        row["z_ip"] = named.get("ip", float("nan"))
+        row["z_rmin"] = named.get("rmin", float("nan"))
+        row["z_kappa"] = named.get("kappa", float("nan"))
+        row["z_rmax"] = named.get("rmax", float("nan"))
         for key, index in zip(_VOLT_KEYS, pair_index):
             row[key] = float(volts[index]) if volts.size > index else float("nan")
         coils = np.asarray(info.get("I_PF", np.zeros(12)), dtype=float).ravel()
@@ -688,8 +697,8 @@ EPISODE_FIELDS = (
     "mean_step_score", "sat_frac", "volt_tv", "obs_delay_steps",
     "e_bar", "rel_ip", "rel_rmin", "rel_rmax", "rel_kappa",
     "p_dv_mean", "p_coil_mean", "failure_reason", "coil_limit", "plant_error",
-    "bias_ip_flat_kA", "bias_rmin_flat_mm", "bias_rmax_flat_mm",
-    "z_ip", "z_rmin", "z_rmax",
+    "bias_ip_flat_kA", "bias_rmin_flat_mm", "bias_rmax_flat_mm", "bias_kappa_flat",
+    "z_ip", "z_rmin", "z_rmax", "z_kappa",
     "dv_gt1_frac", "dv_mean", "dv_p95", "ipf_peak", "group",
 )
 

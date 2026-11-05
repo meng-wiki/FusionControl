@@ -176,6 +176,28 @@ def _start_ms_from_env():
     return [int(part) for part in raw.split(",") if part.strip()]
 
 
+# Env-step piecewise schedule. RLlib's old PPO stack feeds agent steps into
+# PiecewiseSchedule; this environment is single-agent, so the two counts match.
+# Knots are left-closed: 200_000 stays on 3e-4, 600_000 and beyond sit on 3e-5.
+LR_SCHEDULE = (
+    (0, 3.0e-4),
+    (200_000, 3.0e-4),
+    (320_000, 1.0e-4),
+    (600_000, 3.0e-5),
+)
+
+
+def scheduled_lr(step, schedule=None) -> float:
+    """Linear interpolation matching RLlib ``PiecewiseSchedule``."""
+    endpoints = [(int(item[0]), float(item[1])) for item in (schedule or LR_SCHEDULE)]
+    t = float(step)
+    for (left_t, left), (right_t, right) in zip(endpoints[:-1], endpoints[1:]):
+        if left_t <= t < right_t:
+            alpha = (t - left_t) / float(right_t - left_t)
+            return float(left + alpha * (right - left))
+    return float(endpoints[-1][1])
+
+
 def observation_dim_for(obs_version: str, obs_blocks, pf34: bool) -> int:
     if obs_version == "v2":
         return obs_dim(obs_blocks, pf34=pf34)
@@ -188,6 +210,9 @@ def observation_dim_for(obs_version: str, obs_blocks, pf34: bool) -> int:
     if obs_version == "v5":
         from .obs_v5 import OBS_V5_TOTAL
         return OBS_V5_TOTAL
+    if obs_version == "v6":
+        from .obs_v6 import OBS_V6_TOTAL
+        return OBS_V6_TOTAL
     return 8
 
 
@@ -196,7 +221,7 @@ def action_bias_enabled(obs_version: str) -> bool:
     raw = os.environ.get("DINA_ACTION_BIAS", "").strip().lower()
     if raw:
         return raw in _TRUE
-    return obs_version in ("v3", "v4", "v5")
+    return obs_version in ("v3", "v4", "v5", "v6")
 
 
 def sync_obs_model(cfg) -> None:
@@ -216,7 +241,10 @@ def sync_obs_model(cfg) -> None:
         cfg.predictor.observation_dim = dim
     if getattr(cfg, "controller", None) is not None:
         cfg.controller.observation_dim = dim
-    if version == "v5":
+    if version == "v6":
+        from .obs_v6 import integral_meta
+        cfg.simulator.integral = integral_meta()
+    elif version == "v5":
         from .obs_v5 import integral_meta
         cfg.simulator.integral = integral_meta()
     else:
@@ -226,13 +254,17 @@ def sync_obs_model(cfg) -> None:
             pass
     training = getattr(getattr(cfg, "trainer", None), "training", None)
     model = getattr(training, "model", None) if training is not None else None
-    if version in ("v3", "v4", "v5"):
+    if version in ("v3", "v4", "v5", "v6"):
         from .asymmetric_critic import (
             CUSTOM_MODEL_NAME, TEMPORAL_COEFF, TEMPORAL_DEADBAND, smooth_config,
         )
         from .critic_obs import POLICY_DIM, VF_HIDDENS, critic_obs_spec
         spec = critic_obs_spec()
-        if version == "v5":
+        if version == "v6":
+            from .obs_v6 import OBS_V6_DIM, OBS_V6_TOTAL
+            policy_dim = OBS_V6_DIM
+            total_dim = OBS_V6_TOTAL
+        elif version == "v5":
             from .obs_v5 import OBS_V5_DIM, OBS_V5_TOTAL
             policy_dim = OBS_V5_DIM
             total_dim = OBS_V5_TOTAL
@@ -243,15 +275,20 @@ def sync_obs_model(cfg) -> None:
         else:
             policy_dim = POLICY_DIM
             total_dim = None
-        if version in ("v4", "v5"):
+        if version in ("v4", "v5", "v6"):
             spec = dict(spec)
             spec["policy_dim"] = int(policy_dim)
             spec["total_dim"] = int(total_dim)
-            spec["blocks"] = list(spec["blocks"]) + ["target_abs"]
+            extra = ["bias_ema", "target_abs"] if version == "v6" else ["target_abs"]
+            spec["blocks"] = list(spec["blocks"]) + extra
             spec["dims"] = dict(spec["dims"])
+            if version == "v6":
+                spec["dims"]["bias_ema"] = 3
             spec["dims"]["target_abs"] = 4
             spec["scales"] = dict(spec["scales"])
             spec["scales"]["target_abs"] = [500.0, 0.31, 1.25, 1.9]
+            if version == "v6":
+                spec["scales"]["bias_ema"] = 1.0
         cfg.simulator.critic_obs = spec
         if model is not None:
             custom_model = {
@@ -260,7 +297,7 @@ def sync_obs_model(cfg) -> None:
                 "smooth": smooth_config(
                     temporal_coeff=TEMPORAL_COEFF, temporal_deadband=TEMPORAL_DEADBAND),
             }
-            if version == "v5":
+            if version in ("v5", "v6"):
                 custom_model["zero_policy_input_cols"] = [25, 26, 27]
             model.custom_model = CUSTOM_MODEL_NAME
             model.custom_model_config = custom_model
@@ -588,7 +625,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     config.train_shots = list(TRAIN_SHOTS)
     config.eval_shot = EVAL_SHOT
     config.observation_keys = list(TARGET_KEYS) + [f"{k}_ref" for k in TARGET_KEYS]
-    obs_version = os.environ.get("DINA_OBS_VERSION", "v5").strip().lower() or "v5"
+    obs_version = os.environ.get("DINA_OBS_VERSION", "v6").strip().lower() or "v6"
     obs_blocks = _obs_blocks_from_env()
     pf34 = pf34_enabled()
     config.pf34_enabled = pf34
@@ -669,11 +706,16 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     simulator.dref_tau_ms = float(os.environ.get("DINA_DREF_TAU_MS", "50") or 50)
     simulator.terminal_schedule = [float(value) for value in TERMINAL_SCHEDULE]
     simulator.early_replay = early_replay_config()
-    if obs_version in ("v3", "v4", "v5"):
+    if obs_version in ("v3", "v4", "v5", "v6"):
         from .critic_obs import critic_obs_spec
         spec = critic_obs_spec()
-        if obs_version in ("v4", "v5"):
-            if obs_version == "v5":
+        if obs_version in ("v4", "v5", "v6"):
+            if obs_version == "v6":
+                from .obs_v6 import OBS_V6_DIM, OBS_V6_TOTAL, integral_meta
+                policy_dim = OBS_V6_DIM
+                total_dim = OBS_V6_TOTAL
+                simulator.integral = integral_meta()
+            elif obs_version == "v5":
                 from .obs_v5 import OBS_V5_DIM, OBS_V5_TOTAL, integral_meta
                 policy_dim = OBS_V5_DIM
                 total_dim = OBS_V5_TOTAL
@@ -685,11 +727,16 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
             spec = dict(spec)
             spec["policy_dim"] = policy_dim
             spec["total_dim"] = total_dim
-            spec["blocks"] = list(spec["blocks"]) + ["target_abs"]
+            extra = ["bias_ema", "target_abs"] if obs_version == "v6" else ["target_abs"]
+            spec["blocks"] = list(spec["blocks"]) + extra
             spec["dims"] = dict(spec["dims"])
+            if obs_version == "v6":
+                spec["dims"]["bias_ema"] = 3
             spec["dims"]["target_abs"] = 4
             spec["scales"] = dict(spec["scales"])
             spec["scales"]["target_abs"] = [500.0, 0.31, 1.25, 1.9]
+            if obs_version == "v6":
+                spec["scales"]["bias_ema"] = 1.0
         simulator.critic_obs = spec
     raw_cs = os.environ.get("DINA_INIT_CS_V", "nan").strip() or "nan"
     simulator.init_cs_volt = float(raw_cs)
@@ -811,6 +858,10 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     training = trainer.training = ml_collections.ConfigDict()
     lr_env = os.environ.get("DINA_LR", "").strip()
     training.lr = float(lr_env) if lr_env else 3e-4
+    # A manual DINA_LR stays constant. Otherwise the schedule owns the step size
+    # and ``training.lr`` remains the value at step 0.
+    if not lr_env:
+        training.lr_schedule = [[int(step), float(value)] for step, value in LR_SCHEDULE]
     training.train_batch_size = resolved_train_batch_size(
         plant_mode,
         env_runners.num_env_runners,
@@ -843,18 +894,22 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     # 旧 API 的 FullyConnectedNetwork 读这个键，把 log_std 从网络输出里拆成独立参数。
     # 默认初始值是 0（标准差 1）。建好算法后由 DinaTrainCallback 改成 log(0.2) 并夹住。
     model.free_log_std = True
-    if obs_version in ("v3", "v4", "v5"):
+    if obs_version in ("v3", "v4", "v5", "v6"):
         from .asymmetric_critic import (
             CUSTOM_MODEL_NAME, TEMPORAL_COEFF, TEMPORAL_DEADBAND,
             ensure_registered, smooth_config,
         )
         from .critic_obs import POLICY_DIM, VF_HIDDENS
         ensure_registered()
-        # Policy trunk stays 64×64 tanh. v5 reads 28 values, v4 reads 25, v3 reads 22.
-        # The value trunk is a separate 128×128 tanh net on the full observation.
-        # Privileged columns, including the absolute target, start at zero.
-        # v5 also zeros the policy trunk's integral columns so step 0 matches v4.
-        if obs_version == "v5":
+        # Policy trunk stays 64×64 tanh. v6 and v5 read 28 values, v4 reads 25,
+        # v3 reads 22. The value trunk is a separate 128×128 tanh net on the
+        # full observation. Privileged columns, including the absolute target
+        # and the bias mean, start at zero. v5/v6 also zero the policy trunk's
+        # integral columns so step 0 matches v4.
+        if obs_version == "v6":
+            from .obs_v6 import OBS_V6_DIM
+            policy_dim = OBS_V6_DIM
+        elif obs_version == "v5":
             from .obs_v5 import OBS_V5_DIM
             policy_dim = OBS_V5_DIM
         elif obs_version == "v4":
@@ -868,7 +923,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
             "smooth": smooth_config(
                 temporal_coeff=TEMPORAL_COEFF, temporal_deadband=TEMPORAL_DEADBAND),
         }
-        if obs_version == "v5":
+        if obs_version in ("v5", "v6"):
             custom_model["zero_policy_input_cols"] = [25, 26, 27]
         model.custom_model = CUSTOM_MODEL_NAME
         model.custom_model_config = custom_model

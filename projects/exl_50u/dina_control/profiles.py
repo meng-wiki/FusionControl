@@ -336,6 +336,7 @@ def config_fingerprint(cfg) -> str:
         "policy_smooth": (((trainer.get("training") or {}).get("model") or {})
                           .get("custom_model_config") or {}).get("smooth"),
         "lr": (trainer.get("training") or {}).get("lr"),
+        "lr_schedule": (trainer.get("training") or {}).get("lr_schedule"),
         "seed": (trainer.get("debugging") or {}).get("seed"),
         "profile": getattr(cfg, "profile_name", ""),
     }
@@ -416,7 +417,10 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
     }
     if sim.get("integral"):
         payload["integral"] = sim.get("integral")
-        payload["obs_version"] = sim.get("obs_version", "v5")
+        payload["obs_version"] = sim.get("obs_version", "v6")
+    schedule = ((trainer.get("training") or {}).get("lr_schedule"))
+    if schedule:
+        payload["lr_schedule"] = schedule
     (Path(run_dir) / "run_meta.json").write_text(
         json.dumps(payload, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
     level = float(sim.get("curriculum_level", 0.0))
@@ -479,7 +483,7 @@ def apply_run_meta(cfg, run_dir) -> None:
     from .obs_v5 import resolved_obs_version
     version = resolved_obs_version(meta)
     cfg.simulator.obs_version = version
-    if version == "v5":
+    if version in ("v5", "v6"):
         cfg.simulator.integral = dict(meta.get("integral") or sim_meta.get("integral") or {})
     else:
         try:

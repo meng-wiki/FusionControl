@@ -19,7 +19,10 @@ from .critic_obs import OBS_WITH_CRITIC_DIM, absolute_target_block, compose_crit
 from .obs_v2 import DEFAULT_BLOCKS, compose_v2, dead_coils, load_ipf_scale, obs_dim
 from .obs_v3 import ErrorObservation, load_v3_scales, tracking_error
 from .obs_v4 import OBS_V4_TOTAL, coil_observation, compose_v4
-from .obs_v5 import OBS_V5_TOTAL, ErrorIntegrator, compose_v5, load_integral
+from .obs_v5 import OBS_V5_TOTAL, ErrorIntegrator as ErrorIntegratorV5, compose_v5
+from .obs_v6 import (
+    OBS_V6_TOTAL, ErrorIntegrator as ErrorIntegratorV6, bias_obs_block, compose_v6,
+)
 from .references import (
     CUTOFF_MS, TEST_SHOT, TRAIN_SHOTS, TWO_PHASE_MODE, ReferenceBook, TargetParams,
     TwoPhaseParams, TwoPhaseSampler, apply_ramp_limits, build_two_phase, phase_of,
@@ -28,8 +31,8 @@ from .start_bias import (
     PIECEWISE_MAP, bias_map_action, bias_map_volts, box_normalized, start_bias_volts,
 )
 from .rewards import (
-    DinaTrackingReward, TERMINAL_PENALTY, channel_scores, combine_step_reward,
-    relative_errors, reward_function_config, terminal_penalty_for,
+    BiasTracker, DinaTrackingReward, TERMINAL_PENALTY, channel_scores,
+    combine_step_reward, relative_errors, reward_function_config, terminal_penalty_for,
 )
 from .voltage_step import voltage_step_penalty, voltage_step_scale
 
@@ -311,14 +314,21 @@ class DinaSimulator(_GymBase):
         elif self.obs_version == "v5":
             # v4 plus Ip/Rmin/Rmax conditional integrals. κ is not included.
             self.observation_dim = OBS_V5_TOTAL
+        elif self.obs_version == "v6":
+            # v4 plus Ip/κ/Rmax integrals and a 3-d critic bias mean. Total 86.
+            self.observation_dim = OBS_V6_TOTAL
         else:
             self.observation_dim = 8
         self._err_obs = ErrorObservation(load_v3_scales()) if self.obs_version == "v3" else None
         self._integrator = None
+        self._bias = None
         if self.obs_version == "v5":
-            self._integrator = ErrorIntegrator(cfg.get("integral") or load_integral())
+            self._integrator = ErrorIntegratorV5(cfg.get("integral"))
+        elif self.obs_version == "v6":
+            self._integrator = ErrorIntegratorV6(cfg.get("integral"))
+            self._bias = BiasTracker(load_v3_scales()["err_scale"])
         self.coil_obs_noise = float(cfg.get(
-            "coil_obs_noise", 0.01 if self.obs_version in ("v4", "v5") else 0.0))
+            "coil_obs_noise", 0.01 if self.obs_version in ("v4", "v5", "v6") else 0.0))
         self._last_p_track = float("nan")
         self._last_p_coil = float("nan")
         self._last_p_dv = float("nan")
@@ -876,7 +886,7 @@ class DinaSimulator(_GymBase):
                 fixed[:width] = obs[:width]
                 return fixed
             return obs.astype(self.dtype)
-        if self.obs_version in ("v3", "v4", "v5"):
+        if self.obs_version in ("v3", "v4", "v5", "v6"):
             err = tracking_error(target, delayed)
             coils = self._coil_current(raw if isinstance(raw, dict) else {})
             self._last_ipf_norm = coil_ratios(coils)
@@ -886,6 +896,8 @@ class DinaSimulator(_GymBase):
                     self._err_obs.reset(err)
                 if self._integrator is not None:
                     self._integrator.reset()
+                if self._bias is not None:
+                    self._bias.reset()
                 self._ipf0 = np.array(coils, copy=True)
                 self._err_fresh = False
             elif self._err_obs is not None:
@@ -903,14 +915,28 @@ class DinaSimulator(_GymBase):
             if self.obs_version == "v3":
                 policy = self._err_obs.compose(self._target_rate(time_ms), prev)
                 return np.concatenate([policy, critic]).astype(self.dtype)
+            rate = self._target_rate(time_ms)
             coil_obs = coil_observation(coils, self.rng, noise_std=self.coil_obs_noise)
-            policy = compose_v4(err, self._target_rate(time_ms), prev, coil_obs)
+            policy = compose_v4(err, rate, prev, coil_obs)
             if self._integrator is not None and not fresh:
                 # Same-step ê, dref, previous voltage and coil observation.
-                self._integrator.update(policy[0:3], policy[4:7], policy[8:14], policy[14:25])
+                # v6 reads the full 4-vectors and keeps Ip, κ, Rmax.
+                if self.obs_version == "v6":
+                    self._integrator.update(policy[0:4], policy[4:8], policy[8:14], policy[14:25])
+                else:
+                    self._integrator.update(policy[0:3], policy[4:7], policy[8:14], policy[14:25])
+            if self.obs_version == "v6":
+                clip = self._integrator.clip if self._integrator is not None else None
+                policy = compose_v6(
+                    err, rate, prev, coil_obs,
+                    self._integrator.value() if self._integrator is not None else np.zeros(3),
+                    clip=clip)
+                bias = bias_obs_block(self._bias.m if self._bias is not None else np.zeros(3))
+                return np.concatenate(
+                    [policy, critic, bias, absolute_target_block(target)]).astype(self.dtype)
             if self.obs_version == "v5":
                 policy = compose_v5(
-                    err, self._target_rate(time_ms), prev, coil_obs,
+                    err, rate, prev, coil_obs,
                     self._integrator.value() if self._integrator is not None else np.zeros(3))
             return np.concatenate([policy, critic, absolute_target_block(target)]).astype(self.dtype)
         obs = np.concatenate([delayed.astype(self.dtype), self.target])
@@ -980,7 +1006,7 @@ class DinaSimulator(_GymBase):
         for idx in self.dead_pairs:
             self.bias_volts[idx] = 0.0
         self._last_total_volts = np.array(self.bias_volts, copy=True)
-        if self.obs_version in ("v3", "v4", "v5") and not self.residual.get("enabled"):
+        if self.obs_version in ("v3", "v4", "v5", "v6") and not self.residual.get("enabled"):
             # prev_action is the normalized total voltage, not the raw action.
             self.prev_action = box_normalized(self._last_total_volts, lo, hi)
 
@@ -1124,6 +1150,11 @@ class DinaSimulator(_GymBase):
         if self._integrator is not None:
             info["z_int"] = [float(value) for value in self._integrator.value()]
             info["int_gate"] = [float(value) for value in self._integrator.gate]
+            info["z_channels"] = list(getattr(self._integrator, "channels", ()))
+            info["int_clip"] = float(self._integrator.clip)
+        if self._bias is not None:
+            info["bias_pen"] = float(self._bias.last_b)
+            info["bias_m"] = [float(value) for value in self._bias.m]
         if self.target is not None and isinstance(result, dict) and not result.get("failure"):
             meas = self._meas_ka(result)
             target = np.asarray(self.target, dtype=float).ravel()
@@ -1182,7 +1213,7 @@ class DinaSimulator(_GymBase):
             return self._last_obs(), reward, True, False, info
 
         p_dv, dv_x = self._pair_voltage_penalty(previous_volts)
-        shaped = self.obs_version in ("v4", "v5")
+        shaped = self.obs_version in ("v4", "v5", "v6")
         if not isinstance(result, dict):
             result = {}
         if _plant_nonfinite(result) or result.get("failure"):
@@ -1217,10 +1248,17 @@ class DinaSimulator(_GymBase):
             self._record_history(action=processed_action, reward=self.reward_fn.terminal_reward, info=info)
             return self._last_obs(), info["reward_scaled"], True, False, info
 
-        percent = combine_step_reward(tracking, p_coil, p_dv) if shaped else tracking
+        bias_pen = 0.0
+        if shaped and self._bias is not None and isinstance(result, dict):
+            time_ms = float(result.get("time_ms", 0.0) or 0.0)
+            dref = compose_v4(
+                np.zeros(4), self._target_rate(time_ms), np.zeros(6), np.zeros(11))[4:8]
+            true_err = tracking_error(self.target, self.physical_measurement(result))
+            _mean, bias_pen = self._bias.update(true_err, dref)
+        percent = combine_step_reward(tracking, p_coil, p_dv, bias_pen) if shaped else tracking
         self._set_step_terms(tracking, p_coil, p_dv, dv_x, scores, percent)
         obs = self._compose_obs(result, step_index=self.current_step + 1)
-        if self.obs_version in ("v3", "v4", "v5") and not self.residual.get("enabled"):
+        if self.obs_version in ("v3", "v4", "v5", "v6") and not self.residual.get("enabled"):
             self.prev_action = box_normalized(self._last_total_volts, ACTION_MIN, ACTION_MAX)
         else:
             self.prev_action = np.asarray(norm[:self.action_dim], dtype=float)

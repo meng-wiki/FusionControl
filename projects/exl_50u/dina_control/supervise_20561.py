@@ -15,30 +15,29 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r5-results")
+ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r6-results")
 NOTIFY_REPO = Path("/home/nkuai/data/workarea/fc-notify-20561")
 NOTIFY_REMOTE = "git@github.com:meng-wiki/FusionControl.git"
-TRAIN_SESSION = "dina-20561-r5-train"
-EVAL_SESSION = "dina-20561-r5-eval"
-RUN_TAG = "p20561r5"
-# Section 6 of the round-5 plan. These are read-only notes, not stop rules.
-EARLY_LO = 41
-EARLY_HI = 98
-EARLY_IP_FLAT_KA = 35.0
-FAST_FROM_ITER = 100
-FAST_REL_IP = 0.06
-FAST_IP_LO = 485.0
-FAST_IP_HI = 515.0
-FAST_RMAX_720_MM = 40.0
-FAST_MAX_IP_780 = 0.06
+TRAIN_SESSION = "dina-20561-r6-train"
+EVAL_SESSION = "dina-20561-r6-eval"
+RUN_TAG = "p20561r6"
+# Section 6 of the round-6 plan. These are read-only notes, not stop rules.
+L2_MAX_STEPS = 260_000
+L2_FAIL_LIMIT = 0.22
+LATE_STEP = 320_000
+LATE_FAIL_SLACK = 0.03
+LATE_KAPPA = 0.10
+LATE_RMAX_MM = 40.0
+FAST_FROM_ITER = 240
+FAST_IP_660_KA = 15.0
+FAST_RMAX_660_MM = 30.0
+FAST_KAPPA_720 = 0.06
+FAST_Z_CAP = 5.0
 FAST_PDV_LOW = 0.8
 FAST_PDV_LIMIT = 1.6
-L15_MAX_STEPS = 130_000
-L15_FAIL_LIMIT = 0.15
-L15_COIL_LIMIT = 0.03
-ALIVE_FROM_ITER = 200
 BEST_E4_AT = 300_000
-BEST_E4_LIMIT = 0.0370
+BEST_E4_LIMIT = 0.0310
+BEST_E12_LIMIT = 0.0315
 FAST_STARTS = (660, 700, 720, 740)
 POLL_S = 1800
 STALE_PROGRESS_S = 30 * 60
@@ -151,7 +150,7 @@ def send_mail(kind: str, body: str, state: dict, state_path: Path) -> None:
     note.parent.mkdir(parents=True, exist_ok=True)
     note.write_text(body.rstrip() + "\n", encoding="utf-8")
     subprocess.check_call(["git", "add", "notify/latest.md"], cwd=NOTIFY_REPO)
-    title = f"20561 方案第 5 轮：{kind}"
+    title = f"20561 方案第 6 轮：{kind}"
     first = next((line.strip() for line in body.splitlines() if line.strip()), kind)
     subprocess.check_call(
         ["git", "-c", "user.name=Cursor Agent", "-c", "user.email=cursoragent@cursor.com",
@@ -327,67 +326,152 @@ def _level_entry_steps(run_dir: Path | None, level: float) -> float:
     return float("nan")
 
 
+def _rows_between(rows: list[dict], lo: int, hi: int) -> list[dict]:
+    return [row for row in rows if lo <= (_iter_of(row) or -1) <= hi]
+
+
+def _window_change(diag_rows: list[dict], last_iter: int | None) -> tuple[float, float]:
+    """Change of the 20-iter means across the 120-iter window ending at last_iter."""
+    if last_iter is None:
+        return float("nan"), float("nan")
+    first = _rows_between(diag_rows, last_iter - 119, last_iter - 100)
+    last = _rows_between(diag_rows, last_iter - 19, last_iter)
+    if len(first) < 10 or len(last) < 10:
+        return float("nan"), float("nan")
+    fail0, fail1 = _mean(first, "fail_rate"), _mean(last, "fail_rate")
+    ret0, ret1 = _mean(first, "return_mean"), _mean(last, "return_mean")
+    fail_delta = fail1 - fail0 if fail0 == fail0 and fail1 == fail1 else float("nan")
+    if ret0 == ret0 and ret1 == ret1 and ret0 != 0.0:
+        ret_delta = (ret1 - ret0) / abs(ret0)
+    else:
+        ret_delta = float("nan")
+    return fail_delta, ret_delta
+
+
+def _fast_rows(run_dir: Path | None) -> list[dict]:
+    if run_dir is None:
+        return []
+    return _read_csv(run_dir / "eval_node" / "val_history.csv")
+
+
+def plateau_status(run_dir: Path | None, diag_rows: list[dict] | None = None) -> str:
+    """Section 6 true-plateau reading. It does not stop training."""
+    rows = _fast_rows(run_dir)
+    diag_rows = list(diag_rows or [])
+    late = [row for row in rows if _num(row, "env_steps") >= 200_000]
+    if len(late) < 6:
+        return f"真平台窗口未满（20万步后快验 {len(late)}/6）"
+    window = late[-6:]
+    alive_ok = True
+    e4s = []
+    pdvs = []
+    for row in window:
+        try:
+            alive = int(float(row.get("n_alive") or 0))
+            total = int(float(row.get("n_total") or 4))
+        except (TypeError, ValueError):
+            alive, total = 0, 4
+        if not (alive == 4 and total == 4):
+            alive_ok = False
+        e4s.append(_num(row, "e4"))
+        pdvs.append(_num(row, "p_dv"))
+    finite_e4 = [value for value in e4s if value == value]
+    e4_span = max(finite_e4) - min(finite_e4) if len(finite_e4) == 6 else float("nan")
+    e4_ok = e4_span == e4_span and e4_span <= 0.004
+    pdv_ok = all(value == value and FAST_PDV_LOW <= value <= FAST_PDV_LIMIT for value in pdvs)
+    fail_delta, ret_delta = _window_change(diag_rows, _iter_of(window[-1]))
+    fail_ok = fail_delta == fail_delta and abs(fail_delta) <= 0.03
+    ret_ok = ret_delta == ret_delta and abs(ret_delta) <= 0.05
+    met = alive_ok and e4_ok and pdv_ok and fail_ok and ret_ok
+    return (
+        f"真平台={'满足' if met else '不满足'}"
+        f" 4/4={'是' if alive_ok else '否'}"
+        f" ē4极差={_fmt(e4_span)}"
+        f" P_ΔV={'是' if pdv_ok else '否'}"
+        f" 未存活变化={_fmt(fail_delta)}"
+        f" 回报变化={_fmt(ret_delta)}"
+    )
+
+
 def _section6(snap: dict, run_dir: Path | None) -> str:
-    """Misses against the round-5 watch table. Empty when nothing applies yet."""
+    """Misses against the round-6 watch table. Empty when nothing applies yet."""
     notes = []
     diag = snap.get("diag_rows") or []
-    if any((_iter_of(row) or -1) >= EARLY_HI for row in diag):
-        early = [row for row in diag if EARLY_LO <= (_iter_of(row) or -1) <= EARLY_HI]
-        ip_flat = _mean(early, "mae_ip_flat")
-        if ip_flat == ip_flat and ip_flat > EARLY_IP_FLAT_KA:
-            notes.append(
-                f"第 {EARLY_LO}–{EARLY_HI} 轮平顶 Ip 误差 {ip_flat:.1f} kA > {EARLY_IP_FLAT_KA:.0f}")
-    history = _promotion_fail(run_dir)
-    if history and snap["level_f"] == snap["level_f"] and snap["level_f"] >= 0.5 \
-            and all(bool(item.get("forced")) for item in history):
-        notes.append("进过 L1，但晋级都是强制，平顶 Ip 门槛没有正常通过")
-    entered = _level_entry_steps(run_dir, 0.75)
-    if entered == entered and entered > L15_MAX_STEPS:
-        notes.append(f"进 L1.5 用了 {entered:.0f} 步 > {L15_MAX_STEPS}")
-    if snap["level_f"] == snap["level_f"] and abs(snap["level_f"] - 0.75) < 1e-6:
-        if snap["fail"] == snap["fail"] and snap["fail"] > L15_FAIL_LIMIT:
-            notes.append(f"L1.5 近 20 轮未存活率 {snap['fail']:.3f} > {L15_FAIL_LIMIT}")
-        if snap["coil"] == snap["coil"] and snap["coil"] > L15_COIL_LIMIT:
-            notes.append(f"L1.5 近 20 轮线圈超限率 {snap['coil']:.3f} > {L15_COIL_LIMIT}")
-    rows = _read_csv(run_dir / "eval_node" / "val_history.csv") if run_dir else []
-    late_three = 0
+    rows = _fast_rows(run_dir)
+    steps = snap["steps_f"]
+    if steps == steps and steps >= 200_000:
+        alive4 = False
+        for row in rows:
+            if _num(row, "env_steps") >= 200_000:
+                continue
+            try:
+                if int(float(row.get("n_alive") or 0)) >= 4:
+                    alive4 = True
+            except (TypeError, ValueError):
+                continue
+        if rows and not alive4:
+            notes.append("20 万步前快验没有出现 4/4")
+    l2_steps = _level_entry_steps(run_dir, 1.0)
+    if l2_steps == l2_steps and l2_steps > L2_MAX_STEPS:
+        notes.append(f"进 L2 用了 {l2_steps:.0f} 步 > {L2_MAX_STEPS}")
+    if l2_steps == l2_steps:
+        l2_rows = [row for row in diag if (_num(row, "env_steps") >= l2_steps)]
+        early_l2 = l2_rows[:60]
+        if len(early_l2) >= 20:
+            for start in range(0, min(len(early_l2), 60) - 19, 20):
+                block = early_l2[start:start + 20]
+                fail = _mean(block, "fail_rate")
+                if fail == fail and fail > L2_FAIL_LIMIT:
+                    notes.append(f"L2 前 60 轮有一段未存活率 {fail:.3f} > {L2_FAIL_LIMIT}")
+                    break
+    if steps == steps and steps >= LATE_STEP:
+        base = [row for row in diag if abs(_num(row, "env_steps") - LATE_STEP) <= 20_000]
+        base_fail = _mean(base[-20:], "fail_rate") if base else float("nan")
+        late = [row for row in diag if _num(row, "env_steps") >= LATE_STEP]
+        if len(late) >= 20 and base_fail == base_fail:
+            fail = _mean(late[-20:], "fail_rate")
+            if fail == fail and fail > base_fail + LATE_FAIL_SLACK:
+                notes.append(
+                    f"32 万步后未存活率 {fail:.3f} 高于当时 {base_fail:.3f} 超过 {LATE_FAIL_SLACK}")
+        if len(late) >= 20:
+            kappa = _mean(late[-20:], "mae_kappa_flat")
+            earlier = _mean(late[:20], "mae_kappa_flat")
+            if kappa == kappa and (kappa > LATE_KAPPA or (earlier == earlier and kappa > earlier + 1e-6)):
+                notes.append(f"32 万步后平顶 κ 误差 {kappa:.3f}")
+            rmax = _mean(late[-20:], "mae_rmax_mm_flat")
+            earlier_r = _mean(late[:20], "mae_rmax_mm_flat")
+            if rmax == rmax and (rmax > LATE_RMAX_MM or (earlier_r == earlier_r and rmax > earlier_r + 1e-6)):
+                notes.append(f"32 万步后平顶 Rmax 误差 {rmax:.1f} mm")
+    pdv_seq = []
     for row in rows:
         iteration = _iter_of(row)
         if iteration is None:
             continue
         pdv = _num(row, "p_dv")
-        if pdv == pdv and not (FAST_PDV_LOW <= pdv <= FAST_PDV_LIMIT):
-            notes.append(f"第 {iteration} 轮快验 P_ΔV {pdv:.3f} 不在 {FAST_PDV_LOW}–{FAST_PDV_LIMIT}")
-        plant_n = _num(row, "n_plant_error")
-        if plant_n == plant_n and plant_n > 0:
-            notes.append(f"第 {iteration} 轮快验 plant_error {int(plant_n)} 条，不并进破裂")
+        if pdv == pdv:
+            pdv_seq.append(pdv)
+            if not (FAST_PDV_LOW <= pdv <= FAST_PDV_LIMIT):
+                notes.append(f"第 {iteration} 轮快验 P_ΔV {pdv:.3f} 不在 {FAST_PDV_LOW}–{FAST_PDV_LIMIT}")
         if iteration < FAST_FROM_ITER:
             continue
-        rel_ip = _num(row, "rel_ip")
-        if rel_ip == rel_ip and rel_ip > FAST_REL_IP:
-            notes.append(f"第 {iteration} 轮快验平顶 Ip 相对误差 {rel_ip:.3f} > {FAST_REL_IP}")
-        ip720 = _num(row, "ip_800_720")
-        if ip720 == ip720 and not (FAST_IP_LO <= ip720 <= FAST_IP_HI):
-            notes.append(f"第 {iteration} 轮起点 720 的 800–900 ms Ip {ip720:.1f} kA 不在 {FAST_IP_LO:.0f}–{FAST_IP_HI:.0f}")
-        rmax720 = _num(row, "rmax_flat_720")
-        if rmax720 == rmax720 and rmax720 > FAST_RMAX_720_MM:
-            notes.append(f"第 {iteration} 轮起点 720 平顶 Rmax {rmax720:.1f} mm > {FAST_RMAX_720_MM:.0f}")
-        peak = _num(row, "max_ip_780_720")
-        if peak == peak and peak > FAST_MAX_IP_780:
-            notes.append(f"第 {iteration} 轮起点 720 的 780–840 ms Ip 偏差 {peak:.3f} > {FAST_MAX_IP_780}")
-        if iteration >= ALIVE_FROM_ITER:
-            try:
-                alive = int(float(row.get("n_alive") or 0))
-                total = int(float(row.get("n_total") or 4))
-            except (TypeError, ValueError):
-                continue
-            if alive <= total - 2:
-                notes.append(f"第 {iteration} 轮快验存活 {alive}/{total}")
-            elif alive == total - 1:
-                late_three += 1
-    if late_three > 1:
-        notes.append(f"第 {ALIVE_FROM_ITER} 轮起 {late_three} 次 3/4，超过 1 次")
-    steps = snap["steps_f"]
+        ip660 = _num(row, "bias_ip_660")
+        if ip660 == ip660 and ip660 > FAST_IP_660_KA:
+            notes.append(f"第 {iteration} 轮起点 660 平顶 Ip 偏差 {ip660:.1f} kA > {FAST_IP_660_KA:.0f}")
+        rmax660 = _num(row, "bias_rmax_660")
+        if rmax660 == rmax660 and abs(rmax660) > FAST_RMAX_660_MM:
+            notes.append(f"第 {iteration} 轮起点 660 平顶 Rmax 偏差 {rmax660:.1f} mm")
+        kappa720 = _num(row, "kappa_flat_720")
+        if kappa720 == kappa720 and kappa720 > FAST_KAPPA_720:
+            notes.append(f"第 {iteration} 轮起点 720 平顶 κ 误差 {kappa720:.3f} > {FAST_KAPPA_720}")
+        try:
+            capped = int(float(row.get("n_z_cap") or 0))
+            total = int(float(row.get("n_total") or 4))
+        except (TypeError, ValueError):
+            capped, total = 0, 4
+        if total and capped > 1:
+            notes.append(f"第 {iteration} 轮回合末 |z|={FAST_Z_CAP:g} 的有 {capped}/{total} 条")
+    if len(pdv_seq) >= 3 and all(pdv_seq[index] < pdv_seq[index - 1] for index in range(1, len(pdv_seq))):
+        notes.append("快验 P_ΔV 单调下降")
     if steps == steps and steps >= BEST_E4_AT:
         if snap["best_e4"] != snap["best_e4"]:
             notes.append("30 万步后还没有 4/4 的 ē4")
@@ -400,6 +484,12 @@ def _section6(snap: dict, run_dir: Path | None) -> str:
             payload = {}
         if payload.get("gate_met") is not True:
             notes.append(f"复核 gate_met={payload.get('gate_met')}")
+        try:
+            e12 = float(payload.get("e12"))
+        except (TypeError, ValueError):
+            e12 = float("nan")
+        if e12 == e12 and e12 > BEST_E12_LIMIT:
+            notes.append(f"复核 ē12 {e12:.5f} > {BEST_E12_LIMIT}")
     return "；".join(notes)
 
 
@@ -537,6 +627,7 @@ def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks
     expect = _section6(snap, run_dir)
     if expect:
         line += " 期望外=" + expect
+    line += " " + plateau_status(run_dir, snap.get("diag_rows"))
     if checks and checks % 4 == 0 and run_dir:
         line += " 图：" + _figure_note(run_dir, snap)
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -561,7 +652,8 @@ def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks
         return False
     kind, extra = _classify_stop(root, run_dir, progress)
     watched = _section6(snap, run_dir) or "第 6 节期望：这一拍没有超出。"
-    extra = "\n".join(part for part in (_best_note(run_dir), watched, extra) if part)
+    plateau = plateau_status(run_dir, snap.get("diag_rows"))
+    extra = "\n".join(part for part in (_best_note(run_dir), watched, plateau, extra) if part)
     send_mail(kind, _mail_body(kind, snap, run_dir, extra), state, state_path)
     return True
 

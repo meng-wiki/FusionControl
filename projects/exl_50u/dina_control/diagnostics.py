@@ -20,8 +20,9 @@ from .voltage_step import PENALTY_CAP
 PHASES = ("ramp", "flat")
 MODES = ("two_phase", "table")
 CHANNELS = ("ip", "rmin", "rmax", "kappa")
-INTEGRAL_CHANNELS = ("ip", "rmin", "rmax")
-INTEGRAL_CLIP = 3.0
+INTEGRAL_CHANNELS = ("ip", "kappa", "rmax")
+INTEGRAL_CLIP = 5.0
+BIAS_CHANNELS = ("ip", "rmax", "kappa")
 
 
 def _ok(value) -> bool:
@@ -107,13 +108,22 @@ def note_step(episode) -> None:
                 _add(data, f"diag_over_{index}", 1.0)
     z_state = list(info.get("z_int") or [])
     gate = list(info.get("int_gate") or [])
+    clip = float(info["int_clip"]) if _ok(info.get("int_clip")) else INTEGRAL_CLIP
     if len(z_state) >= 3 and len(gate) >= 3 and all(_ok(value) for value in list(z_state[:3]) + list(gate[:3])):
         _add(data, "diag_int_n", 1.0)
         for index, value in enumerate(z_state[:3]):
-            at_cap = abs(abs(float(value)) - INTEGRAL_CLIP) <= 1e-6
+            at_cap = abs(abs(float(value)) - clip) <= 1e-4
             _add(data, f"diag_int_abs_{index}", abs(float(value)))
             _add(data, f"diag_int_cap_{index}", 1.0 if at_cap else 0.0)
             _add(data, f"diag_int_active_{index}", 1.0 if float(gate[index]) >= 0.5 else 0.0)
+    if _ok(info.get("bias_pen")):
+        _add(data, "diag_bias_pen_sum", info["bias_pen"])
+        _add(data, "diag_bias_n", 1.0)
+    means = list(info.get("bias_m") or [])
+    if len(means) >= 3 and all(_ok(value) for value in means[:3]):
+        _add(data, "diag_bias_m_n", 1.0)
+        for index, value in enumerate(means[:3]):
+            _add(data, f"diag_bias_m_abs_{index}", abs(float(value)))
     reason = str(info.get("failure_reason") or "")
     try:
         data["diag_start_ms"] = int(float(info.get("start_ms")))
@@ -312,6 +322,9 @@ def _diag_row(result: dict, iteration: int, action_std: list[float]) -> dict:
         row[f"int_active_frac_{name}"] = _ratio(result, f"diag_int_active_{index}", "diag_int_n")
         row[f"int_abs_mean_{name}"] = _ratio(result, f"diag_int_abs_{index}", "diag_int_n")
         row[f"int_cap_frac_{name}"] = _ratio(result, f"diag_int_cap_{index}", "diag_int_n")
+    row["bias_pen_mean"] = _ratio(result, "diag_bias_pen_sum", "diag_bias_n")
+    for index, name in enumerate(BIAS_CHANNELS):
+        row[f"bias_m_abs_{name}"] = _ratio(result, f"diag_bias_m_abs_{index}", "diag_bias_m_n")
     for index in range(11):
         row[f"ipf_peak_{index}"] = _metric(result, f"diag_ipf_peak_{index}")
         row[f"ipf_over90_{index}"] = _ratio(result, f"diag_over_{index}", "diag_ipf_n")
