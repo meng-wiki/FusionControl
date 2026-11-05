@@ -46,8 +46,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         choices=["smoke-surrogate", "smoke-dina", "medium", "full"])
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--run-tag", default="main")
-    parser.add_argument("--obs-version", default=None, choices=["v1", "v2", "v3", "v4"],
-                        help="默认 v4（误差、目标变化率、上一步电压、11 路电流，25 维）")
+    parser.add_argument("--obs-version", default=None, choices=["v1", "v2", "v3", "v4", "v5"],
+                        help="默认 v5（v4 的 25 维再加 Ip/Rmin/Rmax 条件积分，28 维）")
     parser.add_argument("--obs-blocks", default=None, help="只对 v2 有效")
     parser.add_argument("--target-mode", default=None,
                         help="默认 two_phase（两段式随机目标 + 表 + 自身实验）")

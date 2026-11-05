@@ -14,14 +14,22 @@ class CurriculumState:
     forced: int = 0
 
 
-def horizon_for(level: float, base: int = 200, full: int = 540) -> int:
-    """Steps for ``level`` from the gated table: 200 / 200 / 300 / 540.
+def horizon_for(level: float, base: int = 200, full: int = 540,
+                start_ms: int | None = None) -> int:
+    """Steps for ``level``. L0/L1 are 200, L2 is 540, L1.5 runs to 1200 ms.
 
-    A caller that passes its own shorter ``base`` or ``full`` (smoke, probes)
-    keeps the old split: below 0.75 uses ``base``, otherwise ``full``.
+    L1.5 is ``1200 - start_ms`` (660 → 540, 740 → 460). Without a start, the
+    earliest table start is used. A caller that passes its own shorter ``base``
+    or ``full`` (smoke, probes) keeps the old split: below 0.75 uses ``base``,
+    otherwise ``full``.
     """
     if int(base) == 200 and int(full) in (500, 540):
-        return int(level_spec(level)["horizon"])
+        spec = level_spec(level)
+        if str(spec.get("name")) == "L1.5":
+            end_ms = int(spec.get("horizon_end_ms", 1200))
+            origin = int(min(spec["start_ms"])) if start_ms is None else int(start_ms)
+            return max(1, end_ms - origin)
+        return int(spec["horizon"])
     return int(base) if float(level) < 0.75 else int(full)
 
 
@@ -40,7 +48,8 @@ LEVELS = (
      "start_ms": ALL_STARTS, "horizon": 200, "p_ip_change": 0.5, "p_shape_change": 0.3,
      "physics": ("client",), "physics_amp": 0.5},
     {"name": "L1.5", "level": 0.75, "ip_scale": (0.75, 1.10), "shape_frac": 0.8,
-     "start_ms": ALL_STARTS, "horizon": 300, "p_ip_change": 0.5, "p_shape_change": 0.3,
+     "start_ms": ALL_STARTS, "horizon": 540, "horizon_end_ms": 1200,
+     "p_ip_change": 0.5, "p_shape_change": 0.3,
      "physics": ("client", "vs_pid", "dina"), "physics_amp": 0.5},
     {"name": "L2", "level": 1.0, "ip_scale": (0.70, 1.10), "shape_frac": 1.0,
      "start_ms": ALL_STARTS, "horizon": 540, "p_ip_change": 0.5,
@@ -53,7 +62,7 @@ GATE_ERR_FLAT = 0.08
 GATE_FAIL_BY_LEVEL = {"L0": 0.20, "L1": 0.15, "L1.5": 0.15, "L2": 0.15}
 GATE_PASSES = 3
 CHECK_EVERY_STEPS = 6000
-FORCE_AFTER_STEPS = 90_000
+FORCE_AFTER_STEPS = 60_000
 # A forced promotion also needs the latest unfinished-episode share at or under this.
 FORCE_FAIL_CAP = 0.25
 MAX_FORCED = 3

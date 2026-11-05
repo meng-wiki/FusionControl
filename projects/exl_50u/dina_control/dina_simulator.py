@@ -19,6 +19,7 @@ from .critic_obs import OBS_WITH_CRITIC_DIM, absolute_target_block, compose_crit
 from .obs_v2 import DEFAULT_BLOCKS, compose_v2, dead_coils, load_ipf_scale, obs_dim
 from .obs_v3 import ErrorObservation, load_v3_scales, tracking_error
 from .obs_v4 import OBS_V4_TOTAL, coil_observation, compose_v4
+from .obs_v5 import OBS_V5_TOTAL, ErrorIntegrator, compose_v5, load_integral
 from .references import (
     CUTOFF_MS, TEST_SHOT, TRAIN_SHOTS, TWO_PHASE_MODE, ReferenceBook, TargetParams,
     TwoPhaseParams, TwoPhaseSampler, apply_ramp_limits, build_two_phase, phase_of,
@@ -307,10 +308,17 @@ class DinaSimulator(_GymBase):
         elif self.obs_version == "v4":
             # 25-d policy observation, 51-d critic block, 4-d absolute target.
             self.observation_dim = OBS_V4_TOTAL
+        elif self.obs_version == "v5":
+            # v4 plus Ip/Rmin/Rmax conditional integrals. κ is not included.
+            self.observation_dim = OBS_V5_TOTAL
         else:
             self.observation_dim = 8
         self._err_obs = ErrorObservation(load_v3_scales()) if self.obs_version == "v3" else None
-        self.coil_obs_noise = float(cfg.get("coil_obs_noise", 0.01 if self.obs_version == "v4" else 0.0))
+        self._integrator = None
+        if self.obs_version == "v5":
+            self._integrator = ErrorIntegrator(cfg.get("integral") or load_integral())
+        self.coil_obs_noise = float(cfg.get(
+            "coil_obs_noise", 0.01 if self.obs_version in ("v4", "v5") else 0.0))
         self._last_p_track = float("nan")
         self._last_p_coil = float("nan")
         self._last_p_dv = float("nan")
@@ -500,9 +508,11 @@ class DinaSimulator(_GymBase):
             self.history["info"].append(info)
 
     def _horizon(self) -> int:
+        start = getattr(self, "start_ms", None)
         if self.level_table:
-            return int(level_spec(self.curriculum_level)["horizon"])
-        return horizon_for(self.curriculum_level, self.base_max_steps, self.full_max_steps)
+            return horizon_for(self.curriculum_level, 200, 540, start_ms=start)
+        return horizon_for(
+            self.curriculum_level, self.base_max_steps, self.full_max_steps, start_ms=start)
 
     def set_curriculum_level(self, level: float) -> None:
         level = float(min(max(level, 0.0), 1.0))
@@ -866,13 +876,16 @@ class DinaSimulator(_GymBase):
                 fixed[:width] = obs[:width]
                 return fixed
             return obs.astype(self.dtype)
-        if self.obs_version in ("v3", "v4"):
+        if self.obs_version in ("v3", "v4", "v5"):
             err = tracking_error(target, delayed)
             coils = self._coil_current(raw if isinstance(raw, dict) else {})
             self._last_ipf_norm = coil_ratios(coils)
-            if self._err_fresh:
+            fresh = bool(self._err_fresh)
+            if fresh:
                 if self._err_obs is not None:
                     self._err_obs.reset(err)
+                if self._integrator is not None:
+                    self._integrator.reset()
                 self._ipf0 = np.array(coils, copy=True)
                 self._err_fresh = False
             elif self._err_obs is not None:
@@ -892,6 +905,13 @@ class DinaSimulator(_GymBase):
                 return np.concatenate([policy, critic]).astype(self.dtype)
             coil_obs = coil_observation(coils, self.rng, noise_std=self.coil_obs_noise)
             policy = compose_v4(err, self._target_rate(time_ms), prev, coil_obs)
+            if self._integrator is not None and not fresh:
+                # Same-step ê, dref, previous voltage and coil observation.
+                self._integrator.update(policy[0:3], policy[4:7], policy[8:14], policy[14:25])
+            if self.obs_version == "v5":
+                policy = compose_v5(
+                    err, self._target_rate(time_ms), prev, coil_obs,
+                    self._integrator.value() if self._integrator is not None else np.zeros(3))
             return np.concatenate([policy, critic, absolute_target_block(target)]).astype(self.dtype)
         obs = np.concatenate([delayed.astype(self.dtype), self.target])
         return scale_policy_obs(obs).astype(self.dtype)
@@ -960,7 +980,7 @@ class DinaSimulator(_GymBase):
         for idx in self.dead_pairs:
             self.bias_volts[idx] = 0.0
         self._last_total_volts = np.array(self.bias_volts, copy=True)
-        if self.obs_version in ("v3", "v4") and not self.residual.get("enabled"):
+        if self.obs_version in ("v3", "v4", "v5") and not self.residual.get("enabled"):
             # prev_action is the normalized total voltage, not the raw action.
             self.prev_action = box_normalized(self._last_total_volts, lo, hi)
 
@@ -1031,6 +1051,8 @@ class DinaSimulator(_GymBase):
         self._physics = self._sample_physics()
         self._apply_noise_scale(float(self._physics.get("noise_mult", 1.0)))
         self.start_ms = self._pick_start_ms()
+        if not self._fixed_max_steps:
+            self.max_steps = self._horizon()
         self._install_start_bias()
         self._err_fresh = True
         raw = {}
@@ -1099,6 +1121,9 @@ class DinaSimulator(_GymBase):
         scores = getattr(self, "_last_channel_scores", None) or []
         info["channel_score"] = [float(value) for value in list(scores)[:4]]
         info["percent_reward"] = float(getattr(self, "_last_percent", float("nan")))
+        if self._integrator is not None:
+            info["z_int"] = [float(value) for value in self._integrator.value()]
+            info["int_gate"] = [float(value) for value in self._integrator.gate]
         if self.target is not None and isinstance(result, dict) and not result.get("failure"):
             meas = self._meas_ka(result)
             target = np.asarray(self.target, dtype=float).ravel()
@@ -1157,7 +1182,7 @@ class DinaSimulator(_GymBase):
             return self._last_obs(), reward, True, False, info
 
         p_dv, dv_x = self._pair_voltage_penalty(previous_volts)
-        shaped = self.obs_version == "v4"
+        shaped = self.obs_version in ("v4", "v5")
         if not isinstance(result, dict):
             result = {}
         if _plant_nonfinite(result) or result.get("failure"):
@@ -1195,7 +1220,7 @@ class DinaSimulator(_GymBase):
         percent = combine_step_reward(tracking, p_coil, p_dv) if shaped else tracking
         self._set_step_terms(tracking, p_coil, p_dv, dv_x, scores, percent)
         obs = self._compose_obs(result, step_index=self.current_step + 1)
-        if self.obs_version in ("v3", "v4") and not self.residual.get("enabled"):
+        if self.obs_version in ("v3", "v4", "v5") and not self.residual.get("enabled"):
             self.prev_action = box_normalized(self._last_total_volts, ACTION_MIN, ACTION_MAX)
         else:
             self.prev_action = np.asarray(norm[:self.action_dim], dtype=float)

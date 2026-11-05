@@ -17,7 +17,7 @@ import numpy as np
 from projects.exl_50u.dina_control import references as refs
 from projects.exl_50u.dina_control.curriculum import (
     CHECK_EVERY_STEPS, FORCE_AFTER_STEPS, FORCE_FAIL_CAP, GatedState, gate_fail,
-    gated_next_level, level_spec,
+    gated_next_level, horizon_for, level_spec,
 )
 from projects.exl_50u.dina_control.default_ray import ACTION_MAX, ACTION_MIN, dina_root
 from projects.exl_50u.dina_control.dina_simulator import DinaSimulator
@@ -318,7 +318,12 @@ class TestGatedCurriculum(unittest.TestCase):
         for level in (0.0, 0.5, 1.0):
             self.assertEqual(level_spec(level)["start_ms"], (660, 680, 700, 720, 740))
         self.assertEqual(level_spec(0.75)["name"], "L1.5")
-        self.assertEqual(level_spec(0.75)["horizon"], 300)
+        self.assertEqual(level_spec(0.75)["horizon"], 540)
+        self.assertEqual(horizon_for(0.75, start_ms=660), 540)
+        self.assertEqual(horizon_for(0.75, start_ms=680), 520)
+        self.assertEqual(horizon_for(0.75, start_ms=700), 500)
+        self.assertEqual(horizon_for(0.75, start_ms=720), 480)
+        self.assertEqual(horizon_for(0.75, start_ms=740), 460)
         self.assertEqual(level_spec(0.75)["physics_amp"], 0.5)
         self.assertEqual(level_spec(0.75)["physics"], ("client", "vs_pid", "dina"))
         self.assertEqual(level_spec(1.0)["horizon"], 540)
@@ -341,8 +346,8 @@ class TestGatedCurriculum(unittest.TestCase):
             self.assertTrue(restore_gated_state(back, str(path)))
         self.assertEqual((back.level, back.passes, back.forced), (0.5, 2, 1))
 
-    def test_l0_fail_gate_is_0_20_and_force_is_90k(self):
-        self.assertEqual(FORCE_AFTER_STEPS, 90_000)
+    def test_l0_fail_gate_is_0_20_and_force_is_60k(self):
+        self.assertEqual(FORCE_AFTER_STEPS, 60_000)
         self.assertEqual(FORCE_FAIL_CAP, 0.25)
         self.assertEqual(gate_fail(0.0), 0.20)
         self.assertEqual(gate_fail(0.5), 0.15)

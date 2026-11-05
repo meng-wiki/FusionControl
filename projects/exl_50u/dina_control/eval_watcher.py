@@ -30,8 +30,15 @@ HISTORY_FIELDS = (
     "n_alive", "n_total", "p_dv", "e1_streak", "e3_streak",
     "best_e4", "best_iteration", "rule",
     "mae_ip_kA", "mae_rmin_mm", "mae_rmax_mm", "mae_kappa",
+    "n_plant_error",
+    "bias_ip_flat_kA", "bias_rmin_flat_mm", "bias_rmax_flat_mm",
+    "z_ip", "z_rmin", "z_rmax",
     *(f"kappa_flat_{start}" for start in STARTS),
     *(f"cs_x_{start}" for start in STARTS),
+    *(f"ip_800_{start}" for start in (660, 700, 720, 740)),
+    *(f"rel_ip_{start}" for start in (660, 700, 720, 740)),
+    *(f"rmax_flat_{start}" for start in (660, 700, 720, 740)),
+    *(f"max_ip_780_{start}" for start in (660, 700, 720, 740)),
     "wall_s",
 )
 
@@ -96,6 +103,13 @@ def _fast_summary(rows: list[dict]) -> dict:
         "mae_rmin_mm": _mean(finished, "mae_rmin_mm"),
         "mae_rmax_mm": _mean(finished, "mae_rmax_mm"),
         "mae_kappa": _mean(finished, "mae_kappa"),
+        "n_plant_error": sum(int(row.get("plant_error") or 0) for row in rows),
+        "bias_ip_flat_kA": _mean(finished, "bias_ip_flat_kA"),
+        "bias_rmin_flat_mm": _mean(finished, "bias_rmin_flat_mm"),
+        "bias_rmax_flat_mm": _mean(finished, "bias_rmax_flat_mm"),
+        "z_ip": _mean(rows, "z_ip"),
+        "z_rmin": _mean(rows, "z_rmin"),
+        "z_rmax": _mean(rows, "z_rmax"),
     }
     for start in STARTS:
         mine = []
@@ -107,6 +121,11 @@ def _fast_summary(rows: list[dict]) -> dict:
             if got == int(start):
                 mine.append(row)
         summary[f"kappa_flat_{start}"] = _mean(mine, "mae_kappa_flat")
+        if int(start) in (660, 700, 720, 740):
+            summary[f"ip_800_{start}"] = _mean(mine, "ip_800_900")
+            summary[f"rel_ip_{start}"] = _mean(mine, "rel_ip")
+            summary[f"rmax_flat_{start}"] = _mean(mine, "mae_rmax_mm_flat")
+            summary[f"max_ip_780_{start}"] = _mean(mine, "max_ip_rel_780_840")
         started = []
         for row in rows:
             try:
@@ -268,6 +287,7 @@ class Watcher:
                     "iteration": summary["iteration"],
                     "e4": summary["e4"],
                     "n_alive": summary["n_alive"],
+                    "n_plant_error": summary.get("n_plant_error"),
                     "p_dv": summary["p_dv"],
                     "rule": summary["rule"],
                     "wall_s": summary["wall_s"],

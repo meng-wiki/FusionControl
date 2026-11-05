@@ -109,6 +109,15 @@ def build_model_class():
             # nonzero. Starting all privileged columns at 0 avoids that.
             with torch.no_grad():
                 first_linear(self._critic[0]).weight[:, self.policy_dim:].zero_()
+                # Integral columns stay at 0 on the policy trunk so the initial
+                # action matches a policy that does not see them. The critic
+                # keeps a normal init on those same columns.
+                zero_cols = [int(col) for col in list(custom.get("zero_policy_input_cols") or [])]
+                if zero_cols:
+                    weight = first_linear(self._hidden_layers[0]).weight
+                    for col in zero_cols:
+                        if 0 <= col < weight.shape[1]:
+                            weight[:, col].zero_()
             self._last_flat_in = None
             smooth = dict(custom.get("smooth") or {})
             self.smooth_coeff = float(smooth.get("coeff", 0.0))

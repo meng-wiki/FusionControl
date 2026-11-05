@@ -153,6 +153,8 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
             "mae_rmax_mm": nan, "mae_kappa": nan, "mean_step_score": nan, "sat_frac": nan,
             "volt_tv": nan, "obs_delay_steps": 0, "ip_800_900": nan,
             "max_ip_rel_780_840": nan, "cs_v_mean_ramp": nan,
+            "bias_ip_flat_kA": nan, "bias_rmin_flat_mm": nan, "bias_rmax_flat_mm": nan,
+            "z_ip": nan, "z_rmin": nan, "z_rmax": nan, "plant_error": 0,
         }
         for prefix in ("ramp", "flat"):
             empty.update(_phase_metrics(prefix, np.zeros(0, dtype=bool), *(np.zeros(0),) * 2,
@@ -174,7 +176,9 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
     rel = np.abs(ip - ip_ref) / np.maximum(np.abs(ip_ref), 1e-6)
     ip_err = ip - ip_ref
     failed = bool(failure.any())
-    disrupt = float(time_ms[int(np.argmax(failure))]) if failed else None
+    reasons = [str(row.get("failure_reason") or "") for row in rows]
+    plant_error = int(any(reason == "plant_error" for reason in reasons))
+    disrupt = float(time_ms[int(np.argmax(failure))]) if failed and not plant_error else None
     end_ms = float(time_ms[-1])
     reached_cutoff = end_ms >= cutoff_ms - 1e-6
     survive_full = int(not failed and (reached_cutoff or steps >= limit))
@@ -222,6 +226,13 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
         "mae_rmax_mm": _mean((np.abs(shape[1] - shape_ref[1]) * 1000.0)[alive]),
         "mae_kappa": _mean(np.abs(shape[2] - shape_ref[2])[alive]),
         "ip_800_900": _mean(ip[plateau]),
+        "bias_ip_flat_kA": _mean((ip_ref - ip)[flat]) if flat.any() else nan,
+        "bias_rmin_flat_mm": _mean(((shape_ref[0] - shape[0]) * 1000.0)[flat]) if flat.any() else nan,
+        "bias_rmax_flat_mm": _mean(((shape_ref[1] - shape[1]) * 1000.0)[flat]) if flat.any() else nan,
+        "z_ip": _finite(rows[-1].get("z_ip")),
+        "z_rmin": _finite(rows[-1].get("z_rmin")),
+        "z_rmax": _finite(rows[-1].get("z_rmax")),
+        "plant_error": plant_error,
         "max_ip_rel_780_840": float(np.nanmax(rel[window])) if window.any() else nan,
         "max_ip_kA_780_840": float(np.nanmax(np.abs(ip_err[window]))) if window.any() else nan,
         "cs_v_mean_ramp": cs_ramp,
@@ -423,6 +434,10 @@ def _roll_episode(simulator, action_fn, max_steps: int) -> list[dict]:
             "dv_x": [float(value) for value in list(info.get("dv_x") or [])[:6]],
             "ipf_ratio": [float(value) for value in list(info.get("ipf_ratio") or [])[:11]],
         }
+        z_state = list(info.get("z_int") or [])
+        row["z_ip"] = float(z_state[0]) if len(z_state) > 0 else float("nan")
+        row["z_rmin"] = float(z_state[1]) if len(z_state) > 1 else float("nan")
+        row["z_rmax"] = float(z_state[2]) if len(z_state) > 2 else float("nan")
         for key, index in zip(_VOLT_KEYS, pair_index):
             row[key] = float(volts[index]) if volts.size > index else float("nan")
         coils = np.asarray(info.get("I_PF", np.zeros(12)), dtype=float).ravel()
@@ -672,7 +687,9 @@ EPISODE_FIELDS = (
     "ip_800_900", "max_ip_rel_780_840", "max_ip_kA_780_840", "cs_v_mean_ramp",
     "mean_step_score", "sat_frac", "volt_tv", "obs_delay_steps",
     "e_bar", "rel_ip", "rel_rmin", "rel_rmax", "rel_kappa",
-    "p_dv_mean", "p_coil_mean", "failure_reason", "coil_limit",
+    "p_dv_mean", "p_coil_mean", "failure_reason", "coil_limit", "plant_error",
+    "bias_ip_flat_kA", "bias_rmin_flat_mm", "bias_rmax_flat_mm",
+    "z_ip", "z_rmin", "z_rmax",
     "dv_gt1_frac", "dv_mean", "dv_p95", "ipf_peak", "group",
 )
 

@@ -362,5 +362,176 @@ class TestRound3Diagnostics(unittest.TestCase):
         self.assertTrue(math.isnan(summary["cs_x_740"]))
 
 
+class TestRound5(unittest.TestCase):
+    def test_integral_ramps_clips_and_unwinds(self):
+        from projects.exl_50u.dina_control.obs_v5 import ErrorIntegrator, compose_v5
+
+        integ = ErrorIntegrator()
+        error = np.array([1.0, 1.0, 1.0])
+        quiet = np.zeros(3)
+        prev = np.zeros(6)
+        coil = np.zeros(11)
+        for _ in range(100):
+            integ.update(error, quiet, prev, coil)
+        np.testing.assert_allclose(integ.value(), [1.0, 1.0, 1.0], atol=1e-8)
+        for _ in range(100):
+            integ.update(error, quiet, prev, coil)
+        np.testing.assert_allclose(integ.value(), [2.0, 2.0, 2.0], atol=1e-8)
+        for _ in range(100):
+            integ.update(error, quiet, prev, coil)
+        np.testing.assert_allclose(integ.value(), [3.0, 3.0, 3.0], atol=1e-8)
+        integ.update(-error, quiet, prev, coil)
+        self.assertLess(float(integ.value()[0]), 3.0)
+        np.testing.assert_allclose(integ.value(), [2.99, 2.99, 2.99], atol=1e-8)
+        stacked = compose_v5(np.ones(4), np.zeros(4), np.zeros(6), np.zeros(11), integ.value())
+        self.assertEqual(stacked.shape, (28,))
+        np.testing.assert_allclose(stacked[25:28], integ.value(), atol=1e-6)
+
+    def test_pause_conditions_stop_only_the_matching_channels(self):
+        from projects.exl_50u.dina_control.obs_v5 import ErrorIntegrator
+
+        error = np.array([1.0, 1.0, 1.0])
+        prev = np.zeros(6)
+        coil = np.zeros(11)
+
+        dref = ErrorIntegrator()
+        dref.update(error, np.array([0.6, 0.0, 0.0]), prev, coil)
+        np.testing.assert_allclose(dref.value(), [0.0, 0.01, 0.01], atol=1e-8)
+
+        big = ErrorIntegrator()
+        big.update(np.array([1.0, 4.1, 1.0]), np.zeros(3), prev, coil)
+        np.testing.assert_allclose(big.value(), [0.01, 0.0, 0.01], atol=1e-8)
+
+        rail = ErrorIntegrator()
+        rail.update(error, np.zeros(3), np.array([0.98, 0, 0, 0, 0, 0]), coil)
+        np.testing.assert_allclose(rail.value(), [0.0, 0.0, 0.0], atol=1e-8)
+
+        cs = ErrorIntegrator()
+        cs_coil = np.zeros(11)
+        cs_coil[0] = 0.90
+        cs.update(error, np.zeros(3), prev, cs_coil)
+        np.testing.assert_allclose(cs.value(), [0.0, 0.01, 0.01], atol=1e-8)
+
+        pf7 = ErrorIntegrator()
+        pf_coil = np.zeros(11)
+        pf_coil[7] = 0.90
+        pf7.update(error, np.zeros(3), prev, pf_coil)
+        np.testing.assert_allclose(pf7.value(), [0.01, 0.0, 0.0], atol=1e-8)
+
+    def test_reset_clears_and_old_meta_stays_25(self):
+        from projects.exl_50u.dina_control.obs_v4 import OBS_V4_DIM, OBS_V4_TOTAL
+        from projects.exl_50u.dina_control.obs_v5 import (
+            OBS_V5_TOTAL, ErrorIntegrator, resolved_obs_version,
+        )
+
+        integ = ErrorIntegrator()
+        integ.update(np.ones(3), np.zeros(3), np.zeros(6), np.zeros(11))
+        self.assertGreater(float(integ.value()[0]), 0.0)
+        integ.reset()
+        np.testing.assert_allclose(integ.value(), [0.0, 0.0, 0.0])
+        self.assertEqual(resolved_obs_version({"obs_version": "v4"}), "v4")
+        self.assertEqual(resolved_obs_version({"obs_version": "v5"}), "v4")
+        self.assertEqual(
+            resolved_obs_version({
+                "obs_version": "v5",
+                "integral": {"channels": ["ip", "rmin", "rmax"], "tau_ms": 100},
+            }),
+            "v5",
+        )
+        self.assertEqual(OBS_V4_DIM, 25)
+        self.assertEqual(OBS_V4_TOTAL, 80)
+        self.assertEqual(OBS_V5_TOTAL, 83)
+
+    def test_l15_horizon_and_force_cap(self):
+        from projects.exl_50u.dina_control.curriculum import (
+            FORCE_AFTER_STEPS, GatedState, gated_next_level, horizon_for,
+        )
+        from projects.exl_50u.dina_control.dina_simulator import DinaSimulator
+
+        self.assertEqual(horizon_for(0.75, start_ms=660), 540)
+        self.assertEqual(horizon_for(0.75, start_ms=740), 460)
+        self.assertEqual(FORCE_AFTER_STEPS, 60_000)
+        held = GatedState()
+        self.assertEqual(gated_next_level(held, 60_000, 0.5, 0.5, 0.5, 0.26), 0.0)
+        self.assertEqual(held.forced, 0)
+        promoted = GatedState()
+        self.assertEqual(gated_next_level(promoted, 60_000, 0.5, 0.5, 0.5, 0.24), 0.5)
+        self.assertEqual(promoted.forced, 1)
+
+        def run(start):
+            sim = DinaSimulator("l15", _cfg(
+                _Plant([0.0] * 12),
+                obs_version="v5",
+                curriculum_mode="gated",
+                curriculum_level=0.75,
+                level_table=True,
+                base_max_steps=200,
+                full_max_steps=540,
+                max_steps=200,
+                start_ms_override=start,
+                cutoff_ms=1200.0,
+                is_evaluation=False,
+            ))
+            sim.reset()
+            self.assertEqual(sim.start_ms, start)
+            self.assertEqual(sim.max_steps, 1200 - start)
+            steps = 0
+            info = {}
+            truncated = False
+            while not truncated:
+                _obs, _reward, terminated, truncated, info = sim.step(np.zeros(6))
+                steps += 1
+                self.assertFalse(terminated)
+                self.assertLess(steps, 600)
+            return steps, info
+
+        steps, info = run(660)
+        self.assertEqual(steps, 540)
+        self.assertAlmostEqual(info["time_ms"], 1200.0)
+        self.assertEqual(len(info["z_int"]), 3)
+        steps, info = run(740)
+        self.assertEqual(steps, 460)
+        self.assertAlmostEqual(info["time_ms"], 1200.0)
+
+    def test_signed_flat_bias_and_plant_error_is_not_a_disruption(self):
+        from projects.exl_50u.dina_control.diagnostics import commit_episode, note_step
+        from projects.exl_50u.dina_control.evaluate_suite import summarize_episode
+
+        rows = []
+        for t in range(800, 901):
+            rows.append({
+                "time_ms": t, "Ip": 480.0, "Ip_ref": 500.0,
+                "Rmin": 0.30, "Rmin_ref": 0.31, "Rmax": 1.20, "Rmax_ref": 1.25,
+                "kappa": 1.9, "kappa_ref": 1.9, "failure": False, "reward": 0.5,
+                "start_ms": 700,
+            })
+        rows[-1]["z_ip"] = 1.5
+        rows[-1]["z_rmin"] = -0.2
+        rows[-1]["z_rmax"] = 0.4
+        out = summarize_episode(rows, max_steps=len(rows))
+        self.assertAlmostEqual(out["bias_ip_flat_kA"], 20.0)
+        self.assertAlmostEqual(out["bias_rmin_flat_mm"], 10.0)
+        self.assertAlmostEqual(out["bias_rmax_flat_mm"], 50.0)
+        self.assertAlmostEqual(out["z_ip"], 1.5)
+        self.assertEqual(out["plant_error"], 0)
+
+        class Ep:
+            def __init__(self, info):
+                self.user_data = {}
+                self.custom_metrics = {}
+                self.length = 1
+                self.info = info
+
+            def last_info_for(self):
+                return self.info
+
+        ep = Ep({"failure": True, "failure_reason": "plant_error", "start_ms": 740})
+        note_step(ep)
+        commit_episode(ep)
+        self.assertEqual(ep.custom_metrics["diag_plant_error"], 1.0)
+        self.assertEqual(ep.custom_metrics["diag_disrupt"], 0.0)
+        self.assertEqual(ep.custom_metrics["diag_dead"], 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

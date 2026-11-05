@@ -156,13 +156,39 @@ class TestPrivilegedBlockDoesNotChangeAction(unittest.TestCase):
 
         cfg = get_config(start_docker=False)
         spec = critic_obs_spec()
-        self.assertEqual(cfg.simulator.critic_obs["policy_dim"], 25)
+        self.assertEqual(cfg.simulator.critic_obs["policy_dim"], 28)
         self.assertEqual(cfg.simulator.critic_obs["blocks"], list(spec["blocks"]) + ["target_abs"])
         first = config_fingerprint(cfg)
         changed = dict(cfg.simulator.critic_obs)
         changed["vf_hiddens"] = [32, 32]
         cfg.simulator.critic_obs = changed
         self.assertNotEqual(config_fingerprint(cfg), first)
+
+    def test_v5_integral_columns_start_at_zero_on_the_policy_only(self):
+        from projects.exl_50u.dina_control.obs_v5 import OBS_V5_TOTAL
+        from projects.exl_50u.dina_control import asymmetric_critic as mod
+
+        ensure_registered()
+        obs_space = gym.spaces.Box(-np.inf, np.inf, (OBS_V5_TOTAL,), np.float32)
+        act_space = gym.spaces.Box(-1.0, 1.0, (6,), np.float32)
+        config = {
+            "fcnet_hiddens": [64, 64],
+            "fcnet_activation": "tanh",
+            "vf_share_layers": False,
+            "free_log_std": True,
+            "custom_model_config": {
+                "policy_dim": 28,
+                "vf_hiddens": [128, 128],
+                "zero_policy_input_cols": [25, 26, 27],
+            },
+        }
+        model = mod.AsymmetricCriticModel(obs_space, act_space, 12, config, "v5")
+        policy = model._hidden_layers[0]._model[0].weight
+        critic = model._critic[0]._model[0].weight
+        self.assertTrue(torch.all(policy[:, 25:28] == 0))
+        self.assertGreater(float(policy[:, :25].detach().abs().sum()), 0.0)
+        self.assertGreater(float(critic[:, 25:28].detach().abs().sum()), 0.0)
+        self.assertTrue(torch.all(critic[:, 28:] == 0))
 
 
 if __name__ == "__main__":

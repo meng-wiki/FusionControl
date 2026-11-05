@@ -195,7 +195,7 @@ def apply_cli(cfg, **kwargs):
             residual["scale_v"] = default_residual_scale(on)
         sim.residual = residual
     pf34 = bool(getattr(sim, "pf34_enabled", True))
-    from .default_ray import action_bias_config, action_bias_enabled, observation_dim_for
+    from .default_ray import action_bias_config, action_bias_enabled, observation_dim_for, sync_obs_model
     cfg.observation_dim = observation_dim_for(
         str(getattr(sim, "obs_version", "v2")),
         list(getattr(sim, "obs_blocks", DEFAULT_BLOCKS)), pf34)
@@ -218,6 +218,7 @@ def apply_cli(cfg, **kwargs):
             env_config["pf34_enabled"] = pf34
             env_config["action_bias"] = dict(getattr(sim, "action_bias", {}) or {})
             env_config["cutoff_ms"] = float(getattr(sim, "cutoff_ms", 1200.0))
+    sync_obs_model(cfg)
     if kwargs.get("target_mode"):
         sim.target_mode = str(kwargs["target_mode"])
         if sim.target_mode in ("two_phase", "two_phase_only"):
@@ -308,6 +309,7 @@ def config_fingerprint(cfg) -> str:
     payload = {
         "observation_dim": int(getattr(cfg, "observation_dim", 0)),
         "obs_version": sim.get("obs_version"),
+        "integral": sim.get("integral"),
         "obs_blocks": sim.get("obs_blocks"),
         "target_mode": sim.get("target_mode"),
         "target_rand": sim.get("target_rand"),
@@ -412,6 +414,9 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
         "simulator": sim,
         "trainer": trainer,
     }
+    if sim.get("integral"):
+        payload["integral"] = sim.get("integral")
+        payload["obs_version"] = sim.get("obs_version", "v5")
     (Path(run_dir) / "run_meta.json").write_text(
         json.dumps(payload, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
     level = float(sim.get("curriculum_level", 0.0))
@@ -471,9 +476,18 @@ def apply_run_meta(cfg, run_dir) -> None:
     cfg.pf34_enabled = pf34
     os.environ["DINA_PF34"] = "1" if pf34 else "0"
     from .default_ray import observation_dim_for
+    from .obs_v5 import resolved_obs_version
+    version = resolved_obs_version(meta)
+    cfg.simulator.obs_version = version
+    if version == "v5":
+        cfg.simulator.integral = dict(meta.get("integral") or sim_meta.get("integral") or {})
+    else:
+        try:
+            del cfg.simulator["integral"]
+        except (KeyError, TypeError):
+            pass
     cfg.observation_dim = observation_dim_for(
-        str(sim_meta.get("obs_version", "v1")),
-        list(sim_meta.get("obs_blocks") or DEFAULT_BLOCKS), pf34)
+        version, list(sim_meta.get("obs_blocks") or DEFAULT_BLOCKS), pf34)
     if "action_bias" not in sim_meta:
         # Runs recorded before the start bias existed trained without it.
         cfg.simulator.action_bias = {"enabled": False}

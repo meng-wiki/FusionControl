@@ -76,7 +76,8 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
                            obs_version: str = "v1",
                            obs_blocks=None,
                            apply_obs_delay: bool = True,
-                           sim_overrides: dict | None = None) -> dict:
+                           sim_overrides: dict | None = None,
+                           run_meta: dict | None = None) -> dict:
     """Step the evaluation plant and return a finite episode return.
 
     action_fn(obs) -> 6-d action in [-1, 1]. Observation noise stays off.
@@ -90,11 +91,24 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
     from .dina_simulator import DinaSimulator
     from .engine_factory import make_engine
     from .obs_v2 import DEFAULT_BLOCKS, obs_dim
+    from .obs_v5 import resolved_obs_version
 
-    version = str(obs_version or "v1")
+    version = resolved_obs_version(run_meta) if run_meta is not None else str(obs_version or "v1")
     blocks = obs_blocks or DEFAULT_BLOCKS
-    if observation_dim is None:
-        observation_dim = obs_dim(blocks) if version == "v2" else 8
+    if observation_dim is None or run_meta is not None:
+        if version == "v5":
+            from .obs_v5 import OBS_V5_TOTAL
+            observation_dim = OBS_V5_TOTAL
+        elif version == "v4":
+            from .obs_v4 import OBS_V4_TOTAL
+            observation_dim = OBS_V4_TOTAL
+        elif version == "v3":
+            from .critic_obs import OBS_WITH_CRITIC_DIM
+            observation_dim = OBS_WITH_CRITIC_DIM
+        elif version == "v2":
+            observation_dim = obs_dim(blocks)
+        else:
+            observation_dim = 8
     predictor = make_engine(
         {"predictor": {
             "host": host, "port": int(port), "shot": int(shot),
@@ -132,6 +146,13 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
         }],
     }
     sim_config.update(dict(sim_overrides or {}))
+    if run_meta is not None:
+        sim_config["obs_version"] = version
+        integral = run_meta.get("integral") or (run_meta.get("simulator") or {}).get("integral")
+        if version == "v5" and integral:
+            sim_config["integral"] = dict(integral)
+        else:
+            sim_config.pop("integral", None)
     simulator = DinaSimulator(name=f"DINA_eval_{shot}", config=sim_config)
     total = 0.0
     steps = 0
@@ -141,6 +162,9 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
     use_offset = bool(np.any(offset))
     rel_rows = []
     ip_window = []
+    flat_bias = []
+    z_end = [float("nan")] * 3
+    plant_error = 0
     try:
         obs, _info = simulator.reset()
         for _ in range(int(max_steps)):
@@ -159,6 +183,21 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
             if (time_ms is not None and math.isfinite(ip_ka)
                     and 800.0 <= float(time_ms) <= 900.0):
                 ip_window.append(ip_ka)
+            phase = str(info.get("phase") or "") if isinstance(info, dict) else ""
+            target = info.get("target") if isinstance(info, dict) else None
+            if phase == "flat" and target is not None and not info.get("failure"):
+                target = np.asarray(target, dtype=float).ravel()
+                if target.size >= 3 and math.isfinite(ip_ka):
+                    flat_bias.append((
+                        float(target[0]) - ip_ka,
+                        (float(target[1]) - float(info.get("Rmin", float("nan")))) * 1000.0,
+                        (float(target[2]) - float(info.get("Rmax", float("nan")))) * 1000.0,
+                    ))
+            z_state = list(info.get("z_int") or []) if isinstance(info, dict) else []
+            if len(z_state) >= 3:
+                z_end = [float(value) for value in z_state[:3]]
+            if isinstance(info, dict) and str(info.get("failure_reason") or "") == "plant_error":
+                plant_error = 1
             if trace_out is not None:
                 raw_ip = info.get("Ip")
                 trace_out.append({
@@ -194,6 +233,14 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
         "trace": list(trace_out or []),
         "rel_err_mean": [float(value) for value in rel_mean],
         "ip_800_900": float(np.mean(ip_window)) if ip_window else float("nan"),
+        "bias_ip_flat_kA": float(np.mean([item[0] for item in flat_bias])) if flat_bias else float("nan"),
+        "bias_rmin_flat_mm": float(np.mean([item[1] for item in flat_bias])) if flat_bias else float("nan"),
+        "bias_rmax_flat_mm": float(np.mean([item[2] for item in flat_bias])) if flat_bias else float("nan"),
+        "z_ip": z_end[0],
+        "z_rmin": z_end[1],
+        "z_rmax": z_end[2],
+        "plant_error": int(plant_error),
+        "obs_version": version,
     }
 
 

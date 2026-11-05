@@ -20,6 +20,8 @@ from .voltage_step import PENALTY_CAP
 PHASES = ("ramp", "flat")
 MODES = ("two_phase", "table")
 CHANNELS = ("ip", "rmin", "rmax", "kappa")
+INTEGRAL_CHANNELS = ("ip", "rmin", "rmax")
+INTEGRAL_CLIP = 3.0
 
 
 def _ok(value) -> bool:
@@ -103,6 +105,15 @@ def note_step(episode) -> None:
             peaks[index] = max(float(peaks[index]), float(value))
             if float(value) > 0.9:
                 _add(data, f"diag_over_{index}", 1.0)
+    z_state = list(info.get("z_int") or [])
+    gate = list(info.get("int_gate") or [])
+    if len(z_state) >= 3 and len(gate) >= 3 and all(_ok(value) for value in list(z_state[:3]) + list(gate[:3])):
+        _add(data, "diag_int_n", 1.0)
+        for index, value in enumerate(z_state[:3]):
+            at_cap = abs(abs(float(value)) - INTEGRAL_CLIP) <= 1e-6
+            _add(data, f"diag_int_abs_{index}", abs(float(value)))
+            _add(data, f"diag_int_cap_{index}", 1.0 if at_cap else 0.0)
+            _add(data, f"diag_int_active_{index}", 1.0 if float(gate[index]) >= 0.5 else 0.0)
     reason = str(info.get("failure_reason") or "")
     try:
         data["diag_start_ms"] = int(float(info.get("start_ms")))
@@ -113,14 +124,23 @@ def note_step(episode) -> None:
         data["diag_coil_name"] = reason.split(":", 1)[-1]
         data["diag_disrupt"] = 0.0
         data["diag_nonfinite"] = 0.0
+        data["diag_plant_error"] = 0.0
+    elif info.get("failure") and reason == "plant_error":
+        # A plant exception is not a disruption. It still ends the episode.
+        data["diag_plant_error"] = 1.0
+        data["diag_disrupt"] = 0.0
+        data["diag_coil"] = 0.0
+        data["diag_nonfinite"] = 0.0
     elif info.get("failure"):
         data["diag_disrupt"] = 1.0
         data["diag_coil"] = 0.0
         data["diag_nonfinite"] = 1.0 if reason == "nonfinite" else 0.0
+        data["diag_plant_error"] = 0.0
     else:
         data["diag_disrupt"] = 0.0
         data["diag_coil"] = 0.0
         data["diag_nonfinite"] = 0.0
+        data["diag_plant_error"] = 0.0
 
 
 def commit_episode(episode) -> None:
@@ -137,13 +157,14 @@ def commit_episode(episode) -> None:
         if values:
             metrics[f"diag_dv_p95_{index}"] = float(np.percentile(np.asarray(values, dtype=float), 95))
     metrics["diag_disrupt"] = float(data.get("diag_disrupt") or 0.0)
+    metrics["diag_plant_error"] = float(data.get("diag_plant_error") or 0.0)
     metrics["diag_coil_term"] = float(data.get("diag_coil") or 0.0)
     name = str(data.get("diag_coil_name") or "")
     for index, coil in enumerate(COIL_NAMES):
         metrics[f"diag_coil_term_{index}"] = 1.0 if name == coil else 0.0
     length = int(getattr(episode, "length", 0) or 0)
     metrics["diag_early_disrupt"] = 1.0 if data.get("diag_disrupt") and length < 80 else 0.0
-    dead = 1.0 if data.get("diag_disrupt") or data.get("diag_coil") else 0.0
+    dead = 1.0 if data.get("diag_disrupt") or data.get("diag_coil") or data.get("diag_plant_error") else 0.0
     metrics["diag_dead"] = dead
     metrics["diag_nonfinite"] = float(data.get("diag_nonfinite") or 0.0)
     metrics["diag_completed"] = 0.0 if dead else 1.0
@@ -247,6 +268,7 @@ def _diag_row(result: dict, iteration: int, action_std: list[float]) -> dict:
         "dv_gt1_frac": _ratio(result, "diag_dv_gt1", "diag_dv_count"),
         "p_dv_cap_frac": _ratio(result, "diag_pdv_cap_n", "diag_pdv_n"),
         "disrupt_rate": _metric(result, "diag_disrupt"),
+        "plant_error_rate": _metric(result, "diag_plant_error"),
         "coil_limit_rate": _metric(result, "diag_coil_term"),
         "nonfinite_rate": _metric(result, "diag_nonfinite"),
         "fail_rate": _metric(result, "diag_dead"),
@@ -286,6 +308,10 @@ def _diag_row(result: dict, iteration: int, action_std: list[float]) -> dict:
         for index, name in enumerate(CHANNELS):
             row[f"rel_flat_{start}_{name}"] = _ratio(
                 result, f"diag_relflat_{start}_{index}", f"diag_relflat_{start}_n")
+    for index, name in enumerate(INTEGRAL_CHANNELS):
+        row[f"int_active_frac_{name}"] = _ratio(result, f"diag_int_active_{index}", "diag_int_n")
+        row[f"int_abs_mean_{name}"] = _ratio(result, f"diag_int_abs_{index}", "diag_int_n")
+        row[f"int_cap_frac_{name}"] = _ratio(result, f"diag_int_cap_{index}", "diag_int_n")
     for index in range(11):
         row[f"ipf_peak_{index}"] = _metric(result, f"diag_ipf_peak_{index}")
         row[f"ipf_over90_{index}"] = _ratio(result, f"diag_over_{index}", "diag_ipf_n")

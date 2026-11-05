@@ -53,12 +53,18 @@ class TestDinaRayConfig(unittest.TestCase):
         cfg = self._get_config(start_docker=False)
         self.assertEqual(list(cfg.train_shots), list(self.TRAIN_SHOTS))
         self.assertEqual(cfg.eval_shot, self.EVAL_SHOT)
-        # v4: 25 policy values, 51 critic values, 4 absolute targets.
-        from projects.exl_50u.dina_control.obs_v4 import OBS_V4_DIM, OBS_V4_TOTAL
-        self.assertEqual(cfg.simulator.obs_version, "v4")
-        self.assertEqual(OBS_V4_DIM, 25)
-        self.assertEqual(cfg.observation_dim, OBS_V4_TOTAL)
-        self.assertEqual(cfg.trainer.training.model.custom_model_config["policy_dim"], 25)
+        # v5: 28 policy values (25 + 3 integrals), 51 critic values, 4 absolute targets.
+        from projects.exl_50u.dina_control.obs_v5 import OBS_V5_DIM, OBS_V5_TOTAL
+        self.assertEqual(cfg.simulator.obs_version, "v5")
+        self.assertEqual(OBS_V5_DIM, 28)
+        self.assertEqual(cfg.observation_dim, OBS_V5_TOTAL)
+        self.assertEqual(cfg.trainer.training.model.custom_model_config["policy_dim"], 28)
+        self.assertEqual(
+            cfg.trainer.training.model.custom_model_config["zero_policy_input_cols"],
+            [25, 26, 27])
+        self.assertEqual(cfg.simulator.integral["channels"], ["ip", "rmin", "rmax"])
+        self.assertIsNone(cfg.simulator.integral["leak"])
+        self.assertEqual(cfg.simulator.integral["tau_ms"], 100.0)
         self.assertEqual(cfg.trainer.training.model.custom_model, "dina_asymmetric_critic")
         self.assertEqual(list(cfg.trainer.training.model.fcnet_hiddens), [64, 64])
         self.assertFalse(cfg.trainer.training.model.vf_share_layers)
@@ -76,7 +82,7 @@ class TestDinaRayConfig(unittest.TestCase):
         env_config = cfg.trainer.evaluation.evaluation_config["env_config"]
         self.assertEqual(env_config["max_steps"], 500)
         self.assertEqual(env_config["start_ms_override"], 700)
-        self.assertEqual(env_config["observation_dim"], OBS_V4_TOTAL)
+        self.assertEqual(env_config["observation_dim"], OBS_V5_TOTAL)
         self.assertTrue(cfg.simulator.apply_obs_noise)
         self.assertEqual(cfg.trainer.evaluation.evaluation_config["env_config"]["shot"],
                          self.EVAL_SHOT)
