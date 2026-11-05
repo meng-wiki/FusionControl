@@ -151,10 +151,11 @@ def send_mail(kind: str, body: str, state: dict, state_path: Path) -> None:
     note.parent.mkdir(parents=True, exist_ok=True)
     note.write_text(body.rstrip() + "\n", encoding="utf-8")
     subprocess.check_call(["git", "add", "notify/latest.md"], cwd=NOTIFY_REPO)
-    title = f"20561 方案第 4 轮：{kind}"
+    title = f"20561 方案第 5 轮：{kind}"
     first = next((line.strip() for line in body.splitlines() if line.strip()), kind)
     subprocess.check_call(
-        ["git", "commit", "-m", title, "-m", first],
+        ["git", "-c", "user.name=Cursor Agent", "-c", "user.email=cursoragent@cursor.com",
+         "commit", "-m", title, "-m", first],
         cwd=NOTIFY_REPO,
     )
     subprocess.check_call(["git", "push", "origin", "notify"], cwd=NOTIFY_REPO)
