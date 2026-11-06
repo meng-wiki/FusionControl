@@ -172,21 +172,23 @@ def _obs_blocks_from_env():
 
 
 def _start_ms_from_env():
-    raw = os.environ.get("DINA_START_MS", "660,680,700,720,740").strip()
+    raw = os.environ.get("DINA_START_MS", "700").strip()
     return [int(part) for part in raw.split(",") if part.strip()]
 
 
-# Learning rate stays at the base until the curriculum first reaches L2.
+# Learning rate stays at the base until D = min(S2, S1.5 + 40_000).
 # RLlib's fixed lr_schedule cannot follow that, so the training callback
-# writes the optimizer directly. S2 is the env-step count at that entry.
+# writes the optimizer directly. S1.5 / S2 are the env-step counts at entry.
 LR_BASE = 3.0e-4
 LR_MID = 1.0e-4
 LR_END = 3.0e-5
+LR_S15_DELAY = 40_000
 LR_RAMP1_STEPS = 120_000
 LR_END_STEP = 600_000
 LR_RULE = {
     "base": LR_BASE,
-    "s2_hold": 0,
+    "origin": "min(s2, s15+40000)",
+    "s15_delay": LR_S15_DELAY,
     "ramp1_steps": LR_RAMP1_STEPS,
     "mid": LR_MID,
     "end_step": LR_END_STEP,
@@ -194,13 +196,32 @@ LR_RULE = {
 }
 
 
-def lr_for_step(step, s2=None, *, base=LR_BASE, mid=LR_MID, end=LR_END,
+def lr_decay_start(s15, s2, delay=LR_S15_DELAY):
+    """D = min(S2, S1.5 + delay). None until either event has happened."""
+    candidates = []
+    if s2 is not None:
+        try:
+            candidates.append(float(s2))
+        except (TypeError, ValueError):
+            pass
+    if s15 is not None:
+        try:
+            candidates.append(float(s15) + float(delay))
+        except (TypeError, ValueError):
+            pass
+    finite = [value for value in candidates if value == value]
+    if not finite:
+        return None
+    return min(finite)
+
+
+def lr_for_step(step, d=None, *, base=LR_BASE, mid=LR_MID, end=LR_END,
                 ramp1_steps=LR_RAMP1_STEPS, end_step=LR_END_STEP) -> float:
-    """Learning rate at ``step``. ``s2 is None`` means the run is not in L2 yet."""
-    if s2 is None:
+    """Learning rate at ``step``. ``d is None`` means decay has not started."""
+    if d is None:
         return float(base)
     step = float(step)
-    origin = float(s2)
+    origin = float(d)
     if not (origin == origin) or step <= origin:
         return float(base)
     ramp1_end = origin + float(ramp1_steps)
@@ -366,7 +387,7 @@ def two_phase_target_rand() -> dict:
     return {
         "ip_scale_l0": (0.95, 1.05),
         "ip_scale_l1": (0.70, 1.10),
-        "mode_probs": {"two_phase": 0.70, "table": 0.30, "own_experiment": 0.0},
+        "mode_probs": {"two_phase": 0.50, "table": 0.50, "own_experiment": 0.0},
         "ip_rate_max_kA_per_ms": rate,
         "p_start_offset": 0.3,
         "shape_ramp_frac": 0.6,
@@ -723,7 +744,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
         simulator.target_rand = {
             "ip_scale_l0": (0.95, 1.05),
             "ip_scale_l1": (0.70, 1.10),
-            "mode_probs": {"anchored_random": 0.70, "table": 0.30, "own_experiment": 0.0},
+            "mode_probs": {"anchored_random": 0.50, "table": 0.50, "own_experiment": 0.0},
             "ip_rate_max_kA_per_ms": float(os.environ.get("DINA_IP_RATE_MAX", "1.2") or 1.2),
             "shape_ramp_frac": 0.6,
         }

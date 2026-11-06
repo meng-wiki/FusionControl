@@ -33,14 +33,15 @@ HISTORY_FIELDS = (
     "n_plant_error",
     "bias_ip_flat_kA", "bias_rmin_flat_mm", "bias_rmax_flat_mm", "bias_kappa_flat",
     "z_ip", "z_rmin", "z_rmax", "z_kappa", "n_z_cap", "bias_gate_open_ms",
-    *(f"bias_ip_{start}" for start in (660, 720)),
-    *(f"bias_rmax_{start}" for start in (660, 720)),
+    *(f"bias_ip_{start}" for start in STARTS),
+    *(f"bias_rmax_{start}" for start in STARTS),
     *(f"kappa_flat_{start}" for start in STARTS),
     *(f"cs_x_{start}" for start in STARTS),
-    *(f"ip_800_{start}" for start in (660, 700, 720, 740)),
-    *(f"rel_ip_{start}" for start in (660, 700, 720, 740)),
-    *(f"rmax_flat_{start}" for start in (660, 700, 720, 740)),
-    *(f"max_ip_780_{start}" for start in (660, 700, 720, 740)),
+    *(f"ip_800_{start}" for start in STARTS),
+    *(f"rel_ip_{start}" for start in STARTS),
+    *(f"rmax_flat_{start}" for start in STARTS),
+    *(f"max_ip_780_{start}" for start in STARTS),
+    "n_fail_ramp", "n_fail_flat", "n_fail_down",
     "wall_s",
 )
 
@@ -99,6 +100,30 @@ def _z_at_cap(row: dict, clip: float = 5.0) -> bool:
     return False
 
 
+def _count_segment(rows, name: str) -> int:
+    """Failed fast-eval rows whose failure sits in 爬升, 平顶 or 降段."""
+    from .references import fail_segment
+
+    count = 0
+    for row in rows:
+        try:
+            if int(float(row.get("survive_full") or 0)):
+                continue
+        except (TypeError, ValueError):
+            continue
+        segment = str(row.get("fail_segment") or "")
+        if not segment:
+            try:
+                ms = float(row.get("disrupt_ms"))
+            except (TypeError, ValueError):
+                ms = float("nan")
+            if ms == ms:
+                segment = fail_segment(ms)
+        if segment == name:
+            count += 1
+    return count
+
+
 def _fast_summary(rows: list[dict]) -> dict:
     finished = [
         row for row in rows
@@ -128,6 +153,9 @@ def _fast_summary(rows: list[dict]) -> dict:
         "z_kappa": _mean(rows, "z_kappa"),
         "bias_gate_open_ms": _mean(rows, "bias_gate_open_ms"),
         "n_z_cap": sum(1 for row in rows if _z_at_cap(row)),
+        "n_fail_ramp": _count_segment(rows, "爬升"),
+        "n_fail_flat": _count_segment(rows, "平顶"),
+        "n_fail_down": _count_segment(rows, "降段"),
     }
     for start in STARTS:
         mine = []
@@ -139,14 +167,12 @@ def _fast_summary(rows: list[dict]) -> dict:
             if got == int(start):
                 mine.append(row)
         summary[f"kappa_flat_{start}"] = _mean(mine, "mae_kappa_flat")
-        if int(start) in (660, 700, 720, 740):
-            summary[f"ip_800_{start}"] = _mean(mine, "ip_800_900")
-            summary[f"rel_ip_{start}"] = _mean(mine, "rel_ip")
-            summary[f"rmax_flat_{start}"] = _mean(mine, "mae_rmax_mm_flat")
-            summary[f"max_ip_780_{start}"] = _mean(mine, "max_ip_rel_780_840")
-            if int(start) in (660, 720):
-                summary[f"bias_ip_{start}"] = _mean(mine, "bias_ip_flat_kA")
-                summary[f"bias_rmax_{start}"] = _mean(mine, "bias_rmax_flat_mm")
+        summary[f"ip_800_{start}"] = _mean(mine, "ip_800_900")
+        summary[f"rel_ip_{start}"] = _mean(mine, "rel_ip")
+        summary[f"rmax_flat_{start}"] = _mean(mine, "mae_rmax_mm_flat")
+        summary[f"max_ip_780_{start}"] = _mean(mine, "max_ip_rel_780_840")
+        summary[f"bias_ip_{start}"] = _mean(mine, "bias_ip_flat_kA")
+        summary[f"bias_rmax_{start}"] = _mean(mine, "bias_rmax_flat_mm")
         started = []
         for row in rows:
             try:

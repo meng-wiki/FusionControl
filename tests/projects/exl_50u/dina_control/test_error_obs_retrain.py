@@ -239,12 +239,12 @@ class TestTwoPhaseTargets(unittest.TestCase):
         sim.config.pop("start_ms_override")
         self.assertEqual(sim.max_steps, 200)
         starts = {sim.reset()[1]["start_ms"] for _ in range(20)}
-        self.assertTrue(starts.issubset({660, 680, 700, 720, 740}) and len(starts) > 2)
+        self.assertEqual(starts, {700})
         self.assertEqual(sim._params_dict()["mode"], "two_phase")
         sim.set_curriculum_level(1.0)
         self.assertEqual(sim.max_steps, 540)
         starts = {sim.reset()[1]["start_ms"] for _ in range(40)}
-        self.assertTrue(starts.issubset({660, 680, 700, 720, 740}) and len(starts) > 2)
+        self.assertEqual(starts, {700})
 
 
 class TestTestShotTable(unittest.TestCase):
@@ -316,7 +316,7 @@ class TestGatedCurriculum(unittest.TestCase):
     def test_level_table(self):
         self.assertEqual(level_spec(0.0)["horizon"], 200)
         for level in (0.0, 0.5, 1.0):
-            self.assertEqual(level_spec(level)["start_ms"], (660, 680, 700, 720, 740))
+            self.assertEqual(level_spec(level)["start_ms"], (700,))
         self.assertEqual(level_spec(0.75)["name"], "L1.5")
         self.assertEqual(level_spec(0.75)["horizon"], 540)
         self.assertEqual(horizon_for(0.75, start_ms=660), 540)
@@ -348,7 +348,7 @@ class TestGatedCurriculum(unittest.TestCase):
 
     def test_l0_fail_gate_is_0_20_and_force_is_60k(self):
         self.assertEqual(FORCE_AFTER_STEPS, 60_000)
-        self.assertEqual(FORCE_FAIL_CAP, 0.25)
+        self.assertEqual(FORCE_FAIL_CAP, 0.30)
         self.assertEqual(gate_fail(0.0), 0.20)
         self.assertEqual(gate_fail(0.5), 0.15)
         self.assertEqual(gate_fail(0.75), 0.15)
@@ -376,7 +376,7 @@ class TestGatedCurriculum(unittest.TestCase):
 
     def test_force_stays_when_fail_rate_is_above_the_cap(self):
         held = GatedState()
-        self.assertEqual(gated_next_level(held, FORCE_AFTER_STEPS, 0.5, 0.5, 0.5, 0.26), 0.0)
+        self.assertEqual(gated_next_level(held, FORCE_AFTER_STEPS, 0.5, 0.5, 0.5, 0.31), 0.0)
         self.assertEqual(held.history, [])
         self.assertEqual(held.forced, 0)
         promoted = GatedState()
@@ -434,7 +434,8 @@ class TestPhaseSplitEval(unittest.TestCase):
         test = _suite_for("test")
         self.assertEqual(len(test), 4)
         self.assertTrue(all(spec["shot"] == refs.TEST_SHOT and spec["apply_noise"] for spec in test))
-        self.assertEqual(sorted(spec["max_steps"] for spec in test), [400, 400, 400, 440])
+        self.assertEqual(sorted(spec["max_steps"] for spec in test), [440, 440, 440, 440])
+        self.assertTrue(all(spec["start_ms"] == 700 for spec in test))
         self.assertEqual(sorted(spec["eval_seeds"][0] for spec in test), [301, 302, 303, 304])
         fast = _suite_for("fast")
         self.assertEqual([spec["eval_seeds"][0] for spec in fast], [101, 102, 103, 104])

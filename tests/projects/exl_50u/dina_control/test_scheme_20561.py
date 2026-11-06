@@ -313,28 +313,36 @@ class TestRound3Diagnostics(unittest.TestCase):
                 return self.info
 
         flat = {
-            "phase": "flat", "start_ms": 720, "failure": False,
+            "phase": "flat", "start_ms": 700, "failure": False,
             "rel_err": [0.01, -0.02, 0.03, -0.04],
         }
         ep = Ep(flat)
         note_step(ep)
         note_step(ep)
-        self.assertAlmostEqual(ep.user_data["diag_relflat_720_3"], 0.08)
-        self.assertAlmostEqual(ep.user_data["diag_relflat_720_n"], 2.0)
-        ramp = Ep({"phase": "ramp", "start_ms": 720, "failure": False,
+        self.assertAlmostEqual(ep.user_data["diag_relflat_700_3"], 0.08)
+        self.assertAlmostEqual(ep.user_data["diag_relflat_700_n"], 2.0)
+        ramp = Ep({"phase": "ramp", "start_ms": 700, "failure": False,
                    "rel_err": [0.5, 0.5, 0.5, 0.5]})
         note_step(ramp)
-        self.assertNotIn("diag_relflat_720_n", ramp.user_data)
+        self.assertNotIn("diag_relflat_700_n", ramp.user_data)
+        other = Ep({"phase": "flat", "start_ms": 660, "failure": False,
+                    "rel_err": [0.5, 0.5, 0.5, 0.5]})
+        note_step(other)
+        self.assertNotIn("diag_relflat_660_n", other.user_data)
         result = {"env_runners": {"custom_metrics": {
-            "diag_relflat_720_3_mean": 0.08,
-            "diag_relflat_720_n_mean": 2.0,
+            "diag_relflat_700_3_mean": 0.08,
+            "diag_relflat_700_n_mean": 2.0,
         }}, "info": {"learner": {"default_policy": {"model": {
             "smooth_temporal_penalty": 0.058,
             "smooth_temporal_raw": 0.091,
             "smooth_temporal_active_frac": 0.4,
         }}}}}
         row = _diag_row(result, 1, [])
-        self.assertAlmostEqual(row["rel_flat_720_kappa"], 0.04)
+        self.assertAlmostEqual(row["rel_flat_700_kappa"], 0.04)
+        self.assertNotIn("rel_flat_660_kappa", row)
+        self.assertIn("fail_rate_ramp", row)
+        self.assertIn("fail_rate_flat", row)
+        self.assertIn("fail_rate_down", row)
         self.assertAlmostEqual(row["smooth_temporal_penalty"], 0.058)
         self.assertAlmostEqual(row["smooth_temporal_raw"], 0.091)
         self.assertAlmostEqual(row["smooth_temporal_active_frac"], 0.4)
@@ -351,15 +359,11 @@ class TestRound3Diagnostics(unittest.TestCase):
                 "dv_mean": "1.7,0.2,0.2,0.2,0.2,0.2" if start != 660 else "0.4,0.1,0.1,0.1,0.1,0.1",
             }
 
-        summary = _fast_summary([row(720, 0.112), row(660, 0.051), row(680, 0.2, alive=0)])
-        self.assertAlmostEqual(summary["kappa_flat_720"], 0.112)
-        self.assertAlmostEqual(summary["kappa_flat_660"], 0.051)
-        self.assertTrue(math.isnan(summary["kappa_flat_680"]))
-        self.assertTrue(math.isnan(summary["kappa_flat_740"]))
-        self.assertAlmostEqual(summary["cs_x_720"], 1.7)
-        self.assertAlmostEqual(summary["cs_x_660"], 0.4)
-        self.assertAlmostEqual(summary["cs_x_680"], 1.7)
-        self.assertTrue(math.isnan(summary["cs_x_740"]))
+        summary = _fast_summary([row(700, 0.112), row(700, 0.050), row(680, 0.2, alive=0)])
+        self.assertAlmostEqual(summary["kappa_flat_700"], 0.081)
+        self.assertNotIn("kappa_flat_660", summary)
+        self.assertAlmostEqual(summary["cs_x_700"], 1.7)
+        self.assertEqual(summary["n_fail_down"], 0)
 
 
 class TestRound5(unittest.TestCase):
@@ -452,10 +456,10 @@ class TestRound5(unittest.TestCase):
         self.assertEqual(horizon_for(0.75, start_ms=740), 460)
         self.assertEqual(FORCE_AFTER_STEPS, 60_000)
         held = GatedState()
-        self.assertEqual(gated_next_level(held, 60_000, 0.5, 0.5, 0.5, 0.26), 0.0)
+        self.assertEqual(gated_next_level(held, 60_000, 0.5, 0.5, 0.5, 0.31), 0.0)
         self.assertEqual(held.forced, 0)
         promoted = GatedState()
-        self.assertEqual(gated_next_level(promoted, 60_000, 0.5, 0.5, 0.5, 0.24), 0.5)
+        self.assertEqual(gated_next_level(promoted, 60_000, 0.5, 0.5, 0.5, 0.29), 0.5)
         self.assertEqual(promoted.forced, 1)
 
         def run(start):
@@ -699,6 +703,142 @@ class TestRound7(unittest.TestCase):
         self.assertAlmostEqual(lr_for_step(370_000, 250_000), 1e-4)
         self.assertAlmostEqual(lr_for_step(600_000, 250_000), 3e-5)
         self.assertAlmostEqual(lr_for_step(600_000, 500_000), 1.333333e-4, places=6)
+
+
+class TestRound8(unittest.TestCase):
+    def test_horizons_shots_and_starts(self):
+        from projects.exl_50u.dina_control.curriculum import (
+            FORCE_FAIL_CAP, STARTS, GatedState, gated_next_level, horizon_for,
+        )
+        from projects.exl_50u.dina_control.dina_simulator import DinaSimulator
+        from projects.exl_50u.dina_control.references import KA500_SHOTS, TRAIN_SHOTS
+
+        def length(level, start=700):
+            horizon = horizon_for(level, start_ms=start)
+            return max(1, min(horizon, 1200 - start))
+
+        self.assertEqual(STARTS, (700,))
+        self.assertEqual(length(0.0), 200)
+        self.assertEqual(length(0.5), 500)
+        self.assertEqual(length(0.75), 500)
+        self.assertEqual(length(1.0), 500)
+        self.assertEqual(TRAIN_SHOTS, (14488,))
+        self.assertEqual(KA500_SHOTS, (14488, 14793, 14794, 14795))
+        sim = DinaSimulator("r8", _cfg(
+            _Plant([0.0] * 12), fixed_shot=None, train_shots=[14488],
+            curriculum_mode="gated", seed=1,
+        ))
+        self.assertEqual({sim._select_shot() for _ in range(30)}, {14488})
+        for level in (0.0, 0.5, 0.75, 1.0):
+            self.assertEqual(sim.start_ms_choices_for(level), [700])
+        wide = DinaSimulator("r8wide", _cfg(
+            _Plant([0.0] * 12), curriculum_mode="gated",
+            start_ms_choices=[660, 680, 700, 720, 740],
+        ))
+        for level in (0.0, 0.5, 0.75, 1.0):
+            self.assertEqual(wide.start_ms_choices_for(level), [700])
+        self.assertEqual(FORCE_FAIL_CAP, 0.30)
+        held = GatedState()
+        self.assertEqual(gated_next_level(held, 60_000, 0.5, 0.5, 0.5, 0.31), 0.0)
+        self.assertEqual(held.forced, 0)
+        promoted = GatedState()
+        self.assertEqual(gated_next_level(promoted, 60_000, 0.5, 0.5, 0.5, 0.29), 0.5)
+        self.assertEqual(promoted.forced, 1)
+
+    def test_table_share_and_learning_rate_origin(self):
+        from projects.exl_50u.dina_control.curriculum import level_spec
+        from projects.exl_50u.dina_control.default_ray import (
+            LR_RULE, lr_decay_start, lr_for_step, two_phase_target_rand,
+        )
+        from projects.exl_50u.dina_control.references import TwoPhaseSampler
+
+        cfg = two_phase_target_rand()
+        self.assertEqual(cfg["mode_probs"], {"two_phase": 0.50, "table": 0.50, "own_experiment": 0.0})
+        sampler = TwoPhaseSampler(cfg, np.random.default_rng(0))
+        anchor = (400.0, 0.30, 1.25, 1.7)
+        modes = [sampler.sample(14488, 700.0, anchor, level_spec(0.5)).mode for _ in range(20_000)]
+        share = modes.count("table") / len(modes)
+        self.assertGreaterEqual(share, 0.49)
+        self.assertLessEqual(share, 0.51)
+        self.assertEqual(LR_RULE["origin"], "min(s2, s15+40000)")
+        self.assertEqual(LR_RULE["s15_delay"], 40_000)
+        origin = lr_decay_start(200_000, None)
+        self.assertEqual(origin, 240_000)
+        self.assertAlmostEqual(lr_for_step(239_999, origin), 3e-4)
+        self.assertAlmostEqual(lr_for_step(300_000, origin), 2e-4)
+        self.assertAlmostEqual(lr_for_step(360_000, origin), 1e-4)
+        self.assertAlmostEqual(lr_for_step(600_000, origin), 3e-5)
+        self.assertEqual(lr_decay_start(200_000, 220_000), 220_000)
+        self.assertIsNone(lr_decay_start(None, None))
+
+    def test_fast_and_20561_are_start_700(self):
+        from projects.exl_50u.dina_control.evaluate_suite import (
+            CONFIRM_RANDOM, CONFIRM_TABLE, FAST_STARTS, TEST_20561, VAL_SUITE,
+            test_20561_specs,
+        )
+
+        self.assertEqual(FAST_STARTS, ((700, 101), (700, 102), (700, 103), (700, 104)))
+        self.assertEqual([start for start, _seed in CONFIRM_TABLE], [700] * 9)
+        self.assertEqual([seed for _start, seed in CONFIRM_TABLE], list(range(201, 210)))
+        self.assertTrue(all(item[2] == 700 for item in CONFIRM_RANDOM))
+        two_phase = [spec for spec in VAL_SUITE if spec["target_mode"] != "table"]
+        self.assertTrue(two_phase)
+        self.assertTrue(all(spec["start_ms"] == 700 for spec in two_phase))
+        self.assertEqual(TEST_20561, (
+            (700, 301, "T3"), (700, 302, "T3"), (700, 303, "T3"), (700, 304, "T3"),
+        ))
+        specs = test_20561_specs()
+        self.assertEqual(len(specs), 4)
+        self.assertTrue(all(spec["start_ms"] == 700 and spec["shot"] == 20561 for spec in specs))
+        self.assertTrue(all(spec["cutoff_ms"] == 1140.0 and spec["max_steps"] == 440 for spec in specs))
+
+    def test_failure_segment_columns(self):
+        from projects.exl_50u.dina_control.diagnostics import commit_episode, note_step
+        from projects.exl_50u.dina_control.evaluate_suite import summarize_episode
+
+        class Ep:
+            def __init__(self, info, length=10):
+                self.user_data = {}
+                self.custom_metrics = {}
+                self.length = length
+                self.info = info
+
+            def last_info_for(self):
+                return self.info
+
+        down = Ep({"failure": True, "failure_reason": "disruption", "time_ms": 1150, "start_ms": 700})
+        note_step(down)
+        commit_episode(down)
+        self.assertEqual(down.custom_metrics["diag_fail_down"], 1.0)
+        self.assertEqual(down.custom_metrics["diag_fail_flat"], 0.0)
+        self.assertEqual(down.custom_metrics["diag_dead_700"], 1.0)
+        flat = Ep({"failure": True, "failure_reason": "coil_limit:PF7", "time_ms": 900, "start_ms": 700})
+        note_step(flat)
+        commit_episode(flat)
+        self.assertEqual(flat.custom_metrics["diag_fail_flat"], 1.0)
+        ramp = Ep({"failure": True, "failure_reason": "disruption", "time_ms": 750, "start_ms": 700}, length=50)
+        note_step(ramp)
+        commit_episode(ramp)
+        self.assertEqual(ramp.custom_metrics["diag_fail_ramp"], 1.0)
+        rows = [_row_time(t) for t in range(700, 1120)]
+        rows.append({
+            "time_ms": 1120, "Ip": 100.0, "Ip_ref": 400.0,
+            "Rmin": 0.31, "Rmin_ref": 0.31, "Rmax": 1.25, "Rmax_ref": 1.25,
+            "kappa": 1.9, "kappa_ref": 1.9, "failure": True, "failure_reason": "coil_limit:PF7",
+            "reward": 0.0, "start_ms": 700, "eval_seed": 101,
+        })
+        out = summarize_episode(rows, max_steps=500)
+        self.assertEqual(out["fail_segment"], "降段")
+        self.assertEqual(out["fail_kind"], "线圈超限:PF7")
+        self.assertEqual(out["survive_full"], 0)
+
+
+def _row_time(t):
+    return {
+        "time_ms": t, "Ip": 400.0, "Ip_ref": 400.0,
+        "Rmin": 0.31, "Rmin_ref": 0.31, "Rmax": 1.25, "Rmax_ref": 1.25,
+        "kappa": 1.9, "kappa_ref": 1.9, "failure": False, "reward": 0.5, "start_ms": 700,
+    }
 
 
 if __name__ == "__main__":

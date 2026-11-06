@@ -43,8 +43,10 @@ class DinaTrainCallback(RLlibCallback):
         self.gated = GatedState()
         self._hold_until = -1
         self._last_lifetime_steps = None
+        self.s15_steps = None
         self.s2_steps = None
-        restore_s2(self, os.environ.get("DINA_CURRICULUM_FILE", "").strip())
+        self.lr_decay_start = None
+        restore_lr_marks(self, os.environ.get("DINA_CURRICULUM_FILE", "").strip())
         start = os.environ.get("DINA_CURRICULUM_START", "").strip()
         if start:
             self.curriculum.level = float(start)
@@ -124,7 +126,7 @@ class DinaTrainCallback(RLlibCallback):
         except Exception as exc:
             print(f"curriculum update failed: {exc}", flush=True)
         try:
-            _apply_curriculum_lr(algorithm, result, getattr(self, "s2_steps", None))
+            _apply_curriculum_lr(algorithm, result, getattr(self, "lr_decay_start", None))
         except Exception as exc:
             print(f"learning-rate update failed: {exc}", flush=True)
         try:
@@ -358,39 +360,69 @@ def _sampled_steps(result: dict) -> int | None:
     return None
 
 
-def restore_s2(callback, path: str) -> None:
-    """Keep the L2 entry step across a driver restart."""
+def _mark_from(payload: dict, key: str):
+    raw = payload.get(key)
+    if raw in (None, ""):
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def restore_lr_marks(callback, path: str) -> None:
+    """Keep S1.5, S2 and D across a driver restart."""
+    callback.s15_steps = None
     callback.s2_steps = None
+    callback.lr_decay_start = None
     if not path or not Path(path).is_file():
         return
     try:
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return
-    raw = payload.get("s2_steps")
-    if raw in (None, ""):
-        return
-    try:
-        callback.s2_steps = int(raw)
-    except (TypeError, ValueError):
-        return
+    callback.s15_steps = _mark_from(payload, "s15_steps")
+    callback.s2_steps = _mark_from(payload, "s2_steps")
+    from .default_ray import lr_decay_start
+    callback.lr_decay_start = lr_decay_start(callback.s15_steps, callback.s2_steps)
 
 
-def _note_s2(callback, result: dict, level: float) -> None:
-    """Record S2 the first iteration the curriculum reaches L2."""
-    if float(level) + 1e-9 < 1.0:
+def restore_s2(callback, path: str) -> None:
+    """Keep the L2 entry step across a driver restart."""
+    restore_lr_marks(callback, path)
+
+
+def _note_level_step(callback, result: dict, level: float, attr: str, need: float, label: str) -> None:
+    """Record the env-step count the first time ``level`` reaches ``need``."""
+    if float(level) + 1e-9 < float(need):
         return
-    if getattr(callback, "s2_steps", None) is not None:
+    if getattr(callback, attr, None) is not None:
         return
     steps = _sampled_steps(result)
     if steps is None:
         return
-    callback.s2_steps = int(steps)
-    print(f"L2 entered at env step {callback.s2_steps}", flush=True)
+    setattr(callback, attr, int(steps))
+    print(f"{label} entered at env step {int(steps)}", flush=True)
 
 
-def _apply_curriculum_lr(algorithm, result: dict, s2) -> None:
-    """Hold 3e-4 until L2, then decay from the recorded S2.
+def _note_s15(callback, result: dict, level: float) -> None:
+    """Record S1.5 the first iteration the curriculum reaches L1.5."""
+    _note_level_step(callback, result, level, "s15_steps", 0.75, "L1.5")
+
+
+def _note_s2(callback, result: dict, level: float) -> None:
+    """Record S2 the first iteration the curriculum reaches L2."""
+    _note_level_step(callback, result, level, "s2_steps", 1.0, "L2")
+
+
+def _refresh_decay_start(callback) -> None:
+    from .default_ray import lr_decay_start
+    callback.lr_decay_start = lr_decay_start(
+        getattr(callback, "s15_steps", None), getattr(callback, "s2_steps", None))
+
+
+def _apply_curriculum_lr(algorithm, result: dict, decay_start) -> None:
+    """Hold 3e-4 until D, then decay. D is min(S2, S1.5 + 40_000).
 
     A set ``DINA_LR`` wins and stays constant. Otherwise the value is written
     onto the policy and every optimizer param group. RLlib has no lr_schedule
@@ -402,7 +434,7 @@ def _apply_curriculum_lr(algorithm, result: dict, s2) -> None:
     from .default_ray import lr_for_step
 
     steps = _sampled_steps(result)
-    lr = lr_for_step(0 if steps is None else steps, s2)
+    lr = lr_for_step(0 if steps is None else steps, decay_start)
     policy = algorithm.get_policy()
     if policy is None:
         return
@@ -413,7 +445,7 @@ def _apply_curriculum_lr(algorithm, result: dict, s2) -> None:
     except (TypeError, ValueError):
         changed = True
     if changed:
-        print(f"lr={float(lr):.6e} steps={steps} s2={s2}", flush=True)
+        print(f"lr={float(lr):.6e} steps={steps} d={decay_start}", flush=True)
 
 
 def _sync_weights(algorithm) -> None:
@@ -664,11 +696,14 @@ def _push_curriculum(callback, algorithm, result: dict, iteration: int) -> None:
         )
         if level > previous + 1e-9:
             callback._hold_until = int(iteration) + 10
+    _note_s15(callback, result, level)
     _note_s2(callback, result, level)
+    _refresh_decay_start(callback)
     extra = gated_state_payload(callback.gated) if mode == "gated" else {}
-    if getattr(callback, "s2_steps", None) is not None:
-        extra = dict(extra or {})
-        extra["s2_steps"] = int(callback.s2_steps)
+    extra = dict(extra or {})
+    extra["s15_steps"] = getattr(callback, "s15_steps", None)
+    extra["s2_steps"] = getattr(callback, "s2_steps", None)
+    extra["lr_decay_start"] = getattr(callback, "lr_decay_start", None)
     _broadcast_curriculum(algorithm, level, env_config, extra)
     dina = result.setdefault("dina", {})
     if isinstance(dina, dict):

@@ -15,6 +15,7 @@ import numpy as np
 
 from .coil_limits import COIL_NAMES
 from .curriculum import STARTS
+from .references import fail_segment
 from .voltage_step import PENALTY_CAP
 
 PHASES = ("ramp", "flat")
@@ -135,6 +136,8 @@ def note_step(episode) -> None:
         data["diag_start_ms"] = int(float(info.get("start_ms")))
     except (TypeError, ValueError):
         pass
+    if info.get("failure") and _ok(info.get("time_ms")):
+        data["diag_fail_ms"] = float(info["time_ms"])
     if info.get("failure") and reason.startswith("coil_limit"):
         data["diag_coil"] = 1.0
         data["diag_coil_name"] = reason.split(":", 1)[-1]
@@ -190,6 +193,17 @@ def commit_episode(episode) -> None:
         start = None
     if start in STARTS:
         metrics[f"diag_dead_{start}"] = dead
+    metrics["diag_fail_ramp"] = 0.0
+    metrics["diag_fail_flat"] = 0.0
+    metrics["diag_fail_down"] = 0.0
+    if dead and _ok(data.get("diag_fail_ms")):
+        segment = fail_segment(float(data["diag_fail_ms"]))
+        if segment == "爬升":
+            metrics["diag_fail_ramp"] = 1.0
+        elif segment == "平顶":
+            metrics["diag_fail_flat"] = 1.0
+        else:
+            metrics["diag_fail_down"] = 1.0
 
 
 def _dig(result: dict, path: str):
@@ -288,6 +302,9 @@ def _diag_row(result: dict, iteration: int, action_std: list[float]) -> dict:
         "coil_limit_rate": _metric(result, "diag_coil_term"),
         "nonfinite_rate": _metric(result, "diag_nonfinite"),
         "fail_rate": _metric(result, "diag_dead"),
+        "fail_rate_ramp": _metric(result, "diag_fail_ramp"),
+        "fail_rate_flat": _metric(result, "diag_fail_flat"),
+        "fail_rate_down": _metric(result, "diag_fail_down"),
         "early_disrupt_rate": _metric(result, "diag_early_disrupt"),
         "episode_len_mean": _num(_dig(result, "env_runners/episode_len_mean")),
         "full_horizon_frac": _metric(result, "diag_completed"),

@@ -101,8 +101,8 @@ class TestDinaRayConfig(unittest.TestCase):
         self.assertEqual(self.ACTION_MIN[1], -230)
         self.assertEqual(self.ACTION_MAX[4], 348)
         self.assertEqual(self.TEST_SHOT, 20561)
-        self.assertEqual(cfg.simulator.target_rand["mode_probs"]["two_phase"], 0.70)
-        self.assertEqual(cfg.simulator.target_rand["mode_probs"]["table"], 0.30)
+        self.assertEqual(cfg.simulator.target_rand["mode_probs"]["two_phase"], 0.50)
+        self.assertEqual(cfg.simulator.target_rand["mode_probs"]["table"], 0.50)
         self.assertEqual(cfg.simulator.target_rand["mode_probs"]["own_experiment"], 0.0)
 
     def test_action_noise_and_eval_are_not_the_old_run(self):

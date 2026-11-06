@@ -1,8 +1,8 @@
 """DINA RL reference trajectories.
 
-500 kA shots (14488 / 14793 / 14794 / 14795) and the 20561 test use the
-control table with linear interpolation. 14079 keeps its 400 kA table for
-older checks; it is not the test shot. The experimental Ip and EFIT shape
+Training uses shot 14488 only. The 500 kA table is still read for 14488,
+14793, 14794 and 14795. 14795 is validation and 20561 is the test. 14079
+keeps its 400 kA table for older checks. The experimental Ip and EFIT shape
 stay available as ``own_experiment``.
 
 Training and validation stop at CUTOFF_MS (1200). Shot 20561 stops at 1140 ms.
@@ -17,11 +17,12 @@ from typing import Iterable, Sequence
 import numpy as np
 
 TARGET_KEYS = ("Ip", "Rmin", "Rmax", "kappa")
-TRAIN_SHOTS = (14488, 14793, 14794)
+TRAIN_SHOTS = (14488,)
 EVAL_SHOT = 14795
 SHOT_14079 = 14079
 TEST_SHOT = 20561
-KA500_SHOTS = TRAIN_SHOTS + (EVAL_SHOT,)
+# Table lookup still covers 14793 and 14794. They are not training shots.
+KA500_SHOTS = (14488, 14793, 14794, EVAL_SHOT)
 # 20561 is scored on the same 500 kA table. It is not a training shot.
 TABLE_500KA_SHOTS = KA500_SHOTS + (TEST_SHOT,)
 ALL_500KA_SHOTS = KA500_SHOTS
@@ -122,6 +123,16 @@ def ka400_14079_target(time_ms: float) -> np.ndarray:
 def phase_of(time_ms: float) -> str:
     """'ramp' before T_FLAT_MS, 'flat' from T_FLAT_MS to CUTOFF_MS."""
     return "ramp" if float(time_ms) < T_FLAT_MS else "flat"
+
+
+def fail_segment(time_ms: float) -> str:
+    """Where a failure sits: 爬升 before 800 ms, 平顶 until 1100, then 降段."""
+    t = float(time_ms)
+    if t < T_FLAT_MS:
+        return "爬升"
+    if t < 1100.0:
+        return "平顶"
+    return "降段"
 
 
 def efit_times_ms(cfg: dict, n_points: int | None = None) -> list[float]:

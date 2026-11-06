@@ -12,7 +12,8 @@ from pathlib import Path
 import numpy as np
 
 from .references import (
-    CUTOFF_MS, EVAL_SHOT, T_FLAT_MS, TEST_SHOT, TWO_PHASE_MODE, cutoff_for_shot, phase_of,
+    CUTOFF_MS, EVAL_SHOT, T_FLAT_MS, TEST_SHOT, TWO_PHASE_MODE, cutoff_for_shot,
+    fail_segment, phase_of,
 )
 
 STARTS_MS = (660, 680, 700, 720, 740)
@@ -22,20 +23,20 @@ GRID_SHAPES = ((0.28, 1.22, 1.55), (0.30, 1.27, 1.70), (0.31, 1.31, 1.85))
 NOISY_SEEDS = (1, 2)
 TRANSITION_WINDOW_MS = (780.0, 840.0)
 # Fast eval, confirmation and the 20561 test. Every episode is noisy.
-FAST_STARTS = ((660, 101), (700, 102), (720, 103), (740, 104))
+FAST_STARTS = ((700, 101), (700, 102), (700, 103), (700, 104))
 CONFIRM_TABLE = (
-    (660, 201), (680, 202), (700, 203), (720, 204), (740, 205),
-    (700, 206), (700, 207), (740, 208), (660, 209),
+    (700, 201), (700, 202), (700, 203), (700, 204), (700, 205),
+    (700, 206), (700, 207), (700, 208), (700, 209),
 )
 CONFIRM_RANDOM = (
-    (450.0, (0.30, 1.27, 1.70), 680, 210),
-    (400.0, (0.28, 1.22, 1.55), 720, 211),
+    (450.0, (0.30, 1.27, 1.70), 700, 210),
+    (400.0, (0.28, 1.22, 1.55), 700, 211),
     (500.0, (0.31, 1.31, 1.85), 700, 212),
 )
 TEST_20561 = (
-    (740, 301, "T1"),
-    (740, 302, "T2"),
-    (740, 303, "T2"),
+    (700, 301, "T3"),
+    (700, 302, "T3"),
+    (700, 303, "T3"),
     (700, 304, "T3"),
 )
 
@@ -75,8 +76,8 @@ def _table_specs(shot: int, target_mode: str, start: int = 700) -> list[dict]:
 VAL_SUITE = tuple(
     _table_specs(EVAL_SHOT, "table")
     + [
-        _two_phase_spec(EVAL_SHOT, 450.0, GRID_SHAPES[1], 680),
-        _two_phase_spec(EVAL_SHOT, 400.0, GRID_SHAPES[0], 720),
+        _two_phase_spec(EVAL_SHOT, 450.0, GRID_SHAPES[1], 700),
+        _two_phase_spec(EVAL_SHOT, 400.0, GRID_SHAPES[0], 700),
         _two_phase_spec(EVAL_SHOT, 500.0, GRID_SHAPES[2], 700),
     ]
 )
@@ -157,6 +158,7 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
             "bias_kappa_flat": nan,
             "z_ip": nan, "z_rmin": nan, "z_rmax": nan, "z_kappa": nan,
             "bias_gate_open_ms": nan, "disrupt_bias_gate": nan, "disrupt_bias_m": "",
+            "fail_kind": "", "fail_segment": "",
             "plant_error": 0,
         }
         for prefix in ("ramp", "flat"):
@@ -179,9 +181,12 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
     rel = np.abs(ip - ip_ref) / np.maximum(np.abs(ip_ref), 1e-6)
     ip_err = ip - ip_ref
     failed = bool(failure.any())
+    fail_index = int(np.argmax(failure)) if failed else 0
     reasons = [str(row.get("failure_reason") or "") for row in rows]
     plant_error = int(any(reason == "plant_error" for reason in reasons))
-    disrupt = float(time_ms[int(np.argmax(failure))]) if failed and not plant_error else None
+    fail_reason = reasons[fail_index] if failed else ""
+    disrupt = float(time_ms[fail_index]) if failed and not plant_error else None
+    fail_ms = float(time_ms[fail_index]) if failed else float("nan")
     end_ms = float(time_ms[-1])
     reached_cutoff = end_ms >= cutoff_ms - 1e-6
     survive_full = int(not failed and (reached_cutoff or steps >= limit))
@@ -238,8 +243,10 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
         "z_rmax": _finite(rows[-1].get("z_rmax")),
         "z_kappa": _finite(rows[-1].get("z_kappa")),
         "bias_gate_open_ms": _bias_gate_open_ms(rows, time_ms),
-        "disrupt_bias_gate": _finite(rows[int(np.argmax(failure))].get("bias_gate")) if failed else nan,
-        "disrupt_bias_m": str(rows[int(np.argmax(failure))].get("bias_m") or "") if failed else "",
+        "disrupt_bias_gate": _finite(rows[fail_index].get("bias_gate")) if failed else nan,
+        "disrupt_bias_m": str(rows[fail_index].get("bias_m") or "") if failed else "",
+        "fail_kind": _fail_kind(fail_reason, failed),
+        "fail_segment": "" if not failed or fail_ms != fail_ms else fail_segment(fail_ms),
         "plant_error": plant_error,
         "max_ip_rel_780_840": float(np.nanmax(rel[window])) if window.any() else nan,
         "max_ip_kA_780_840": float(np.nanmax(np.abs(ip_err[window]))) if window.any() else nan,
@@ -259,6 +266,19 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
     out["e_bar"] = float(np.mean(rels)) if survive_full and np.all(np.isfinite(rels)) else nan
     out.update(_step_penalty_metrics(rows))
     return out
+
+
+def _fail_kind(reason: str, failed: bool) -> str:
+    """破裂, 线圈超限:<name>, or plant_error. Empty when the episode survived."""
+    if not failed:
+        return ""
+    text = str(reason or "")
+    if text == "plant_error":
+        return "plant_error"
+    if text.startswith("coil_limit"):
+        name = text.split(":", 1)[-1] or "coil"
+        return f"线圈超限:{name}"
+    return "破裂"
 
 
 def _bias_gate_open_ms(rows, time_ms) -> float:
@@ -709,7 +729,7 @@ EPISODE_FIELDS = (
     "method", "train_seed", "ckpt", "split", "shot", "target_mode", "ip_scale",
     "ip_flat_kA", "shape_flat", "in_dist", "catch_up", "label", "apply_noise",
     "start_ms", "eval_seed", "max_steps", "steps", "survived", "survive_ramp",
-    "survive_full", "disrupt_ms", "disrupt_phase", "time_end_ms",
+    "survive_full", "disrupt_ms", "disrupt_phase", "fail_kind", "fail_segment", "time_end_ms",
     "mae_ip_rel", "mae_ip_kA", "rmse_ip_kA", "mae_rmin_mm", "mae_rmax_mm", "mae_kappa",
     "mae_ip_rel_ramp", "mae_ip_kA_ramp", "mae_rmin_mm_ramp", "mae_rmax_mm_ramp",
     "mae_kappa_ramp", "steps_ramp",
