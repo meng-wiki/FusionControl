@@ -53,21 +53,23 @@ class TestDinaRayConfig(unittest.TestCase):
         cfg = self._get_config(start_docker=False)
         self.assertEqual(list(cfg.train_shots), list(self.TRAIN_SHOTS))
         self.assertEqual(cfg.eval_shot, self.EVAL_SHOT)
-        # v6: 28 policy values, 51 critic values, 3 bias means, 4 absolute targets.
-        from projects.exl_50u.dina_control.obs_v6 import OBS_V6_DIM, OBS_V6_TOTAL
-        self.assertEqual(cfg.simulator.obs_version, "v6")
-        self.assertEqual(OBS_V6_DIM, 28)
-        self.assertEqual(OBS_V6_TOTAL, 86)
-        self.assertEqual(cfg.observation_dim, OBS_V6_TOTAL)
+        # v7: 28 policy values, 51 critic values, 3 bias means, 2 gate values, 4 targets.
+        from projects.exl_50u.dina_control.obs_v7 import OBS_V7_DIM, OBS_V7_TOTAL
+        self.assertEqual(cfg.simulator.obs_version, "v7")
+        self.assertEqual(OBS_V7_DIM, 28)
+        self.assertEqual(OBS_V7_TOTAL, 88)
+        self.assertEqual(cfg.observation_dim, OBS_V7_TOTAL)
         self.assertEqual(cfg.trainer.training.model.custom_model_config["policy_dim"], 28)
         self.assertEqual(
             cfg.trainer.training.model.custom_model_config["zero_policy_input_cols"],
             [25, 26, 27])
-        self.assertEqual(cfg.simulator.integral["channels"], ["ip", "kappa", "rmax"])
+        self.assertEqual(cfg.simulator.integral["channels"], ["ip", "rmin", "rmax"])
         self.assertIsNone(cfg.simulator.integral["leak"])
         self.assertEqual(cfg.simulator.integral["tau_ms"], 100.0)
         self.assertEqual(cfg.simulator.integral["clip"], 5.0)
         self.assertIn("bias_ema", cfg.simulator.critic_obs["blocks"])
+        self.assertIn("bias_gate", cfg.simulator.critic_obs["blocks"])
+        self.assertEqual(cfg.simulator.critic_obs["dims"]["bias_gate"], 2)
         self.assertEqual(cfg.trainer.training.model.custom_model, "dina_asymmetric_critic")
         self.assertEqual(list(cfg.trainer.training.model.fcnet_hiddens), [64, 64])
         self.assertFalse(cfg.trainer.training.model.vf_share_layers)
@@ -85,7 +87,7 @@ class TestDinaRayConfig(unittest.TestCase):
         env_config = cfg.trainer.evaluation.evaluation_config["env_config"]
         self.assertEqual(env_config["max_steps"], 500)
         self.assertEqual(env_config["start_ms_override"], 700)
-        self.assertEqual(env_config["observation_dim"], OBS_V6_TOTAL)
+        self.assertEqual(env_config["observation_dim"], OBS_V7_TOTAL)
         self.assertTrue(cfg.simulator.apply_obs_noise)
         self.assertEqual(cfg.trainer.evaluation.evaluation_config["env_config"]["shot"],
                          self.EVAL_SHOT)
@@ -113,14 +115,13 @@ class TestDinaRayConfig(unittest.TestCase):
         self.assertEqual(cfg.trainer.training.gamma, 0.995)
         self.assertEqual(cfg.trainer.training.lambda_, 0.97)
         self.assertEqual(cfg.trainer.training.lr, 3e-4)
-        from projects.exl_50u.dina_control.default_ray import LR_SCHEDULE, scheduled_lr
-        self.assertEqual(
-            [list(item) for item in cfg.trainer.training.lr_schedule],
-            [[int(step), float(value)] for step, value in LR_SCHEDULE])
-        self.assertAlmostEqual(scheduled_lr(200_000), 3e-4)
-        self.assertAlmostEqual(scheduled_lr(260_000), 2e-4)
-        self.assertAlmostEqual(scheduled_lr(320_000), 1e-4)
-        self.assertAlmostEqual(scheduled_lr(600_000), 3e-5)
+        self.assertNotIn("lr_schedule", cfg.trainer.training.to_dict())
+        from projects.exl_50u.dina_control.default_ray import lr_for_step
+        self.assertAlmostEqual(lr_for_step(310_000, None), 3e-4)
+        self.assertAlmostEqual(lr_for_step(310_000, 250_000), 2e-4)
+        self.assertAlmostEqual(lr_for_step(370_000, 250_000), 1e-4)
+        self.assertAlmostEqual(lr_for_step(600_000, 250_000), 3e-5)
+        self.assertAlmostEqual(lr_for_step(600_000, 500_000), 1.333333e-4, places=6)
         self.assertTrue(cfg.trainer.framework.torch_skip_nan_gradients)
         self.assertEqual(cfg.simulator.reward_scale, 0.005)
         self.assertEqual(list(cfg.simulator.terminal_schedule), [-600.0, -3000.0])

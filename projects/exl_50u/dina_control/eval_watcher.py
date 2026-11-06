@@ -32,7 +32,7 @@ HISTORY_FIELDS = (
     "mae_ip_kA", "mae_rmin_mm", "mae_rmax_mm", "mae_kappa",
     "n_plant_error",
     "bias_ip_flat_kA", "bias_rmin_flat_mm", "bias_rmax_flat_mm", "bias_kappa_flat",
-    "z_ip", "z_rmin", "z_rmax", "z_kappa", "n_z_cap",
+    "z_ip", "z_rmin", "z_rmax", "z_kappa", "n_z_cap", "bias_gate_open_ms",
     *(f"bias_ip_{start}" for start in (660, 720)),
     *(f"bias_rmax_{start}" for start in (660, 720)),
     *(f"kappa_flat_{start}" for start in STARTS),
@@ -89,7 +89,7 @@ def _mean(rows, key) -> float:
 
 def _z_at_cap(row: dict, clip: float = 5.0) -> bool:
     """True when any recorded integral sits on the v6 rail."""
-    for key in ("z_ip", "z_kappa", "z_rmax"):
+    for key in ("z_ip", "z_rmin", "z_rmax", "z_kappa"):
         try:
             value = float(row.get(key))
         except (TypeError, ValueError):
@@ -126,6 +126,7 @@ def _fast_summary(rows: list[dict]) -> dict:
         "z_rmin": _mean(rows, "z_rmin"),
         "z_rmax": _mean(rows, "z_rmax"),
         "z_kappa": _mean(rows, "z_kappa"),
+        "bias_gate_open_ms": _mean(rows, "bias_gate_open_ms"),
         "n_z_cap": sum(1 for row in rows if _z_at_cap(row)),
     }
     for start in STARTS:

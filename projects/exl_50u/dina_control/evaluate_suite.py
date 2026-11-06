@@ -155,7 +155,9 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
             "max_ip_rel_780_840": nan, "cs_v_mean_ramp": nan,
             "bias_ip_flat_kA": nan, "bias_rmin_flat_mm": nan, "bias_rmax_flat_mm": nan,
             "bias_kappa_flat": nan,
-            "z_ip": nan, "z_rmin": nan, "z_rmax": nan, "z_kappa": nan, "plant_error": 0,
+            "z_ip": nan, "z_rmin": nan, "z_rmax": nan, "z_kappa": nan,
+            "bias_gate_open_ms": nan, "disrupt_bias_gate": nan, "disrupt_bias_m": "",
+            "plant_error": 0,
         }
         for prefix in ("ramp", "flat"):
             empty.update(_phase_metrics(prefix, np.zeros(0, dtype=bool), *(np.zeros(0),) * 2,
@@ -235,6 +237,9 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
         "z_rmin": _finite(rows[-1].get("z_rmin")),
         "z_rmax": _finite(rows[-1].get("z_rmax")),
         "z_kappa": _finite(rows[-1].get("z_kappa")),
+        "bias_gate_open_ms": _bias_gate_open_ms(rows, time_ms),
+        "disrupt_bias_gate": _finite(rows[int(np.argmax(failure))].get("bias_gate")) if failed else nan,
+        "disrupt_bias_m": str(rows[int(np.argmax(failure))].get("bias_m") or "") if failed else "",
         "plant_error": plant_error,
         "max_ip_rel_780_840": float(np.nanmax(rel[window])) if window.any() else nan,
         "max_ip_kA_780_840": float(np.nanmax(np.abs(ip_err[window]))) if window.any() else nan,
@@ -254,6 +259,18 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
     out["e_bar"] = float(np.mean(rels)) if survive_full and np.all(np.isfinite(rels)) else nan
     out.update(_step_penalty_metrics(rows))
     return out
+
+
+def _bias_gate_open_ms(rows, time_ms) -> float:
+    """First millisecond at which the shared flat-top gate is open."""
+    for row, stamp in zip(rows, time_ms):
+        try:
+            gate = float(row.get("bias_gate"))
+        except (TypeError, ValueError):
+            continue
+        if gate >= 0.5 and stamp == stamp:
+            return float(stamp)
+    return float("nan")
 
 
 def _relative_means(ip, ip_ref, shape, shape_ref, mask) -> list[float]:
@@ -447,6 +464,11 @@ def _roll_episode(simulator, action_fn, max_steps: int) -> list[dict]:
         row["z_rmin"] = named.get("rmin", float("nan"))
         row["z_kappa"] = named.get("kappa", float("nan"))
         row["z_rmax"] = named.get("rmax", float("nan"))
+        row["bias_gate"] = _finite(info.get("bias_gate"), float("nan"))
+        means = list(info.get("bias_m") or [])
+        row["bias_m"] = ",".join(
+            f"{float(value):.6g}" for value in means[:3]
+        ) if means else ""
         for key, index in zip(_VOLT_KEYS, pair_index):
             row[key] = float(volts[index]) if volts.size > index else float("nan")
         coils = np.asarray(info.get("I_PF", np.zeros(12)), dtype=float).ravel()
@@ -699,6 +721,7 @@ EPISODE_FIELDS = (
     "p_dv_mean", "p_coil_mean", "failure_reason", "coil_limit", "plant_error",
     "bias_ip_flat_kA", "bias_rmin_flat_mm", "bias_rmax_flat_mm", "bias_kappa_flat",
     "z_ip", "z_rmin", "z_rmax", "z_kappa",
+    "bias_gate_open_ms", "disrupt_bias_gate", "disrupt_bias_m",
     "dv_gt1_frac", "dv_mean", "dv_p95", "ipf_peak", "group",
 )
 

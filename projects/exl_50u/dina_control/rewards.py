@@ -30,14 +30,18 @@ TERMINAL_PENALTY = float(TERMINAL_SCHEDULE[1])
 REWARD_SCALE = 100.0
 REWARD_FLOOR = -20.0
 SURVIVAL_BONUS = 25.0
-# Flat-top sustained-bias penalty. Three channels, each capped at 2 scales,
-# times 4, so the step deduction is at most 24. Applied before the -20 floor.
+# Flat-top sustained-bias penalty. One shared gate, three channels, each
+# capped at 2 scales, times 2, so the step deduction is at most 12. Applied
+# before the -20 floor. The gate is shut until the flat-top has held 30 ms
+# and the episode is at least 100 ms old; outside it the means are cleared.
 BIAS_CHANNELS = ("ip", "rmax", "kappa")
 BIAS_SOURCE_INDEX = (0, 2, 3)
 BIAS_TAU_MS = 100.0
-BIAS_COEFF = 4.0
+BIAS_COEFF = 2.0
 BIAS_CAP = 2.0
 BIAS_DREF = 0.5
+BIAS_FLAT_HOLD_MS = 30.0
+BIAS_MIN_ELAPSED_MS = 100.0
 _EPS = 1e-10
 
 
@@ -154,17 +158,21 @@ def compute_tracking_reward(measurement, target) -> float:
     return float(_smooth_max(parts, REWARD_WEIGHTS, alpha=-1.0) * REWARD_SCALE)
 
 
-def bias_penalty(means, active) -> float:
-    """``4 * Σ h_k * min(|m_k|, 2)``. One channel at |m|≥2 deducts 8."""
+def bias_penalty(means, gate=1.0) -> float:
+    """``2 * G * Σ min(|m_k|, 2)``. Three channels at the cap deduct 12."""
+    try:
+        opened = float(gate) >= 0.5
+    except (TypeError, ValueError):
+        opened = False
+    if not opened:
+        return 0.0
     total = 0.0
     values = list(means)
-    gates = list(active)
     for index in range(3):
         value = float(values[index]) if index < len(values) else 0.0
-        gate = float(gates[index]) if index < len(gates) else 0.0
         if not math.isfinite(value):
             value = 0.0
-        total += (1.0 if gate >= 0.5 else 0.0) * min(abs(value), BIAS_CAP)
+        total += min(abs(value), BIAS_CAP)
     return float(BIAS_COEFF * total)
 
 
@@ -173,8 +181,10 @@ class BiasTracker:
 
     ``epsilon`` is (target − true measurement) / scale, with no delay and no
     noise. ``dref`` is the same 4-vector the policy sees (50 ms × target rate
-    / scale). A channel whose |dref| is above 0.5 does not add to the penalty,
-    but its mean still updates.
+    / scale). One gate covers all four channels: it opens only after every
+    |dref| has stayed ≤ 0.5 for 30 ms and the episode is at least 100 ms old.
+    Outside the gate the means are cleared, so a flat-top does not inherit
+    the ramp bias.
     """
 
     def __init__(self, err_scale, tau_ms: float = BIAS_TAU_MS, dt_ms: float = 1.0):
@@ -185,13 +195,22 @@ class BiasTracker:
         self.tau_ms = float(tau_ms)
         self.dt_ms = float(dt_ms)
         self.m = np.zeros(3, dtype=float)
-        self.active = np.ones(3, dtype=float)
+        self.gate = 0.0
+        self.flat_ms = 0.0
+        self.elapsed_ms = 0.0
         self.last_b = 0.0
 
     def reset(self) -> None:
         self.m[:] = 0.0
-        self.active[:] = 1.0
+        self.gate = 0.0
+        self.flat_ms = 0.0
+        self.elapsed_ms = 0.0
         self.last_b = 0.0
+
+    def _flat(self, rate: np.ndarray) -> bool:
+        if rate.size < 4 or not np.all(np.isfinite(rate[:4])):
+            return False
+        return bool(np.all(np.abs(rate[:4]) <= BIAS_DREF))
 
     def update(self, true_err, dref) -> tuple[np.ndarray, float]:
         error = np.asarray(true_err, dtype=float).ravel()
@@ -204,13 +223,22 @@ class BiasTracker:
             [float(error[index]) / float(self.scale[index]) for index in BIAS_SOURCE_INDEX],
             dtype=float,
         )
-        self.active = np.array(
-            [1.0 if abs(float(rate[index])) <= BIAS_DREF else 0.0 for index in BIAS_SOURCE_INDEX],
-            dtype=float,
+        self.elapsed_ms += self.dt_ms
+        if self._flat(rate):
+            self.flat_ms += self.dt_ms
+        else:
+            self.flat_ms = 0.0
+        opened = (
+            self.flat_ms >= BIAS_FLAT_HOLD_MS
+            and self.elapsed_ms >= BIAS_MIN_ELAPSED_MS
         )
-        alpha = self.dt_ms / self.tau_ms
-        self.m = self.m + alpha * (epsilon - self.m)
-        self.last_b = bias_penalty(self.m, self.active)
+        self.gate = 1.0 if opened else 0.0
+        if not opened:
+            self.m[:] = 0.0
+        else:
+            alpha = self.dt_ms / self.tau_ms
+            self.m = self.m + alpha * (epsilon - self.m)
+        self.last_b = bias_penalty(self.m, self.gate)
         return self.m.copy(), float(self.last_b)
 
 

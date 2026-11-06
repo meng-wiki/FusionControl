@@ -588,24 +588,117 @@ class TestRound6(unittest.TestCase):
         self.assertEqual(OBS_V6_TOTAL, 86)
 
     def test_bias_tracker_and_floor(self):
-        from projects.exl_50u.dina_control.rewards import (
-            BiasTracker, bias_penalty, combine_step_reward,
-        )
+        from projects.exl_50u.dina_control.rewards import combine_step_reward
 
-        tracker = BiasTracker([25.0, 0.020, 0.050, 0.1])
-        error = np.array([25.0, 0.0, 0.0, 0.0])
-        for _ in range(300):
-            mean, penalty = tracker.update(error, np.zeros(4))
-        self.assertAlmostEqual(float(mean[0]), 1.0 - (0.99 ** 300), places=6)
-        self.assertAlmostEqual(float(mean[0]), 0.95, delta=0.005)
-        self.assertAlmostEqual(penalty, 4.0 * float(mean[0]), places=6)
-        self.assertAlmostEqual(penalty, 3.8, delta=0.02)
-        self.assertEqual(bias_penalty([3.0, 0.0, 0.0], [1.0, 1.0, 1.0]), 8.0)
-        held = BiasTracker([25.0, 0.020, 0.050, 0.1])
-        _mean, quiet = held.update(error, np.array([0.6, 0.0, 0.0, 0.0]))
-        self.assertEqual(quiet, 0.0)
+        # The -20 floor is still applied before the +25 survival bonus.
         self.assertEqual(combine_step_reward(50.0, 0.0, 0.0, bias=30.0), 45.0)
         self.assertEqual(combine_step_reward(10.0, 0.0, 0.0, bias=40.0), 5.0)
+
+
+class TestRound7(unittest.TestCase):
+    def test_rmin_integral_ramps_clips_and_pf7_pauses_shape_only(self):
+        from projects.exl_50u.dina_control.obs_v5 import ErrorIntegrator as V5
+        from projects.exl_50u.dina_control.obs_v7 import ErrorIntegrator, compose_v7
+
+        self.assertEqual(V5().clip, 3.0)
+        integ = ErrorIntegrator()
+        error = np.array([0.0, 1.0, 0.0, 0.0])
+        quiet = np.zeros(4)
+        for _ in range(100):
+            integ.update(error, quiet, np.zeros(6), np.zeros(11))
+        np.testing.assert_allclose(integ.value(), [0.0, 1.0, 0.0], atol=1e-8)
+        for _ in range(400):
+            integ.update(error, quiet, np.zeros(6), np.zeros(11))
+        np.testing.assert_allclose(integ.value(), [0.0, 5.0, 0.0], atol=1e-6)
+        integ.update(error, quiet, np.zeros(6), np.zeros(11))
+        np.testing.assert_allclose(integ.value(), [0.0, 5.0, 0.0], atol=1e-6)
+        stacked = compose_v7(np.ones(4), np.zeros(4), np.zeros(6), np.zeros(11), [9, 9, 9])
+        np.testing.assert_allclose(stacked[25:28], [5.0, 5.0, 5.0], atol=1e-6)
+
+        pf7 = ErrorIntegrator()
+        coil = np.zeros(11)
+        coil[7] = 0.90
+        pf7.update(np.ones(4), quiet, np.zeros(6), coil)
+        np.testing.assert_allclose(pf7.value(), [0.01, 0.0, 0.0], atol=1e-8)
+
+    def test_run_meta_resolves_v5_v6_and_v7(self):
+        from projects.exl_50u.dina_control.obs_v5 import resolved_obs_version
+        from projects.exl_50u.dina_control.obs_v7 import OBS_V7_TOTAL
+
+        self.assertEqual(
+            resolved_obs_version({
+                "obs_version": "v5",
+                "integral": {"channels": ["ip", "rmin", "rmax"], "clip": 3.0},
+            }),
+            "v5",
+        )
+        self.assertEqual(
+            resolved_obs_version({
+                "obs_version": "v6",
+                "integral": {"channels": ["ip", "kappa", "rmax"], "clip": 5.0},
+            }),
+            "v6",
+        )
+        self.assertEqual(
+            resolved_obs_version({
+                "obs_version": "v7",
+                "integral": {"channels": ["ip", "rmin", "rmax"], "clip": 5.0},
+            }),
+            "v7",
+        )
+        self.assertEqual(resolved_obs_version({"obs_version": "v7"}), "v4")
+        self.assertEqual(OBS_V7_TOTAL, 88)
+
+    def test_bias_gate_opens_only_on_a_real_flat_top(self):
+        from projects.exl_50u.dina_control.rewards import BiasTracker, bias_penalty
+
+        scale = [25.0, 0.020, 0.050, 0.1]
+        error = np.array([25.0, 0.0, 0.0, 0.0])
+        moving = np.array([1.0, 1.0, 1.0, 1.0])
+        flat = np.zeros(4)
+
+        early = BiasTracker(scale)
+        for _ in range(99):
+            mean, penalty = early.update(error, flat)
+        self.assertEqual(early.elapsed_ms, 99.0)
+        self.assertEqual(early.gate, 0.0)
+        self.assertEqual(penalty, 0.0)
+        np.testing.assert_allclose(mean, 0.0)
+
+        held = BiasTracker(scale)
+        for _ in range(100):
+            held.update(error, moving)
+        for _ in range(29):
+            mean, penalty = held.update(error, flat)
+        self.assertEqual(held.flat_ms, 29.0)
+        self.assertEqual(held.gate, 0.0)
+        self.assertEqual(penalty, 0.0)
+        np.testing.assert_allclose(mean, 0.0)
+        held.update(error, flat)
+        self.assertEqual(held.flat_ms, 30.0)
+        self.assertEqual(held.gate, 1.0)
+        for _ in range(99):
+            mean, penalty = held.update(error, flat)
+        expected = 1.0 - (0.99 ** 100)
+        self.assertAlmostEqual(float(mean[0]), expected, places=6)
+        self.assertAlmostEqual(penalty, 2.0 * expected, delta=0.02)
+        self.assertAlmostEqual(penalty, 1.26, delta=0.02)
+        held.update(error, moving)
+        self.assertEqual(held.gate, 0.0)
+        self.assertEqual(held.last_b, 0.0)
+        np.testing.assert_allclose(held.m, 0.0)
+        self.assertEqual(bias_penalty([2.0, 2.0, 2.0], 1.0), 12.0)
+        self.assertEqual(bias_penalty([5.0, 5.0, 5.0], 1.0), 12.0)
+        self.assertEqual(bias_penalty([2.0, 2.0, 2.0], 0.0), 0.0)
+
+    def test_learning_rate_waits_for_l2(self):
+        from projects.exl_50u.dina_control.default_ray import lr_for_step
+
+        self.assertAlmostEqual(lr_for_step(400_000, None), 3e-4)
+        self.assertAlmostEqual(lr_for_step(310_000, 250_000), 2e-4)
+        self.assertAlmostEqual(lr_for_step(370_000, 250_000), 1e-4)
+        self.assertAlmostEqual(lr_for_step(600_000, 250_000), 3e-5)
+        self.assertAlmostEqual(lr_for_step(600_000, 500_000), 1.333333e-4, places=6)
 
 
 if __name__ == "__main__":

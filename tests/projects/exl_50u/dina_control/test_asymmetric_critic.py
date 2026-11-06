@@ -159,7 +159,7 @@ class TestPrivilegedBlockDoesNotChangeAction(unittest.TestCase):
         self.assertEqual(cfg.simulator.critic_obs["policy_dim"], 28)
         self.assertEqual(
             cfg.simulator.critic_obs["blocks"],
-            list(spec["blocks"]) + ["bias_ema", "target_abs"])
+            list(spec["blocks"]) + ["bias_ema", "bias_gate", "target_abs"])
         first = config_fingerprint(cfg)
         changed = dict(cfg.simulator.critic_obs)
         changed["vf_hiddens"] = [32, 32]

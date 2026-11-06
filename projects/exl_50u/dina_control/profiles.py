@@ -417,7 +417,9 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
     }
     if sim.get("integral"):
         payload["integral"] = sim.get("integral")
-        payload["obs_version"] = sim.get("obs_version", "v6")
+        payload["obs_version"] = sim.get("obs_version", "v7")
+    from .default_ray import LR_RULE
+    payload["lr_rule"] = dict(LR_RULE)
     schedule = ((trainer.get("training") or {}).get("lr_schedule"))
     if schedule:
         payload["lr_schedule"] = schedule
@@ -483,7 +485,7 @@ def apply_run_meta(cfg, run_dir) -> None:
     from .obs_v5 import resolved_obs_version
     version = resolved_obs_version(meta)
     cfg.simulator.obs_version = version
-    if version in ("v5", "v6"):
+    if version in ("v5", "v6", "v7"):
         cfg.simulator.integral = dict(meta.get("integral") or sim_meta.get("integral") or {})
     else:
         try:

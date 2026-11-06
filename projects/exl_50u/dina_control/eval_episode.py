@@ -96,7 +96,10 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
     version = resolved_obs_version(run_meta) if run_meta is not None else str(obs_version or "v1")
     blocks = obs_blocks or DEFAULT_BLOCKS
     if observation_dim is None or run_meta is not None:
-        if version == "v6":
+        if version == "v7":
+            from .obs_v7 import OBS_V7_TOTAL
+            observation_dim = OBS_V7_TOTAL
+        elif version == "v6":
             from .obs_v6 import OBS_V6_TOTAL
             observation_dim = OBS_V6_TOTAL
         elif version == "v5":
@@ -152,7 +155,7 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
     if run_meta is not None:
         sim_config["obs_version"] = version
         integral = run_meta.get("integral") or (run_meta.get("simulator") or {}).get("integral")
-        if version in ("v5", "v6") and integral:
+        if version in ("v5", "v6", "v7") and integral:
             sim_config["integral"] = dict(integral)
         else:
             sim_config.pop("integral", None)
@@ -168,6 +171,7 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
     flat_bias = []
     z_end = [float("nan")] * 4
     plant_error = 0
+    bias_open_ms = float("nan")
     try:
         obs, _info = simulator.reset()
         for _ in range(int(max_steps)):
@@ -215,6 +219,13 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
                     z_end = [
                         float(z_state[0]), float(z_state[1]), float(z_state[2]), float("nan"),
                     ]
+            if isinstance(info, dict):
+                try:
+                    gate = float(info.get("bias_gate"))
+                except (TypeError, ValueError):
+                    gate = float("nan")
+                if (gate >= 0.5 and time_ms is not None and not math.isfinite(bias_open_ms)):
+                    bias_open_ms = float(time_ms)
             if isinstance(info, dict) and str(info.get("failure_reason") or "") == "plant_error":
                 plant_error = 1
             if trace_out is not None:
@@ -260,6 +271,7 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
         "z_rmin": z_end[1],
         "z_rmax": z_end[2],
         "z_kappa": z_end[3],
+        "bias_gate_open_ms": bias_open_ms,
         "plant_error": int(plant_error),
         "obs_version": version,
     }

@@ -20,7 +20,7 @@ from .voltage_step import PENALTY_CAP
 PHASES = ("ramp", "flat")
 MODES = ("two_phase", "table")
 CHANNELS = ("ip", "rmin", "rmax", "kappa")
-INTEGRAL_CHANNELS = ("ip", "kappa", "rmax")
+INTEGRAL_CHANNELS = ("ip", "rmin", "rmax")
 INTEGRAL_CLIP = 5.0
 BIAS_CHANNELS = ("ip", "rmax", "kappa")
 
@@ -124,6 +124,12 @@ def note_step(episode) -> None:
         _add(data, "diag_bias_m_n", 1.0)
         for index, value in enumerate(means[:3]):
             _add(data, f"diag_bias_m_abs_{index}", abs(float(value)))
+    if _ok(info.get("bias_gate")):
+        _add(data, "diag_bias_gate_n", 1.0)
+        if float(info["bias_gate"]) >= 0.5:
+            _add(data, "diag_bias_gate_on", 1.0)
+            if "diag_bias_open_ms" not in data and _ok(info.get("time_ms")):
+                data["diag_bias_open_ms"] = float(info["time_ms"])
     reason = str(info.get("failure_reason") or "")
     try:
         data["diag_start_ms"] = int(float(info.get("start_ms")))
@@ -323,6 +329,8 @@ def _diag_row(result: dict, iteration: int, action_std: list[float]) -> dict:
         row[f"int_abs_mean_{name}"] = _ratio(result, f"diag_int_abs_{index}", "diag_int_n")
         row[f"int_cap_frac_{name}"] = _ratio(result, f"diag_int_cap_{index}", "diag_int_n")
     row["bias_pen_mean"] = _ratio(result, "diag_bias_pen_sum", "diag_bias_n")
+    row["bias_gate_frac"] = _ratio(result, "diag_bias_gate_on", "diag_bias_gate_n")
+    row["bias_first_open_ms"] = _metric(result, "diag_bias_open_ms")
     for index, name in enumerate(BIAS_CHANNELS):
         row[f"bias_m_abs_{name}"] = _ratio(result, f"diag_bias_m_abs_{index}", "diag_bias_m_n")
     for index in range(11):

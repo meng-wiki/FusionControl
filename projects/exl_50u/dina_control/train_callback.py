@@ -43,6 +43,8 @@ class DinaTrainCallback(RLlibCallback):
         self.gated = GatedState()
         self._hold_until = -1
         self._last_lifetime_steps = None
+        self.s2_steps = None
+        restore_s2(self, os.environ.get("DINA_CURRICULUM_FILE", "").strip())
         start = os.environ.get("DINA_CURRICULUM_START", "").strip()
         if start:
             self.curriculum.level = float(start)
@@ -121,6 +123,10 @@ class DinaTrainCallback(RLlibCallback):
             _push_curriculum(self, algorithm, result, iteration)
         except Exception as exc:
             print(f"curriculum update failed: {exc}", flush=True)
+        try:
+            _apply_curriculum_lr(algorithm, result, getattr(self, "s2_steps", None))
+        except Exception as exc:
+            print(f"learning-rate update failed: {exc}", flush=True)
         try:
             reason = _apply_stop(self, algorithm, result, iteration, eval_return)
         except Exception as exc:
@@ -337,6 +343,77 @@ def _apply_env_lr(algorithm) -> None:
     if policy is None:
         return
     apply_learning_rate_(policy, float(raw))
+
+
+def _sampled_steps(result: dict) -> int | None:
+    """Lifetime environment steps on a train result, if Ray recorded them."""
+    for key in ("num_env_steps_sampled_lifetime", "num_env_steps_sampled"):
+        raw = result.get(key)
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value) and value >= 0:
+            return int(value)
+    return None
+
+
+def restore_s2(callback, path: str) -> None:
+    """Keep the L2 entry step across a driver restart."""
+    callback.s2_steps = None
+    if not path or not Path(path).is_file():
+        return
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    raw = payload.get("s2_steps")
+    if raw in (None, ""):
+        return
+    try:
+        callback.s2_steps = int(raw)
+    except (TypeError, ValueError):
+        return
+
+
+def _note_s2(callback, result: dict, level: float) -> None:
+    """Record S2 the first iteration the curriculum reaches L2."""
+    if float(level) + 1e-9 < 1.0:
+        return
+    if getattr(callback, "s2_steps", None) is not None:
+        return
+    steps = _sampled_steps(result)
+    if steps is None:
+        return
+    callback.s2_steps = int(steps)
+    print(f"L2 entered at env step {callback.s2_steps}", flush=True)
+
+
+def _apply_curriculum_lr(algorithm, result: dict, s2) -> None:
+    """Hold 3e-4 until L2, then decay from the recorded S2.
+
+    A set ``DINA_LR`` wins and stays constant. Otherwise the value is written
+    onto the policy and every optimizer param group. RLlib has no lr_schedule
+    in this run, so nothing puts the constant config lr back.
+    """
+    if os.environ.get("DINA_LR", "").strip():
+        _apply_env_lr(algorithm)
+        return
+    from .default_ray import lr_for_step
+
+    steps = _sampled_steps(result)
+    lr = lr_for_step(0 if steps is None else steps, s2)
+    policy = algorithm.get_policy()
+    if policy is None:
+        return
+    previous = getattr(policy, "cur_lr", None)
+    apply_learning_rate_(policy, lr)
+    try:
+        changed = previous is None or abs(float(previous) - float(lr)) > 1e-12
+    except (TypeError, ValueError):
+        changed = True
+    if changed:
+        print(f"lr={float(lr):.6e} steps={steps} s2={s2}", flush=True)
 
 
 def _sync_weights(algorithm) -> None:
@@ -587,7 +664,11 @@ def _push_curriculum(callback, algorithm, result: dict, iteration: int) -> None:
         )
         if level > previous + 1e-9:
             callback._hold_until = int(iteration) + 10
-    extra = gated_state_payload(callback.gated) if mode == "gated" else None
+    _note_s2(callback, result, level)
+    extra = gated_state_payload(callback.gated) if mode == "gated" else {}
+    if getattr(callback, "s2_steps", None) is not None:
+        extra = dict(extra or {})
+        extra["s2_steps"] = int(callback.s2_steps)
     _broadcast_curriculum(algorithm, level, env_config, extra)
     dina = result.setdefault("dina", {})
     if isinstance(dina, dict):

@@ -42,9 +42,15 @@ def load_integral(path: Path | None = None) -> dict:
         payload = json.loads(source.read_text(encoding="utf-8"))
         stored = payload.get("integral") or {}
         channels = [str(item).lower() for item in (stored.get("channels") or [])]
-        # The shared file now records v6 (κ, clip 5). A v5 integrator keeps
-        # its own defaults unless the file is still an Ip/Rmin/Rmax record.
-        if not channels or channels == list(INTEGRAL_CHANNELS):
+        # The shared file now records v7 (same channels, clip 5). A v5
+        # integrator keeps clip 3 unless the file is still an Ip/Rmin/Rmax
+        # record at clip 3.
+        try:
+            stored_clip = None if stored.get("clip") is None else float(stored.get("clip"))
+        except (TypeError, ValueError):
+            stored_clip = None
+        clip_ok = stored_clip is None or abs(stored_clip - 3.0) < 1e-6
+        if (not channels or channels == list(INTEGRAL_CHANNELS)) and clip_ok:
             out.update(stored)
     out["channels"] = list(INTEGRAL_CHANNELS)
     out["leak"] = None
@@ -76,10 +82,11 @@ def integral_meta(spec: dict | None = None) -> dict:
 def resolved_obs_version(meta: dict | None) -> str:
     """Pick the observation from the recorded integral channels.
 
-    No integral block stays on the 25-d observation: ``obs_version`` v5 or v6
-    without that block is treated as v4 so a partial meta cannot widen the
-    policy. Channels containing ``rmin`` (clip 3) are v5. Channels containing
-    ``kappa`` are v6. An r5 checkpoint therefore still evaluates as v5.
+    No integral block stays on the 25-d observation: ``obs_version`` v5, v6 or
+    v7 without that block is treated as v4 so a partial meta cannot widen the
+    policy. ``ip/rmin/rmax`` at clip 3 is v5, ``ip/kappa/rmax`` at clip 5 is
+    v6, and ``ip/rmin/rmax`` at clip 5 is v7. An r5 or r6 checkpoint therefore
+    still evaluates as its own version.
     """
     meta = dict(meta or {})
     sim = meta.get("simulator") if isinstance(meta.get("simulator"), dict) else {}
@@ -88,14 +95,24 @@ def resolved_obs_version(meta: dict | None) -> str:
         integral = sim.get("integral")
     version = str(meta.get("obs_version") or sim.get("obs_version") or "v1").lower()
     if not isinstance(integral, dict) or not integral:
-        return "v4" if version in ("v5", "v6") else version
+        return "v4" if version in ("v5", "v6", "v7") else version
     channels = [str(item).lower() for item in (integral.get("channels") or [])]
+    try:
+        clip = None if integral.get("clip") is None else float(integral.get("clip"))
+    except (TypeError, ValueError):
+        clip = None
     if "kappa" in channels:
         return "v6"
-    if "rmin" in channels or version in ("v4", "v5"):
+    if "rmin" in channels:
+        if clip is not None and clip >= 4.5:
+            return "v7"
         return "v5"
+    if version == "v7":
+        return "v7"
     if version == "v6":
         return "v6"
+    if version in ("v4", "v5"):
+        return "v5"
     return version
 
 
