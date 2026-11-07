@@ -418,12 +418,22 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
     if sim.get("integral"):
         payload["integral"] = sim.get("integral")
         payload["obs_version"] = sim.get("obs_version", "v7")
+    from .curriculum import LEVELS
     from .default_ray import LR_RULE
     payload["lr_rule"] = dict(LR_RULE)
+    payload["curriculum"] = {
+        str(spec["name"]): {
+            "level": float(spec["level"]),
+            **(
+                {"horizon_end_ms": int(spec["horizon_end_ms"])}
+                if spec.get("horizon_end_ms") is not None else {}
+            ),
+        }
+        for spec in LEVELS
+    }
     schedule = ((trainer.get("training") or {}).get("lr_schedule"))
     if schedule:
         payload["lr_schedule"] = schedule
-    from .curriculum import LEVELS
     from .start_bias import ORIGIN_MS, ORIGIN_SHOT, START_OFFSET_V, start_bias_volts
     try:
         volts = [float(v) for v in start_bias_volts(ORIGIN_SHOT, ORIGIN_MS)]

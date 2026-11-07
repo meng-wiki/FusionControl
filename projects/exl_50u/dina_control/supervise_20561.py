@@ -1,4 +1,4 @@
-"""Read-only supervisor for the 20561 round-9 run.
+"""Read-only supervisor for the 20561 round-10 run.
 
 Every 30 minutes it checks that training is alive and that progress is moving,
 then appends one line to ``<root>/monitor.log``. It never restarts training,
@@ -15,12 +15,12 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r9-results")
+ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r10-results")
 NOTIFY_REPO = Path("/home/nkuai/data/workarea/fc-notify-20561")
 NOTIFY_REMOTE = "git@github.com:meng-wiki/FusionControl.git"
-TRAIN_SESSION = "dina-20561-r9-train"
-EVAL_SESSION = "dina-20561-r9-eval"
-RUN_TAG = "p20561r9"
+TRAIN_SESSION = "dina-20561-r10-train"
+EVAL_SESSION = "dina-20561-r10-eval"
+RUN_TAG = "p20561r10"
 # Section 6 of the round-9 plan. These are read-only notes, not stop rules.
 EARLY_DISRUPT_LIMIT = 0.05
 L1_MAX_STEPS = 100_000
@@ -153,7 +153,7 @@ def send_mail(kind: str, body: str, state: dict, state_path: Path) -> None:
     note.parent.mkdir(parents=True, exist_ok=True)
     note.write_text(body.rstrip() + "\n", encoding="utf-8")
     subprocess.check_call(["git", "add", "notify/latest.md"], cwd=NOTIFY_REPO)
-    title = f"20561 方案第 9 轮：{kind}"
+    title = f"20561 方案第 10 轮：{kind}"
     first = next((line.strip() for line in body.splitlines() if line.strip()), kind)
     subprocess.check_call(
         ["git", "-c", "user.name=Cursor Agent", "-c", "user.email=cursoragent@cursor.com",
@@ -308,6 +308,10 @@ def _snapshot(root: Path, run_dir: Path | None) -> dict:
         "off_hi": _mean(recent, "fail_rate_off_hi"),
         "train_alive": _train_shot_alive(run_dir),
         "origin_note": _origin_note(run_dir),
+        "gate_fail": _num(last, "lr_decay_gate_fail") if last else float("nan"),
+        "fail_ms_p50": _num(last, "fail_ms_p50") if last else float("nan"),
+        "val_fail_span": _latest_fail_span(run_dir, "val.csv"),
+        "train_fail_span": _latest_fail_span(run_dir, "val_train_shot.csv"),
     }
 
 
@@ -454,6 +458,61 @@ def plateau_status(run_dir: Path | None, diag_rows: list[dict] | None = None) ->
     return ""
 
 
+def _survived_row(row: dict) -> bool:
+    try:
+        return int(float(row.get("survive_full") or 0)) == 1
+    except (TypeError, ValueError):
+        return False
+
+
+def _fail_span(rows: list[dict]) -> str:
+    """Failure-time range for one fast-eval batch. Alive batches say so."""
+    if not rows:
+        return ""
+    alive = 0
+    times = []
+    for row in rows:
+        if _survived_row(row):
+            alive += 1
+            continue
+        try:
+            ms = float(row.get("disrupt_ms"))
+        except (TypeError, ValueError):
+            ms = float("nan")
+        if ms == ms:
+            times.append(ms)
+    if alive == len(rows):
+        return f"活满 {alive}/{len(rows)}"
+    if not times:
+        return f"失败时刻缺失，存活 {alive}/{len(rows)}"
+    lo, hi = min(times), max(times)
+    if abs(lo - hi) < 0.05:
+        clock = f"{lo:.0f} ms"
+    else:
+        clock = f"{lo:.0f}–{hi:.0f} ms"
+    return f"{clock}，存活 {alive}/{len(rows)}"
+
+
+def _latest_eval_dir(run_dir: Path | None) -> Path | None:
+    if run_dir is None:
+        return None
+    history = _read_csv(run_dir / "eval_node" / "val_history.csv")
+    if not history:
+        return None
+    name = Path(str(history[-1].get("checkpoint") or "")).name
+    if not name:
+        return None
+    path = run_dir / "eval_node" / name
+    return path if path.is_dir() else None
+
+
+def _latest_fail_span(run_dir: Path | None, filename: str) -> str:
+    folder = _latest_eval_dir(run_dir)
+    if folder is None:
+        return ""
+    return _fail_span(_read_csv(folder / filename))
+
+
 def _row_segment(row: dict) -> str:
     segment = str(row.get("fail_segment") or "")
     if segment:
@@ -539,34 +598,45 @@ def _e3_detail(run_dir: Path | None) -> str:
             latest = val
     if latest is None:
         return ""
-    lines = []
-    for row in _read_csv(latest):
-        try:
-            survived = int(float(row.get("survive_full") or 0))
-        except (TypeError, ValueError):
-            survived = 0
-        if survived:
-            continue
-        kind = str(row.get("fail_kind") or "")
-        if not kind:
-            reason = str(row.get("failure_reason") or "")
-            if reason.startswith("coil_limit"):
-                kind = "线圈超限:" + reason.split(":", 1)[-1]
-            elif reason == "plant_error":
-                kind = "plant_error"
-            else:
-                kind = "破裂"
-        lines.append(
-            f"失败种子 {row.get('eval_seed', '')}，起点 {row.get('start_ms', '')}，"
-            f"{_row_segment(row) or '未知段'}，{kind} {row.get('disrupt_ms', '')} ms，"
-            f"门 G={row.get('disrupt_bias_gate', '')}，m={row.get('disrupt_bias_m', '')}，"
-            f"z=({row.get('z_ip', '')},{row.get('z_rmin', '')},{row.get('z_rmax', '')})"
-        )
+    val_rows = _read_csv(latest)
+    train_rows = _read_csv(latest.parent / "val_train_shot.csv")
+
+    def _lines(rows, shot: str) -> list[str]:
+        found = []
+        for row in rows:
+            if _survived_row(row):
+                continue
+            kind = str(row.get("fail_kind") or "")
+            if not kind:
+                reason = str(row.get("failure_reason") or "")
+                if reason.startswith("coil_limit"):
+                    kind = "线圈超限:" + reason.split(":", 1)[-1]
+                elif reason == "plant_error":
+                    kind = "plant_error"
+                else:
+                    kind = "破裂"
+            found.append(
+                f"{shot} 失败种子 {row.get('eval_seed', '')}，起点 {row.get('start_ms', '')}，"
+                f"{_row_segment(row) or '未知段'}，{kind} {row.get('disrupt_ms', '')} ms，"
+                f"门 G={row.get('disrupt_bias_gate', '')}，m={row.get('disrupt_bias_m', '')}，"
+                f"z=({row.get('z_ip', '')},{row.get('z_rmin', '')},{row.get('z_rmax', '')})"
+            )
+        return found
+
+    lines = _lines(val_rows, "14795")
+    train_lines = _lines(train_rows, "14488")
     control = _train_shot_alive(run_dir, latest_iter if latest_iter >= 0 else None)
-    head = f"E3 时 14488 对照存活：{control or '还没有'}"
-    if not lines:
-        return head
-    return head + "\nE3 失败回合：\n" + "\n".join(lines)
+    head = "\n".join([
+        f"E3 时 14488 对照存活：{control or '还没有'}",
+        f"E3 时 14795 失败时刻：{_fail_span(val_rows) or '还没有'}",
+        f"E3 时 14488 对照失败时刻：{_fail_span(train_rows) or '还没有'}",
+    ])
+    parts = [head]
+    if lines:
+        parts.append("E3 失败回合：\n" + "\n".join(lines))
+    if train_lines:
+        parts.append("E3 14488 对照失败回合：\n" + "\n".join(train_lines))
+    return "\n".join(parts)
 
 
 def _late_entry(run_dir: Path | None, steps: float, level: float, limit: int, name: str) -> str:
@@ -778,6 +848,10 @@ def _line(snap: dict, alive: bool, progress_age_s: float | None) -> str:
         f"off_pf20={_fmt(snap['off_pf'], 3)}",
         f"off_fail20={_fmt(snap['off_lo'], 3)}/{_fmt(snap['off_hi'], 3)}",
         f"train_shot_alive={snap['train_alive']}",
+        f"gate_fail20={_fmt(snap.get('gate_fail', float('nan')), 3)}",
+        f"fail_ms_p50={_fmt(snap.get('fail_ms_p50', float('nan')), 0)}",
+        f"fail_ms_14795={snap.get('val_fail_span') or '-'}",
+        f"fail_ms_14488={snap.get('train_fail_span') or '-'}",
     ])
 
 
@@ -802,6 +876,10 @@ def _mail_body(kind: str, snap: dict, run_dir: Path | None, extra: str = "") -> 
         f"起点偏移 |δ| CS/PF1-2（20 轮）{_fmt(snap['off_cs'], 3)}/{_fmt(snap['off_pf'], 3)}，"
         f"分档未存活 {_fmt(snap['off_lo'], 3)}/{_fmt(snap['off_hi'], 3)}",
         f"14488 对照存活：{snap.get('train_alive') or '还没有'}",
+        f"20 轮未存活门：{_fmt(snap.get('gate_fail', float('nan')), 3)}，"
+        f"失败时刻中位数 {_fmt(snap.get('fail_ms_p50', float('nan')), 0)} ms",
+        f"14795 失败时刻：{snap.get('val_fail_span') or '还没有'}",
+        f"14488 对照失败时刻：{snap.get('train_fail_span') or '还没有'}",
         extra,
         f"运行目录：{run}",
         "图：",

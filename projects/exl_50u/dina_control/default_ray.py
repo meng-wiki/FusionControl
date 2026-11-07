@@ -176,43 +176,67 @@ def _start_ms_from_env():
     return [int(part) for part in raw.split(",") if part.strip()]
 
 
-# Learning rate stays at the base until D = min(S2, S1.5 + 40_000).
-# RLlib's fixed lr_schedule cannot follow that, so the training callback
-# writes the optimizer directly. S1.5 / S2 are the env-step counts at entry.
+# Learning rate stays at 3e-4 until D = min(S2, D_fail).
+# D_fail is the first L1.5 iteration whose env step is at least S1.5 + 40_000
+# and whose 20-iteration unfinished rate is at most 0.30. RLlib's fixed
+# lr_schedule cannot follow that, so the training callback writes the optimizer.
+# S1.5 / S2 are the env-step counts at entry. A later rise does not clear D_fail.
 LR_BASE = 3.0e-4
 LR_MID = 1.0e-4
 LR_END = 3.0e-5
 LR_S15_DELAY = 40_000
 LR_RAMP1_STEPS = 120_000
 LR_END_STEP = 600_000
+LR_FAIL_GATE = 0.30
 LR_RULE = {
     "base": LR_BASE,
-    "origin": "min(s2, s15+40000)",
+    "origin": "min(s2, first step in L1.5 with steps>=s15+40000 and fail<=0.30)",
     "s15_delay": LR_S15_DELAY,
     "ramp1_steps": LR_RAMP1_STEPS,
     "mid": LR_MID,
     "end_step": LR_END_STEP,
     "end": LR_END,
+    "fail_gate": LR_FAIL_GATE,
 }
 
 
-def lr_decay_start(s15, s2, delay=LR_S15_DELAY):
-    """D = min(S2, S1.5 + delay). None until either event has happened."""
-    candidates = []
-    if s2 is not None:
-        try:
-            candidates.append(float(s2))
-        except (TypeError, ValueError):
-            pass
-    if s15 is not None:
-        try:
-            candidates.append(float(s15) + float(delay))
-        except (TypeError, ValueError):
-            pass
-    finite = [value for value in candidates if value == value]
-    if not finite:
+def _finite_mark(raw):
+    if raw is None or raw == "":
         return None
-    return min(finite)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if value != value:
+        return None
+    return value
+
+
+def lr_decay_start(s15, s2, fail_ok_step=None, delay=LR_S15_DELAY):
+    """D = min(S2, fail_ok_step). None until one of those steps exists.
+
+    ``fail_ok_step`` is the first step whose 20-round unfinished rate is at
+    most 0.30. A step earlier than S1.5 + ``delay`` is lifted to that boundary,
+    because decay also waits until ``env_steps >= S1.5 + 40_000``. The caller
+    keeps the step once it is chosen; this function does not look at a later rate.
+    """
+    candidates = []
+    entered_l2 = _finite_mark(s2)
+    if entered_l2 is not None:
+        candidates.append(entered_l2)
+    ok = _finite_mark(fail_ok_step)
+    if ok is not None:
+        entered = _finite_mark(s15)
+        wait = _finite_mark(delay)
+        if entered is not None and wait is not None:
+            ok = max(ok, entered + wait)
+        candidates.append(ok)
+    if not candidates:
+        return None
+    value = min(candidates)
+    if value == int(value):
+        return int(value)
+    return value
 
 
 def lr_for_step(step, d=None, *, base=LR_BASE, mid=LR_MID, end=LR_END,

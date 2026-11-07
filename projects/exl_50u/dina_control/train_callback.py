@@ -46,6 +46,13 @@ class DinaTrainCallback(RLlibCallback):
         self.s15_steps = None
         self.s2_steps = None
         self.lr_decay_start = None
+        self.lr_decay_fail_ok_step = None
+        self.fail_rate_window = []
+        self.fail_ms_iters = []
+        self._fail_ms_hist = []
+        self._fail_ms_seen = False
+        self.lr_decay_gate_fail = float("nan")
+        self.fail_ms_p50 = float("nan")
         restore_lr_marks(self, os.environ.get("DINA_CURRICULUM_FILE", "").strip())
         start = os.environ.get("DINA_CURRICULUM_START", "").strip()
         if start:
@@ -371,9 +378,10 @@ def _mark_from(payload: dict, key: str):
 
 
 def restore_lr_marks(callback, path: str) -> None:
-    """Keep S1.5, S2 and D across a driver restart."""
+    """Keep S1.5, S2, the fail-rate gate step and D across a driver restart."""
     callback.s15_steps = None
     callback.s2_steps = None
+    callback.lr_decay_fail_ok_step = None
     callback.lr_decay_start = None
     if not path or not Path(path).is_file():
         return
@@ -383,8 +391,10 @@ def restore_lr_marks(callback, path: str) -> None:
         return
     callback.s15_steps = _mark_from(payload, "s15_steps")
     callback.s2_steps = _mark_from(payload, "s2_steps")
+    callback.lr_decay_fail_ok_step = _mark_from(payload, "lr_decay_fail_ok_step")
     from .default_ray import lr_decay_start
-    callback.lr_decay_start = lr_decay_start(callback.s15_steps, callback.s2_steps)
+    callback.lr_decay_start = lr_decay_start(
+        callback.s15_steps, callback.s2_steps, callback.lr_decay_fail_ok_step)
 
 
 def restore_s2(callback, path: str) -> None:
@@ -418,11 +428,91 @@ def _note_s2(callback, result: dict, level: float) -> None:
 def _refresh_decay_start(callback) -> None:
     from .default_ray import lr_decay_start
     callback.lr_decay_start = lr_decay_start(
-        getattr(callback, "s15_steps", None), getattr(callback, "s2_steps", None))
+        getattr(callback, "s15_steps", None),
+        getattr(callback, "s2_steps", None),
+        getattr(callback, "lr_decay_fail_ok_step", None),
+    )
+
+
+def consider_lr_decay(s15, s2, fail_ok_step, steps, level, fail_window):
+    """Return ``(fail_ok_step, D)``. A locked fail-ok step is not cleared.
+
+    D_fail is the first L1.5 step at or after S1.5 + 40_000 whose last 20
+    unfinished rates average at most 0.30. Fewer than 20 rates cannot open it.
+    ``fail_window`` is oldest-first and already includes this iteration.
+    """
+    from .default_ray import LR_FAIL_GATE, LR_S15_DELAY, lr_decay_start
+
+    locked = fail_ok_step
+    entered = None if s15 is None else _finite_step(s15)
+    now = None if steps is None else _finite_step(steps)
+    in_l15 = 0.75 - 1e-9 <= float(level) < 1.0 - 1e-9
+    if locked is None and entered is not None and now is not None and in_l15:
+        window = [float(value) for value in list(fail_window or []) if _finite_step(value) is not None]
+        if now >= entered + float(LR_S15_DELAY) and len(window) >= 20:
+            gate = sum(window[-20:]) / 20.0
+            if gate <= float(LR_FAIL_GATE):
+                locked = int(now) if now == int(now) else now
+    return locked, lr_decay_start(s15, s2, locked)
+
+
+def _finite_step(raw):
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if value != value:
+        return None
+    return value
+
+
+def _record_fail_window(callback, result: dict) -> float:
+    """20-iteration mean of diag fail_rate. NaN until 20 finite iterations exist."""
+    fail = _fail_fraction(result)
+    window = getattr(callback, "fail_rate_window", None)
+    if window is None:
+        window = []
+        callback.fail_rate_window = window
+    if math.isfinite(fail):
+        window.append(float(fail))
+        if len(window) > 20:
+            del window[:-20]
+    if len(window) < 20:
+        gate = float("nan")
+    else:
+        gate = sum(window) / 20.0
+    callback.lr_decay_gate_fail = gate
+    return gate
+
+
+def _record_fail_ms(callback, result: dict) -> float:
+    """Median failure time over the failed episodes of the last 20 iterations."""
+    from .diagnostics import fail_ms_p50, fail_times_from_result, new_fail_times
+
+    current = fail_times_from_result(result)
+    if not getattr(callback, "_fail_ms_seen", False):
+        # The first look can already be Ray's smoothing window. Do not treat
+        # that whole window as one iteration.
+        callback._fail_ms_hist = list(current)
+        callback._fail_ms_seen = True
+        fresh = []
+    else:
+        fresh = new_fail_times(getattr(callback, "_fail_ms_hist", []), current)
+        callback._fail_ms_hist = list(current)
+    window = getattr(callback, "fail_ms_iters", None)
+    if window is None:
+        window = []
+        callback.fail_ms_iters = window
+    window.append(fresh)
+    if len(window) > 20:
+        del window[:-20]
+    value = fail_ms_p50(window) if len(window) >= 20 else float("nan")
+    callback.fail_ms_p50 = value
+    return value
 
 
 def _apply_curriculum_lr(algorithm, result: dict, decay_start) -> None:
-    """Hold 3e-4 until D, then decay. D is min(S2, S1.5 + 40_000).
+    """Hold 3e-4 until D, then decay. D is min(S2, the L1.5 fail-rate gate).
 
     A set ``DINA_LR`` wins and stays constant. Otherwise the value is written
     onto the policy and every optimizer param group. RLlib has no lr_schedule
@@ -698,11 +788,26 @@ def _push_curriculum(callback, algorithm, result: dict, iteration: int) -> None:
             callback._hold_until = int(iteration) + 10
     _note_s15(callback, result, level)
     _note_s2(callback, result, level)
-    _refresh_decay_start(callback)
+    _record_fail_window(callback, result)
+    _record_fail_ms(callback, result)
+    locked, decay = consider_lr_decay(
+        getattr(callback, "s15_steps", None),
+        getattr(callback, "s2_steps", None),
+        getattr(callback, "lr_decay_fail_ok_step", None),
+        _sampled_steps(result),
+        level,
+        getattr(callback, "fail_rate_window", []),
+    )
+    if locked is not None and getattr(callback, "lr_decay_fail_ok_step", None) is None:
+        gate = getattr(callback, "lr_decay_gate_fail", float("nan"))
+        print(f"lr decay fail gate met at env step {locked} fail20={gate}", flush=True)
+    callback.lr_decay_fail_ok_step = locked
+    callback.lr_decay_start = decay
     extra = gated_state_payload(callback.gated) if mode == "gated" else {}
     extra = dict(extra or {})
     extra["s15_steps"] = getattr(callback, "s15_steps", None)
     extra["s2_steps"] = getattr(callback, "s2_steps", None)
+    extra["lr_decay_fail_ok_step"] = getattr(callback, "lr_decay_fail_ok_step", None)
     extra["lr_decay_start"] = getattr(callback, "lr_decay_start", None)
     _broadcast_curriculum(algorithm, level, env_config, extra)
     dina = result.setdefault("dina", {})
@@ -715,6 +820,8 @@ def _push_curriculum(callback, algorithm, result: dict, iteration: int) -> None:
                 dina[f"err_ip_{phase}_two_phase"] = _mean_metric(result, f"err_ip_{phase}_two_phase")
         dina["curriculum_forced"] = int(callback.curriculum.forced)
         dina["fail_frac"] = _fail_fraction(result)
+        dina["lr_decay_gate_fail"] = float(getattr(callback, "lr_decay_gate_fail", float("nan")))
+        dina["fail_ms_p50"] = float(getattr(callback, "fail_ms_p50", float("nan")))
         dina["early_frac"] = early_fraction_from_result(result)
         dina["early_frac_fresh"] = _mean_metric(result, "early_fresh")
         dina["disrupted_fresh"] = _mean_metric(result, "disrupted_fresh")

@@ -16,9 +16,9 @@ class CurriculumState:
 
 def horizon_for(level: float, base: int = 200, full: int = 540,
                 start_ms: int | None = None) -> int:
-    """Steps for ``level``. L0 is 200. L1 ends at 1050 ms. L1.5 and L2 end at 1200 ms.
+    """Steps for ``level``. L0 is 200. L1, L1.5 and L2 end at 1200 ms.
 
-    L1, L1.5 and L2 are ``horizon_end_ms - start_ms`` (700 → 350 / 500 / 500).
+    L1, L1.5 and L2 are ``horizon_end_ms - start_ms`` (700 → 500 / 500 / 500).
     Without a start, the earliest table start is used. A caller that passes its
     own shorter ``base`` or ``full`` (smoke, probes) keeps the old split: below
     0.75 uses ``base``, otherwise ``full``.
@@ -35,20 +35,20 @@ def horizon_for(level: float, base: int = 200, full: int = 540,
 
 # One start, 700 ms. Physics amplitude multiplies the per-term ranges in
 # DinaSimulator._sample_physics. start_offset_amp multiplies START_OFFSET_V.
-# L1 stops at 1050 ms; L1.5 and L2 run to 1200 ms.
+# L1, L1.5 and L2 all run to 1200 ms. L0 is the shorter 200-step block.
 ALL_STARTS = (700,)
 LEVELS = (
     {"name": "L0", "level": 0.0, "ip_scale": (0.95, 1.05), "shape_frac": 0.3,
      "start_ms": ALL_STARTS, "horizon": 200, "p_ip_change": 0.0, "p_shape_change": 0.0,
-     "physics": (), "physics_amp": 0.0, "start_offset_amp": 0.5},
+     "physics": (), "physics_amp": 0.0, "start_offset_amp": 0.25},
     {"name": "L1", "level": 0.5, "ip_scale": (0.80, 1.10), "shape_frac": 0.6,
-     "start_ms": ALL_STARTS, "horizon": 200, "horizon_end_ms": 1050,
+     "start_ms": ALL_STARTS, "horizon": 200, "horizon_end_ms": 1200,
      "p_ip_change": 0.5, "p_shape_change": 0.3,
-     "physics": ("client",), "physics_amp": 0.5, "start_offset_amp": 0.75},
+     "physics": ("client",), "physics_amp": 0.5, "start_offset_amp": 0.5},
     {"name": "L1.5", "level": 0.75, "ip_scale": (0.75, 1.10), "shape_frac": 0.8,
      "start_ms": ALL_STARTS, "horizon": 540, "horizon_end_ms": 1200,
      "p_ip_change": 0.5, "p_shape_change": 0.3,
-     "physics": ("client", "vs_pid", "dina"), "physics_amp": 0.5, "start_offset_amp": 1.0},
+     "physics": ("client", "vs_pid", "dina"), "physics_amp": 0.5, "start_offset_amp": 0.75},
     {"name": "L2", "level": 1.0, "ip_scale": (0.70, 1.10), "shape_frac": 1.0,
      "start_ms": ALL_STARTS, "horizon": 540, "horizon_end_ms": 1200,
      "p_ip_change": 0.5, "p_shape_change": 0.3,

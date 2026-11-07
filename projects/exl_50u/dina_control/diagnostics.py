@@ -218,6 +218,10 @@ def commit_episode(episode) -> None:
         metrics["diag_off_hi_n"] = 0.0 if lo else 1.0
     if _ok(data.get("diag_off_abs_pf12")):
         metrics["diag_off_abs_pf12"] = float(data["diag_off_abs_pf12"])
+    if dead and _ok(data.get("diag_fail_ms")):
+        hist = getattr(episode, "hist_data", None)
+        if isinstance(hist, dict):
+            hist["diag_fail_ms"] = [float(data["diag_fail_ms"])]
 
 
 def _dig(result: dict, path: str):
@@ -247,6 +251,42 @@ def _metric(result: dict, name: str) -> float:
             if key in custom:
                 return _num(custom[key])
     return float("nan")
+
+
+def fail_times_from_result(result: dict) -> list[float]:
+    """Failure times (ms) carried in this iteration's smoothed hist_stats."""
+    runners = result.get("env_runners") if isinstance(result.get("env_runners"), dict) else {}
+    hist = runners.get("hist_stats") if isinstance(runners, dict) else None
+    if not isinstance(hist, dict):
+        hist = result.get("hist_stats") if isinstance(result.get("hist_stats"), dict) else {}
+    raw = hist.get("diag_fail_ms") or []
+    if isinstance(raw, (int, float)):
+        raw = [raw]
+    return [float(value) for value in raw if _ok(value)]
+
+
+def new_fail_times(previous: list[float], current: list[float]) -> list[float]:
+    """Fail times that entered the smoothing window since ``previous``.
+
+    Ray reports the recent episode window, not only this iteration. The count
+    difference is this iteration's new failures. A time that leaves and enters
+    in the same step cancels; that collision is rare next to the median.
+    """
+    from collections import Counter
+
+    added = Counter(float(value) for value in current) - Counter(float(value) for value in previous)
+    out = []
+    for value, count in sorted(added.items()):
+        out.extend([float(value)] * int(count))
+    return out
+
+
+def fail_ms_p50(groups) -> float:
+    """Median failure time, in ms, over failed episodes in ``groups``."""
+    values = [float(value) for group in groups for value in group if _ok(value)]
+    if not values:
+        return float("nan")
+    return float(np.median(np.asarray(values, dtype=float)))
 
 
 def _ratio(result: dict, total: str, count: str) -> float:
@@ -372,6 +412,8 @@ def _diag_row(result: dict, iteration: int, action_std: list[float]) -> dict:
         row[f"ipf_peak_{index}"] = _metric(result, f"diag_ipf_peak_{index}")
         row[f"ipf_over90_{index}"] = _ratio(result, f"diag_over_{index}", "diag_ipf_n")
         row[f"coil_term_{index}"] = _metric(result, f"diag_coil_term_{index}")
+    row["lr_decay_gate_fail"] = _num(_dig(result, "dina/lr_decay_gate_fail"))
+    row["fail_ms_p50"] = _num(_dig(result, "dina/fail_ms_p50"))
     return row
 
 

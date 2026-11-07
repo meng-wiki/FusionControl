@@ -76,14 +76,14 @@ class TestRound9(unittest.TestCase):
         self.assertEqual(ORIGIN_MS, 700)
         np.testing.assert_allclose(START_OFFSET_V, (150.0, 60.0, 0.0, 20.0, 40.0, 100.0))
         self.assertEqual([level_spec(level)["start_offset_amp"] for level in (0.0, 0.5, 0.75, 1.0)],
-                         [0.5, 0.75, 1.0, 1.0])
+                         [0.25, 0.5, 0.75, 1.0])
         self.assertEqual(horizon_for(0.0), 200)
-        self.assertEqual(horizon_for(0.5), 350)
+        self.assertEqual(horizon_for(0.5), 500)
         self.assertEqual(horizon_for(0.75), 500)
         self.assertEqual(horizon_for(1.0), 500)
-        self.assertEqual(level_spec(0.5)["horizon_end_ms"], 1050)
+        self.assertEqual(level_spec(0.5)["horizon_end_ms"], 1200)
         self.assertEqual(level_spec(1.0)["horizon_end_ms"], 1200)
-        for level, steps in ((0.0, 200), (0.5, 350), (0.75, 500), (1.0, 500)):
+        for level, steps in ((0.0, 200), (0.5, 500), (0.75, 500), (1.0, 500)):
             sim = DinaSimulator("h", _cfg(_Plant(), curriculum_level=level))
             sim.reset()
             self.assertEqual(sim.max_steps, steps)
@@ -102,12 +102,12 @@ class TestRound9(unittest.TestCase):
     def test_offset_distribution_and_eval_is_zero(self):
         sim = DinaSimulator("draw", _cfg(_Plant(), curriculum_level=0.0))
         draws = np.stack([sim._sample_start_offset() for _ in range(20_000)])
-        self.assertLessEqual(float(np.max(np.abs(draws[:, 0]))), 75.0)
-        self.assertAlmostEqual(float(np.mean(np.abs(draws[:, 0]))), 37.5, delta=1.0)
+        self.assertLessEqual(float(np.max(np.abs(draws[:, 0]))), 37.5)
+        self.assertAlmostEqual(float(np.mean(np.abs(draws[:, 0]))), 18.75, delta=0.5)
         np.testing.assert_allclose(draws[:, 2], 0.0)
         wide = DinaSimulator("wide", _cfg(_Plant(), curriculum_level=0.75))
         high = np.stack([wide._sample_start_offset() for _ in range(20_000)])
-        self.assertLessEqual(float(np.max(np.abs(high[:, 0]))), 150.0)
+        self.assertLessEqual(float(np.max(np.abs(high[:, 0]))), 112.5)
         self.assertGreater(float(np.max(np.abs(high[:, 0]))), 75.0)
         np.testing.assert_allclose(high[:, 2], 0.0)
         quiet = DinaSimulator("quiet", _cfg(

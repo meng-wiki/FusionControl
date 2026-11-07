@@ -719,7 +719,7 @@ class TestRound8(unittest.TestCase):
 
         self.assertEqual(STARTS, (700,))
         self.assertEqual(length(0.0), 200)
-        self.assertEqual(length(0.5), 350)
+        self.assertEqual(length(0.5), 500)
         self.assertEqual(length(0.75), 500)
         self.assertEqual(length(1.0), 500)
         self.assertEqual(TRAIN_SHOTS, (14488,))
@@ -760,16 +760,24 @@ class TestRound8(unittest.TestCase):
         share = modes.count("table") / len(modes)
         self.assertGreaterEqual(share, 0.49)
         self.assertLessEqual(share, 0.51)
-        self.assertEqual(LR_RULE["origin"], "min(s2, s15+40000)")
+        self.assertEqual(
+            LR_RULE["origin"],
+            "min(s2, first step in L1.5 with steps>=s15+40000 and fail<=0.30)",
+        )
         self.assertEqual(LR_RULE["s15_delay"], 40_000)
-        origin = lr_decay_start(200_000, None)
-        self.assertEqual(origin, 240_000)
-        self.assertAlmostEqual(lr_for_step(239_999, origin), 3e-4)
-        self.assertAlmostEqual(lr_for_step(300_000, origin), 2e-4)
-        self.assertAlmostEqual(lr_for_step(360_000, origin), 1e-4)
+        self.assertEqual(LR_RULE["fail_gate"], 0.30)
+        self.assertIsNone(lr_decay_start(200_000, None))
+        origin = lr_decay_start(100_000, None, 170_000)
+        self.assertEqual(origin, 170_000)
+        self.assertAlmostEqual(lr_for_step(169_999, origin), 3e-4)
+        self.assertAlmostEqual(lr_for_step(230_000, origin), 2e-4)
+        self.assertAlmostEqual(lr_for_step(290_000, origin), 1e-4)
         self.assertAlmostEqual(lr_for_step(600_000, origin), 3e-5)
+        self.assertEqual(lr_decay_start(100_000, None, 130_000), 140_000)
+        self.assertEqual(lr_decay_start(100_000, 150_000), 150_000)
         self.assertEqual(lr_decay_start(200_000, 220_000), 220_000)
         self.assertIsNone(lr_decay_start(None, None))
+        self.assertAlmostEqual(lr_for_step(400_000, None), 3e-4)
 
     def test_fast_and_20561_are_start_700(self):
         from projects.exl_50u.dina_control.evaluate_suite import (
