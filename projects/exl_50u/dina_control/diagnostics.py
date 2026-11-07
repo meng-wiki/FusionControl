@@ -160,6 +160,10 @@ def note_step(episode) -> None:
         data["diag_coil"] = 0.0
         data["diag_nonfinite"] = 0.0
         data["diag_plant_error"] = 0.0
+    offset = list(info.get("start_offset") or [])
+    if len(offset) >= 2 and _ok(offset[0]) and _ok(offset[1]):
+        data["diag_off_abs_cs"] = abs(float(offset[0]))
+        data["diag_off_abs_pf12"] = abs(float(offset[1]))
 
 
 def commit_episode(episode) -> None:
@@ -204,6 +208,16 @@ def commit_episode(episode) -> None:
             metrics["diag_fail_flat"] = 1.0
         else:
             metrics["diag_fail_down"] = 1.0
+    if _ok(data.get("diag_off_abs_cs")):
+        cs_abs = float(data["diag_off_abs_cs"])
+        lo = cs_abs < 75.0
+        metrics["diag_off_abs_cs"] = cs_abs
+        metrics["diag_off_lo_dead"] = dead if lo else 0.0
+        metrics["diag_off_lo_n"] = 1.0 if lo else 0.0
+        metrics["diag_off_hi_dead"] = 0.0 if lo else dead
+        metrics["diag_off_hi_n"] = 0.0 if lo else 1.0
+    if _ok(data.get("diag_off_abs_pf12")):
+        metrics["diag_off_abs_pf12"] = float(data["diag_off_abs_pf12"])
 
 
 def _dig(result: dict, path: str):
@@ -305,6 +319,10 @@ def _diag_row(result: dict, iteration: int, action_std: list[float]) -> dict:
         "fail_rate_ramp": _metric(result, "diag_fail_ramp"),
         "fail_rate_flat": _metric(result, "diag_fail_flat"),
         "fail_rate_down": _metric(result, "diag_fail_down"),
+        "start_offset_abs_cs": _metric(result, "diag_off_abs_cs"),
+        "start_offset_abs_pf12": _metric(result, "diag_off_abs_pf12"),
+        "fail_rate_off_lo": _ratio(result, "diag_off_lo_dead", "diag_off_lo_n"),
+        "fail_rate_off_hi": _ratio(result, "diag_off_hi_dead", "diag_off_hi_n"),
         "early_disrupt_rate": _metric(result, "diag_early_disrupt"),
         "episode_len_mean": _num(_dig(result, "env_runners/episode_len_mean")),
         "full_horizon_frac": _metric(result, "diag_completed"),

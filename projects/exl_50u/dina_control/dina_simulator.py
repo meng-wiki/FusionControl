@@ -31,7 +31,8 @@ from .references import (
     TwoPhaseParams, TwoPhaseSampler, apply_ramp_limits, build_two_phase, phase_of,
 )
 from .start_bias import (
-    PIECEWISE_MAP, bias_map_action, bias_map_volts, box_normalized, start_bias_volts,
+    ORIGIN_MS, ORIGIN_SHOT, PIECEWISE_MAP, START_OFFSET_V,
+    bias_map_action, bias_map_volts, box_normalized, start_bias_volts,
 )
 from .rewards import (
     BiasTracker, DinaTrackingReward, TERMINAL_PENALTY, channel_scores,
@@ -627,6 +628,19 @@ class DinaSimulator(_GymBase):
             }
         return out
 
+    def _sample_start_offset(self) -> np.ndarray:
+        """One voltage offset for the whole episode, invisible to the policy.
+
+        Drawn on the episode-condition RNG so a replay repeats it. It is not
+        one of the physics terms: L0 still draws it. Evaluation leaves it at 0.
+        """
+        spec = dict(self.physics_dr or {})
+        if self.is_evaluation or not spec.get("enabled", False):
+            return np.zeros(6, dtype=float)
+        amp = float(level_spec(self.curriculum_level).get("start_offset_amp", 0.0))
+        scale = np.asarray(START_OFFSET_V, dtype=float) * amp
+        return np.asarray(self.rng.uniform(-1.0, 1.0, size=6), dtype=float) * scale
+
     def _apply_noise_scale(self, mult: float) -> None:
         if self._noise_pipeline is None:
             return
@@ -693,9 +707,10 @@ class DinaSimulator(_GymBase):
     def _apply_actuator(self, volts: np.ndarray) -> np.ndarray:
         gain = np.asarray(self._physics.get("gain", np.ones(6)), dtype=float)
         bias = np.asarray(self._physics.get("bias", np.zeros(6)), dtype=float)
+        offset = np.asarray(self._physics.get("start_offset", np.zeros(6)), dtype=float)
         data = np.asarray(volts, dtype=float).ravel()
-        width = min(data.size, gain.size, bias.size)
-        data[:width] = gain[:width] * data[:width] + bias[:width]
+        width = min(data.size, gain.size, bias.size, offset.size)
+        data[:width] = gain[:width] * data[:width] + bias[:width] + offset[:width]
         lo = np.asarray(ACTION_MIN, dtype=float)
         hi = np.asarray(ACTION_MAX, dtype=float)
         data[:lo.size] = np.clip(data[:lo.size], lo, hi)
@@ -1018,7 +1033,7 @@ class DinaSimulator(_GymBase):
         hi = np.asarray(ACTION_MAX, dtype=float)
         if self.bias_enabled:
             try:
-                self.bias_volts = start_bias_volts(self.shot, self.start_ms, lo, hi)
+                self.bias_volts = start_bias_volts(ORIGIN_SHOT, ORIGIN_MS, lo, hi)
             except (FileNotFoundError, KeyError):
                 if str(self.action_bias.get("missing", "error")) != "zero":
                     raise
@@ -1097,6 +1112,7 @@ class DinaSimulator(_GymBase):
     def _reset_condition(self):
         self.shot = self._select_shot()
         self._physics = self._sample_physics()
+        self._physics["start_offset"] = self._sample_start_offset()
         self._apply_noise_scale(float(self._physics.get("noise_mult", 1.0)))
         self.start_ms = self._pick_start_ms()
         if not self._fixed_max_steps:
@@ -1153,6 +1169,9 @@ class DinaSimulator(_GymBase):
         if time_ms is not None:
             info["phase"] = phase_of(float(time_ms))
         info["action_bias_v"] = [float(v) for v in self.bias_volts]
+        offset = np.asarray(self._physics.get("start_offset", np.zeros(6)), dtype=float).ravel()
+        info["start_offset"] = [float(v) for v in offset[:6]]
+        info["origin_shot"] = int(ORIGIN_SHOT)
         info["total_volts"] = [float(v) for v in self._last_total_volts]
         if getattr(self, "_last_command", None) is not None and len(self._last_command):
             info["cs_command_v"] = float(self._last_command[0])

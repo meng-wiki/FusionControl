@@ -12,12 +12,12 @@ from projects.exl_50u.dina_control.select_checkpoint import select_checkpoint, v
 class TestCurriculum(unittest.TestCase):
     def test_horizon_and_three_passes(self):
         self.assertEqual(horizon_for(0.0), 200)
-        self.assertEqual(horizon_for(0.5), 500)
-        self.assertEqual(horizon_for(0.74), 500)
+        self.assertEqual(horizon_for(0.5), 350)
+        self.assertEqual(horizon_for(0.74), 350)
         self.assertEqual(horizon_for(0.75), 500)
         self.assertEqual(horizon_for(0.75, start_ms=660), 540)
         self.assertEqual(horizon_for(0.75, start_ms=740), 460)
-        self.assertEqual(horizon_for(1.0), 540)
+        self.assertEqual(horizon_for(1.0), 500)
         state = CurriculumState()
         for _ in range(2):
             self.assertEqual(next_level(state, 80.0, 0.0), 0.0)

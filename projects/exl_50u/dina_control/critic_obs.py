@@ -10,14 +10,18 @@ import numpy as np
 
 from .obs_v2 import load_ipf_scale
 from .obs_v3 import OBS_V3_DIM, load_v3_scales
-from .start_bias import box_normalized
+from .start_bias import START_OFFSET_V, box_normalized
 
 POLICY_DIM = OBS_V3_DIM
 TIME_ORIGIN_MS = 700.0
 TIME_SPAN_MS = 500.0
-# Full-level half-widths of the physics draws in DinaSimulator._sample_physics.
+# Full-level half-widths. The start-voltage offset dominates five channels;
+# PF3-4 has no offset, so that channel stays the client-bias half-width.
 ACT_GAIN_SCALE = 0.1
-ACT_BIAS_SCALE_V = (30.0, 5.0, 5.0, 5.0, 5.0, 5.0)
+ACT_BIAS_SCALE_V = (
+    float(START_OFFSET_V[0]), float(START_OFFSET_V[1]), 5.0,
+    float(START_OFFSET_V[3]), float(START_OFFSET_V[4]), float(START_OFFSET_V[5]),
+)
 ACT_DELAY_SCALE = 2.0
 NOISE_MULT_SCALE = 0.5
 VS_PID_SCALE = 0.2
@@ -131,7 +135,8 @@ def compose_critic(ipf, ipf0, true_err, time_ms: float, step: int, max_steps: in
     err_scale = np.maximum(np.abs(err_scale), 1e-9)
     spec = physics or {}
     gain = _pad(spec.get("gain", np.ones(6)), 6, 1.0)
-    bias = _pad(spec.get("bias", np.zeros(6)), 6, 0.0)
+    bias = _pad(spec.get("bias", np.zeros(6)), 6, 0.0) + _pad(
+        spec.get("start_offset", np.zeros(6)), 6, 0.0)
     vs = spec.get("vs_pid_scale") or {}
     if not isinstance(vs, dict):
         vs = {}

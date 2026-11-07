@@ -10,8 +10,8 @@ import numpy as np
 from projects.exl_50u.dina_control.default_ray import ACTION_MAX, ACTION_MIN
 from projects.exl_50u.dina_control.dina_simulator import DinaSimulator
 from projects.exl_50u.dina_control.start_bias import (
-    FIXED_SLOPE_MAP, PIECEWISE_MAP, biased_volts, fixed_slope, fixed_slope_action,
-    fixed_slope_volts, inverted_voltage_path, start_bias_volts,
+    FIXED_SLOPE_MAP, ORIGIN_MS, ORIGIN_SHOT, PIECEWISE_MAP, biased_volts, fixed_slope,
+    fixed_slope_action, fixed_slope_volts, inverted_voltage_path, start_bias_volts,
 )
 
 from tests.projects.exl_50u.dina_control.test_error_obs_retrain import ShiftPlant, _cfg
@@ -65,7 +65,7 @@ class TestSimulatorMapChoice(unittest.TestCase):
         sim = DinaSimulator("fixed", _cfg(plant, action_bias={
             "enabled": True, "missing": "error", "map": FIXED_SLOPE_MAP}))
         sim.reset()
-        bias = start_bias_volts(14795, 700)
+        bias = start_bias_volts(ORIGIN_SHOT, ORIGIN_MS)
         sim.step(np.array([-0.1, 0.0, 0.0, 0.0, 0.0, 0.0]))
         self.assertAlmostEqual(plant.last_action[0], bias[0] - 0.1 * 799.5)
         np.testing.assert_allclose(sim.zero_volt_policy_action()[[0, 1, 3, 4, 5]],
@@ -78,7 +78,7 @@ class TestSimulatorMapChoice(unittest.TestCase):
         sim = DinaSimulator("old", _cfg(plant, action_bias={"enabled": True}))
         self.assertEqual(sim.bias_map, PIECEWISE_MAP)
         sim.reset()
-        bias = start_bias_volts(14795, 700)
+        bias = start_bias_volts(ORIGIN_SHOT, ORIGIN_MS)
         sim.step(np.array([-0.1, 0.0, 0.0, 0.0, 0.0, 0.0]))
         self.assertAlmostEqual(plant.last_action[0], bias[0] - 0.1 * (bias[0] - LO[0]))
 

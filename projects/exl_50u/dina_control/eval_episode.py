@@ -9,6 +9,7 @@ import time
 import numpy as np
 
 from .references import EVAL_SHOT
+from .start_bias import ORIGIN_SHOT
 
 _OFFSET_INDEX = {
     "cs": 0,
@@ -274,6 +275,7 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
         "bias_gate_open_ms": bias_open_ms,
         "plant_error": int(plant_error),
         "obs_version": version,
+        "origin_shot": int(ORIGIN_SHOT),
     }
 
 

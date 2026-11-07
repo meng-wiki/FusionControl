@@ -42,6 +42,7 @@ HISTORY_FIELDS = (
     *(f"rmax_flat_{start}" for start in STARTS),
     *(f"max_ip_780_{start}" for start in STARTS),
     "n_fail_ramp", "n_fail_flat", "n_fail_down",
+    "cs_v_mean_ramp",
     "wall_s",
 )
 
@@ -156,6 +157,7 @@ def _fast_summary(rows: list[dict]) -> dict:
         "n_fail_ramp": _count_segment(rows, "爬升"),
         "n_fail_flat": _count_segment(rows, "平顶"),
         "n_fail_down": _count_segment(rows, "降段"),
+        "cs_v_mean_ramp": _mean(rows, "cs_v_mean_ramp"),
     }
     for start in STARTS:
         mine = []
@@ -286,9 +288,37 @@ class Watcher:
             json.dumps(summary, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
         self._append_history(summary)
         self._maybe_stop(summary)
-        self.state["done"] = list(self.state.get("done") or []) + [str(checkpoint)]
+        # Persist the 14795 result before the control group. A control failure
+        # must not rerun this eval and count E1/E3 twice.
+        key = str(checkpoint)
+        self.state["done"] = list(self.state.get("done") or []) + [key]
+        self.state["fast_ran"] = list(self.state.get("fast_ran") or []) + [key]
         self._save_state()
+        self._try_control(checkpoint, meta)
         return summary
+
+    def _try_control(self, checkpoint: Path, meta: dict) -> None:
+        key = str(checkpoint)
+        if key in set(self.state.get("control_done") or []):
+            return
+        try:
+            self._record_train_shot(checkpoint, meta)
+        except Exception as exc:
+            print(f"14488 对照快验失败，不计入早停：{exc}", flush=True)
+            return
+        self.state["control_done"] = list(self.state.get("control_done") or []) + [key]
+        self._save_state()
+
+    def _catch_up_control(self) -> None:
+        finished = set(self.state.get("control_done") or [])
+        ran = set(self.state.get("fast_ran") or [])
+        for path in find_checkpoints(self.run_dir):
+            if str(path) not in ran or str(path) in finished:
+                continue
+            meta = self._meta(path)
+            if meta is None:
+                continue
+            self._try_control(path, meta)
 
     def _maybe_stop(self, summary: dict) -> None:
         rule = str(summary.get("rule") or "")
@@ -312,7 +342,9 @@ class Watcher:
         print(f"wrote {path} rule={rule}", flush=True)
 
     def _append_history(self, summary: dict) -> None:
-        path = self.out_dir / "val_history.csv"
+        self._append_csv(self.out_dir / "val_history.csv", summary)
+
+    def _append_csv(self, path: Path, summary: dict) -> None:
         new = not path.is_file()
         with path.open("a", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=list(HISTORY_FIELDS), extrasaction="ignore")
@@ -320,8 +352,46 @@ class Watcher:
                 writer.writeheader()
             writer.writerow({key: summary.get(key, "") for key in HISTORY_FIELDS})
 
+    def _record_train_shot(self, checkpoint: Path, meta: dict) -> None:
+        """14488 table, same four seeds. Recorded only. Not an early-stop input."""
+        from .evaluate_suite import fast_eval_specs, run_jobs, write_episodes
+        from .references import TRAIN_SHOTS
+
+        shot = int(TRAIN_SHOTS[0])
+        jobs = []
+        for spec in fast_eval_specs(shot):
+            jobs.append({
+                "checkpoint": str(checkpoint),
+                "spec": spec,
+                "seed": int(spec["eval_seeds"][0]),
+            })
+        rows = run_jobs(self.cfg, jobs, self.endpoints or None)
+        dest = self.out_dir / checkpoint.name
+        write_episodes(dest / "val_train_shot.csv", rows)
+        summary = _fast_summary(rows)
+        summary.update({
+            "checkpoint": str(checkpoint),
+            "iteration": int(meta["iteration"]),
+            "env_steps": float(meta.get("env_steps") or float("nan")),
+            "e1_streak": "",
+            "e3_streak": "",
+            "best_e4": "",
+            "best_iteration": "",
+            "rule": "",
+            "wall_s": "",
+        })
+        self._append_csv(self.out_dir / "val_history_train_shot.csv", summary)
+        print(json.dumps({
+            "train_shot": shot,
+            "iteration": summary["iteration"],
+            "n_alive": summary["n_alive"],
+            "n_fail_ramp": summary["n_fail_ramp"],
+            "cs_v_mean_ramp": summary.get("cs_v_mean_ramp"),
+        }, ensure_ascii=False, default=str), flush=True)
+
     def run(self, poll_s: float = 30.0, once: bool = False, latest_only: bool = True) -> None:
         while True:
+            self._catch_up_control()
             pending = self.pending_fast()
             if latest_only and len(pending) > 1:
                 skipped = [str(path) for path, _meta in pending[:-1]]
@@ -339,6 +409,7 @@ class Watcher:
                     "rule": summary["rule"],
                     "wall_s": summary["wall_s"],
                 }, ensure_ascii=False, default=str), flush=True)
+            self._catch_up_control()
             if once:
                 return
             if self._training_finished() and not self.pending_fast():

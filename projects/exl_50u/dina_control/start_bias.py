@@ -26,6 +26,11 @@ PAIR_COLUMNS = (
 # The bias is kept this far inside the voltage box so both halves of the
 # piecewise action map keep a usable slope.
 EDGE_MARGIN = 0.02
+# Every shot uses this row. The episode shot does not pick its own bias.
+ORIGIN_SHOT = 14488
+ORIGIN_MS = 700
+# Half-width of the training start-voltage offset, volts. PF3-4 stays at 0.
+START_OFFSET_V = (150.0, 60.0, 0.0, 20.0, 40.0, 100.0)
 
 
 def inverted_voltage_dir(dina_root: Path | None = None) -> Path:

@@ -15,6 +15,7 @@ from .references import (
     CUTOFF_MS, EVAL_SHOT, T_FLAT_MS, TEST_SHOT, TWO_PHASE_MODE, cutoff_for_shot,
     fail_segment, phase_of,
 )
+from .start_bias import ORIGIN_SHOT
 
 STARTS_MS = (660, 680, 700, 720, 740)
 GRID_FLATS_KA = (350.0, 400.0, 450.0, 500.0, 550.0)
@@ -643,6 +644,7 @@ def run_suite(cfg, checkpoint=None, split: str = "val", max_steps: int | None = 
             "group": spec.get("group", ""),
             "label": spec.get("label") or ("800 ms 后补爬" if summary.get("catch_up") else ""),
             "start_ms": int(spec.get("start_ms", summary.get("start_ms", 700)) or 700),
+            "origin_shot": int(ORIGIN_SHOT),
             "eval_seed": int(seed),
             "max_steps": steps,
             "obs_delay_steps": int(summary.get("obs_delay_steps", 0) or 0),
@@ -707,6 +709,7 @@ def run_jobs(cfg, jobs, ports=None) -> list[dict]:
             "label": spec.get("label", ""),
             "apply_noise": bool(spec.get("apply_noise", False)),
             "start_ms": int(spec.get("start_ms", 700)),
+            "origin_shot": int(ORIGIN_SHOT),
             "eval_seed": int(seed),
             "max_steps": steps,
             "checkpoint": str(job.get("checkpoint") or ""),
@@ -726,7 +729,7 @@ def run_jobs(cfg, jobs, ports=None) -> list[dict]:
 
 
 EPISODE_FIELDS = (
-    "method", "train_seed", "ckpt", "split", "shot", "target_mode", "ip_scale",
+    "method", "train_seed", "ckpt", "split", "shot", "origin_shot", "target_mode", "ip_scale",
     "ip_flat_kA", "shape_flat", "in_dist", "catch_up", "label", "apply_noise",
     "start_ms", "eval_seed", "max_steps", "steps", "survived", "survive_ramp",
     "survive_full", "disrupt_ms", "disrupt_phase", "fail_kind", "fail_segment", "time_end_ms",

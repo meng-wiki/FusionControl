@@ -172,8 +172,9 @@ class TestStartBias(unittest.TestCase):
         plant = ShiftPlant()
         sim = DinaSimulator("bias", _cfg(plant, action_bias={"enabled": True}))
         obs, info = sim.reset()
-        bias = start_bias_volts(14795, 700)
+        bias = start_bias_volts(14488, 700)
         np.testing.assert_allclose(info["action_bias_v"], bias)
+        self.assertGreater(abs(float(bias[0]) - float(start_bias_volts(14795, 700)[0])), 50.0)
         np.testing.assert_allclose(obs[16:OBS_V3_DIM], box_normalized(bias, ACTION_MIN, ACTION_MAX), atol=1e-6)
         sim.step(np.zeros(6))
         sent = plant.last_action
@@ -242,7 +243,7 @@ class TestTwoPhaseTargets(unittest.TestCase):
         self.assertEqual(starts, {700})
         self.assertEqual(sim._params_dict()["mode"], "two_phase")
         sim.set_curriculum_level(1.0)
-        self.assertEqual(sim.max_steps, 540)
+        self.assertEqual(sim.max_steps, 500)
         starts = {sim.reset()[1]["start_ms"] for _ in range(40)}
         self.assertEqual(starts, {700})
 

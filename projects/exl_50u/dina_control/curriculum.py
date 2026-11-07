@@ -16,17 +16,16 @@ class CurriculumState:
 
 def horizon_for(level: float, base: int = 200, full: int = 540,
                 start_ms: int | None = None) -> int:
-    """Steps for ``level``. L0 is 200. L1 and L1.5 run to 1200 ms. L2 is 540.
+    """Steps for ``level``. L0 is 200. L1 ends at 1050 ms. L1.5 and L2 end at 1200 ms.
 
-    L1 and L1.5 are ``horizon_end_ms - start_ms`` (700 → 500). The 1200 ms
-    cutoff then trims L2's 540 steps to 500 as well. Without a start, the
-    earliest table start is used. A caller that passes its own shorter ``base``
-    or ``full`` (smoke, probes) keeps the old split: below 0.75 uses ``base``,
-    otherwise ``full``.
+    L1, L1.5 and L2 are ``horizon_end_ms - start_ms`` (700 → 350 / 500 / 500).
+    Without a start, the earliest table start is used. A caller that passes its
+    own shorter ``base`` or ``full`` (smoke, probes) keeps the old split: below
+    0.75 uses ``base``, otherwise ``full``.
     """
     if int(base) == 200 and int(full) in (500, 540):
         spec = level_spec(level)
-        if spec.get("horizon_end_ms") is not None and str(spec.get("name")) in ("L1", "L1.5"):
+        if spec.get("horizon_end_ms") is not None and str(spec.get("name")) in ("L1", "L1.5", "L2"):
             end_ms = int(spec["horizon_end_ms"])
             origin = int(min(spec["start_ms"])) if start_ms is None else int(start_ms)
             return max(1, end_ms - origin)
@@ -35,24 +34,25 @@ def horizon_for(level: float, base: int = 200, full: int = 540,
 
 
 # One start, 700 ms. Physics amplitude multiplies the per-term ranges in
-# DinaSimulator._sample_physics. L1 already reaches 1200 ms; L1.5 only adds
-# the remaining physics noise.
+# DinaSimulator._sample_physics. start_offset_amp multiplies START_OFFSET_V.
+# L1 stops at 1050 ms; L1.5 and L2 run to 1200 ms.
 ALL_STARTS = (700,)
 LEVELS = (
     {"name": "L0", "level": 0.0, "ip_scale": (0.95, 1.05), "shape_frac": 0.3,
      "start_ms": ALL_STARTS, "horizon": 200, "p_ip_change": 0.0, "p_shape_change": 0.0,
-     "physics": (), "physics_amp": 0.0},
+     "physics": (), "physics_amp": 0.0, "start_offset_amp": 0.5},
     {"name": "L1", "level": 0.5, "ip_scale": (0.80, 1.10), "shape_frac": 0.6,
-     "start_ms": ALL_STARTS, "horizon": 200, "horizon_end_ms": 1200,
+     "start_ms": ALL_STARTS, "horizon": 200, "horizon_end_ms": 1050,
      "p_ip_change": 0.5, "p_shape_change": 0.3,
-     "physics": ("client",), "physics_amp": 0.5},
+     "physics": ("client",), "physics_amp": 0.5, "start_offset_amp": 0.75},
     {"name": "L1.5", "level": 0.75, "ip_scale": (0.75, 1.10), "shape_frac": 0.8,
      "start_ms": ALL_STARTS, "horizon": 540, "horizon_end_ms": 1200,
      "p_ip_change": 0.5, "p_shape_change": 0.3,
-     "physics": ("client", "vs_pid", "dina"), "physics_amp": 0.5},
+     "physics": ("client", "vs_pid", "dina"), "physics_amp": 0.5, "start_offset_amp": 1.0},
     {"name": "L2", "level": 1.0, "ip_scale": (0.70, 1.10), "shape_frac": 1.0,
-     "start_ms": ALL_STARTS, "horizon": 540, "p_ip_change": 0.5,
-     "p_shape_change": 0.3, "physics": ("client", "vs_pid", "dina"), "physics_amp": 1.0},
+     "start_ms": ALL_STARTS, "horizon": 540, "horizon_end_ms": 1200,
+     "p_ip_change": 0.5, "p_shape_change": 0.3,
+     "physics": ("client", "vs_pid", "dina"), "physics_amp": 1.0, "start_offset_amp": 1.0},
 )
 GATE_EARLY = 0.10
 GATE_ERR_RAMP = 0.10

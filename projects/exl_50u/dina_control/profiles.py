@@ -423,6 +423,20 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
     schedule = ((trainer.get("training") or {}).get("lr_schedule"))
     if schedule:
         payload["lr_schedule"] = schedule
+    from .curriculum import LEVELS
+    from .start_bias import ORIGIN_MS, ORIGIN_SHOT, START_OFFSET_V, start_bias_volts
+    try:
+        volts = [float(v) for v in start_bias_volts(ORIGIN_SHOT, ORIGIN_MS)]
+    except (FileNotFoundError, KeyError, OSError):
+        volts = []
+    payload["action_origin"] = {"shot": int(ORIGIN_SHOT), "ms": int(ORIGIN_MS), "volts": volts}
+    payload["start_offset"] = {
+        "amp_v": [float(v) for v in START_OFFSET_V],
+        "level_scale": {
+            str(spec["name"]): float(spec["start_offset_amp"])
+            for spec in LEVELS if "start_offset_amp" in spec
+        },
+    }
     (Path(run_dir) / "run_meta.json").write_text(
         json.dumps(payload, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
     level = float(sim.get("curriculum_level", 0.0))

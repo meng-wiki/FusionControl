@@ -243,7 +243,7 @@ class TestRound2(unittest.TestCase):
                 terminal_schedule=[-600.0, -3000.0],
                 is_evaluation=False,
             ))
-            self.assertEqual(sim.max_steps, 540)
+            self.assertEqual(sim.max_steps, 500)
             self.assertAlmostEqual(sim.reward_fn.terminal_reward, -3000.0)
             sim.reset()
             steps, info, truncated = 0, {}, False
@@ -719,7 +719,7 @@ class TestRound8(unittest.TestCase):
 
         self.assertEqual(STARTS, (700,))
         self.assertEqual(length(0.0), 200)
-        self.assertEqual(length(0.5), 500)
+        self.assertEqual(length(0.5), 350)
         self.assertEqual(length(0.75), 500)
         self.assertEqual(length(1.0), 500)
         self.assertEqual(TRAIN_SHOTS, (14488,))
