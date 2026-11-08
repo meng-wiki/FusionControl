@@ -42,10 +42,9 @@ CONFIRM_RANDOM = (
     (400.0, (0.28, 1.22, 1.55), 720, 211),
     (500.0, (0.31, 1.31, 1.85), 700, 212),
 )
+# 20561 has save points at 700 and 740 only. 660 and 720 are not initialized.
 TEST_20561 = (
-    (660, 301, "T3"),
     (700, 302, "T3"),
-    (720, 303, "T3"),
     (740, 304, "T3"),
 )
 
@@ -372,7 +371,7 @@ def _suite_for(split: str, val_shot: int = EVAL_SHOT):
     if split == "confirm":
         return confirm_specs(val_shot)
     if split == "test":
-        # 20561, 500 kA table, noisy, to 1140 ms. T3 starts at 700 ms.
+        # 20561, 500 kA table, noisy, to 1140 ms. Starts 700 and 740.
         return test_20561_specs()
     if split == "table14795":
         return _table_specs(EVAL_SHOT, "table", 700)

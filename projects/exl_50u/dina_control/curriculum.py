@@ -4,6 +4,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import numpy as np
+
 
 @dataclass
 class CurriculumState:
@@ -37,6 +39,8 @@ def horizon_for(level: float, base: int = 200, full: int = 540,
 # describes the single 700 ms start used by older checkpoints. Training no
 # longer calls that table.
 ALL_STARTS = (660, 700, 720, 740)
+# Training draws 660 more often. Fast eval and confirmation stay uniform.
+START_WEIGHTS = {660: 0.40, 700: 0.20, 720: 0.20, 740: 0.20}
 LEVEL_STARTS = (700,)
 # Linear schedule. Only the offset scale and the terminal penalty move.
 # p = min(env_steps / SCHEDULE_END_STEPS, 1), then both hold.
@@ -89,6 +93,20 @@ FORCE_AFTER_STEPS = 60_000
 FORCE_FAIL_CAP = 0.30
 MAX_FORCED = 3
 STARTS = ALL_STARTS
+
+
+def start_weights_for(feasible, weights=None) -> np.ndarray:
+    """Renormalize ``weights`` over ``feasible``. Missing starts contribute 0.
+
+    An empty overlap falls back to a uniform draw so an older start list
+    still resets. Evaluation does not call this.
+    """
+    table = START_WEIGHTS if weights is None else weights
+    raw = np.array([float(table.get(int(item), 0.0)) for item in feasible], dtype=float)
+    total = float(raw.sum())
+    if total <= 0.0:
+        return np.full(len(feasible), 1.0 / max(len(feasible), 1), dtype=float)
+    return raw / total
 
 
 def progress(steps: float) -> float:

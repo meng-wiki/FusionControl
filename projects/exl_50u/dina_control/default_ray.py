@@ -177,22 +177,21 @@ def _start_ms_from_env():
 
 
 # Learning rate stays at 3e-4 until D, then falls to 1e-4 over 120,000 steps
-# and to 3e-5 at 600,000. D is not tied to a curriculum level.
-# D = min(300,000, the first step at or after 260,000 whose 20-iteration
-# unfinished rate is at most 0.30). If that rate never arrives, D is 300,000.
-# A later rise does not clear D. RLlib's fixed lr_schedule cannot follow that,
-# so the training callback writes the optimizer.
+# and to 3e-5 at 600,000. D is fixed at 260,000 steps. The unfinished rate
+# does not move it. Cap and earliest are equal, so lr_decay_start clamps
+# every known step onto 260,000. RLlib's fixed lr_schedule cannot follow a
+# step that is chosen during training, so the callback writes the optimizer.
 LR_BASE = 3.0e-4
 LR_MID = 1.0e-4
 LR_END = 3.0e-5
-LR_DECAY_CAP = 300_000
+LR_DECAY_CAP = 260_000
 LR_DECAY_EARLIEST = 260_000
 LR_RAMP1_STEPS = 120_000
 LR_END_STEP = 600_000
 LR_FAIL_GATE = 0.30
 LR_RULE = {
     "base": LR_BASE,
-    "origin": "min(300000, first step>=260000 with fail<=0.30)",
+    "origin": "fixed 260000",
     "cap": LR_DECAY_CAP,
     "earliest": LR_DECAY_EARLIEST,
     "ramp1_steps": LR_RAMP1_STEPS,
@@ -218,11 +217,10 @@ def _finite_mark(raw):
 def lr_decay_start(fail_ok_step, cap=LR_DECAY_CAP, earliest=LR_DECAY_EARLIEST):
     """D = min(cap, max(fail_ok_step, earliest)). None until a step is known.
 
-    ``fail_ok_step`` is an iteration-end step count. A step earlier than
-    ``earliest`` is lifted to that boundary. A step later than ``cap`` is
-    cut to the cap, which is also what the caller passes when the fail-rate
-    gate is still open at 300,000 steps. The caller keeps the step once it
-    is chosen; this function does not look at a later rate.
+    ``fail_ok_step`` is the env step at the end of the iteration that locks
+    D. With cap and earliest both 260,000, every finite step becomes
+    260,000. The caller keeps the raw step for the record; this function
+    does not look at the unfinished rate.
     """
     ok = _finite_mark(fail_ok_step)
     if ok is None:

@@ -93,31 +93,31 @@ class TestRound10(unittest.TestCase):
             np.testing.assert_allclose(sim.bias_volts, EXPECTED_BIAS, atol=0.01)
         np.testing.assert_allclose(START_OFFSET_V, (150.0, 60.0, 0.0, 20.0, 40.0, 100.0))
 
-    def test_decay_waits_for_the_fail_gate(self):
+    def test_decay_is_fixed_at_260000(self):
         self.assertEqual(LR_FAIL_GATE, 0.30)
-        self.assertEqual(LR_RULE["fail_gate"], 0.30)
+        self.assertEqual(LR_RULE["origin"], "fixed 260000")
         self.assertEqual(lr_decay_start(200_000), 260_000)
-        self.assertEqual(lr_decay_start(275_000), 275_000)
+        self.assertEqual(lr_decay_start(275_000), 260_000)
+        self.assertEqual(lr_decay_start(320_000), 260_000)
         self.assertIsNone(lr_decay_start(None))
         self.assertAlmostEqual(lr_for_step(500_000, None), 3e-4)
+        self.assertAlmostEqual(lr_for_step(260_000, 260_000), 3e-4)
+        self.assertAlmostEqual(lr_for_step(320_000, 260_000), 2e-4)
+        self.assertAlmostEqual(lr_for_step(380_000, 260_000), 1e-4)
+        self.assertAlmostEqual(lr_for_step(600_000, 260_000), 3e-5)
 
         early, early_d = consider_lr_decay(None, 200_000, [0.2] * 20)
         self.assertIsNone(early)
         self.assertIsNone(early_d)
-        locked, origin = consider_lr_decay(None, 260_000, [0.2] * 20)
-        self.assertEqual((locked, origin), (260_000, 260_000))
-        late, late_d = consider_lr_decay(None, 275_000, [0.30] * 20)
-        self.assertEqual((late, late_d), (275_000, 275_000))
+        for rate in (0.2, 0.9):
+            locked, origin = consider_lr_decay(None, 260_000, [rate] * 20)
+            self.assertEqual((locked, origin), (260_000, 260_000))
+            locked, origin = consider_lr_decay(None, 260_000, [rate] * 5)
+            self.assertEqual((locked, origin), (260_000, 260_000))
+        late, late_d = consider_lr_decay(None, 275_000, [0.90] * 20)
+        self.assertEqual((late, late_d), (275_000, 260_000))
         held, held_d = consider_lr_decay(260_000, 300_000, [0.90] * 20)
         self.assertEqual((held, held_d), (260_000, 260_000))
-        sick, sick_d = consider_lr_decay(None, 299_000, [0.78] * 20)
-        self.assertIsNone(sick)
-        self.assertIsNone(sick_d)
-        capped, capped_d = consider_lr_decay(None, 300_000, [0.78] * 20)
-        self.assertEqual((capped, capped_d), (300_000, 300_000))
-        short, short_d = consider_lr_decay(None, 270_000, [0.1] * 19)
-        self.assertIsNone(short)
-        self.assertIsNone(short_d)
 
     def test_diag_records_the_gate_and_failure_median(self):
         self.assertEqual(new_fail_times([900.0, 910.0], [900.0, 910.0, 1150.0]), [1150.0])
@@ -181,7 +181,8 @@ class TestRound10(unittest.TestCase):
         })
         self.assertEqual(meta["curriculum"]["L1"]["horizon_end_ms"], 1200)
         self.assertEqual(meta["lr_rule"]["fail_gate"], 0.30)
-        self.assertIn("fail<=0.30", meta["lr_rule"]["origin"])
+        self.assertEqual(meta["lr_rule"]["origin"], "fixed 260000")
+        self.assertEqual(meta["start_weights"]["660"], 0.4)
 
 
 if __name__ == "__main__":

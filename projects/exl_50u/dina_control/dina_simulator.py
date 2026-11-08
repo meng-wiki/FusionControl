@@ -11,7 +11,7 @@ from typing import Any, Dict, Optional, Sequence
 import numpy as np
 
 from .curriculum import (
-    FIXED_SPEC, horizon_for, level_spec, offset_amp, terminal_penalty,
+    FIXED_SPEC, horizon_for, level_spec, offset_amp, start_weights_for, terminal_penalty,
 )
 from .default_ray import (
     ACTION_MAX, ACTION_MIN, PF34_PAIR, pf34_enabled, pf34_res_ohm, zero_volt_action,
@@ -813,6 +813,12 @@ class DinaSimulator(_GymBase):
     def _duration_for_shot(self, shot: int) -> float:
         return float(self.duration_ms_by_shot.get(int(shot), self.duration_ms))
 
+    def _use_start_weights(self) -> bool:
+        """Training resets only. Evaluation and an explicit start stay put."""
+        if not self.linear_schedule or self.is_evaluation:
+            return False
+        return self.config.get("start_ms_override") is None
+
     def _pick_start_ms(self) -> int:
         override = self.config.get("start_ms_override")
         if override is not None:
@@ -823,7 +829,10 @@ class DinaSimulator(_GymBase):
                     if min(item + float(self.max_steps), self.cutoff_ms) <= end]
         if not feasible:
             feasible = [min(choices)]
-        return int(self.rng.choice(np.asarray(feasible, dtype=int)))
+        picked = np.asarray(feasible, dtype=int)
+        if self._use_start_weights():
+            return int(self.rng.choice(picked, p=start_weights_for(feasible)))
+        return int(self.rng.choice(picked))
 
     def _meas_ka(self, raw: Dict[str, Any]) -> Dict[str, float]:
         ip_a = float(raw.get("Ip", raw.get("ip_A", 0.0)) or 0.0)

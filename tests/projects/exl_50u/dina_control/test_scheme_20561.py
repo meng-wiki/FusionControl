@@ -760,13 +760,11 @@ class TestRound8(unittest.TestCase):
         share = modes.count("table") / len(modes)
         self.assertGreaterEqual(share, 0.49)
         self.assertLessEqual(share, 0.51)
-        self.assertEqual(
-            LR_RULE["origin"],
-            "min(300000, first step>=260000 with fail<=0.30)",
-        )
+        self.assertEqual(LR_RULE["origin"], "fixed 260000")
         self.assertEqual(LR_RULE["fail_gate"], 0.30)
         self.assertEqual(lr_decay_start(200_000), 260_000)
-        self.assertEqual(lr_decay_start(275_000), 275_000)
+        self.assertEqual(lr_decay_start(275_000), 260_000)
+        self.assertEqual(lr_decay_start(320_000), 260_000)
         self.assertIsNone(lr_decay_start(None))
         origin = 170_000
         self.assertAlmostEqual(lr_for_step(169_999, origin), 3e-4)
@@ -790,13 +788,14 @@ class TestRound8(unittest.TestCase):
         self.assertTrue(two_phase)
         self.assertTrue(all(spec["start_ms"] == 700 for spec in two_phase))
         self.assertEqual(TEST_20561, (
-            (660, 301, "T3"), (700, 302, "T3"), (720, 303, "T3"), (740, 304, "T3"),
+            (700, 302, "T3"), (740, 304, "T3"),
         ))
         specs = test_20561_specs()
-        self.assertEqual(len(specs), 4)
-        self.assertEqual([spec["start_ms"] for spec in specs], [660, 700, 720, 740])
+        self.assertEqual(len(specs), 2)
+        self.assertEqual([spec["start_ms"] for spec in specs], [700, 740])
+        self.assertEqual([int(spec["eval_seeds"][0]) for spec in specs], [302, 304])
         self.assertTrue(all(spec["shot"] == 20561 and spec["cutoff_ms"] == 1140.0 for spec in specs))
-        self.assertEqual([spec["max_steps"] for spec in specs], [480, 440, 420, 400])
+        self.assertEqual([spec["max_steps"] for spec in specs], [440, 400])
 
     def test_failure_segment_columns(self):
         from projects.exl_50u.dina_control.diagnostics import commit_episode, note_step

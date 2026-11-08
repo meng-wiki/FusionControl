@@ -1,4 +1,4 @@
-"""Chinese diagnostic figures for the 20561 round-11 run.
+"""Chinese diagnostic figures for the 20561 round-12 run.
 
 The axis is environment steps in thousands. A 20-iteration mean is the solid
 line and the raw value is a thin pale line. Vertical dashes mark 200,000
@@ -150,13 +150,13 @@ def plot_zh(run_dir) -> list[str]:
         _val_error(out / "07_rel_error_val.png", val, decay),
         _schedule(out / "08_schedule.png", x, rows, decay),
         _survival(out / "09_survival.png", x, rows, val, control, decay),
-        _flat_bias(out / "10_flat_bias.png", x, rows, val, decay),
+        _flat_bias(out / "10_flat_bias.png", x, rows, val, control, decay),
     ]
     return [str(path) for path in written]
 
 
 def snapshot_zh(run_dir, iteration) -> str:
-    """Copy the current Chinese figures next to the results root."""
+    """Copy the current Chinese figures under the round-12 results root."""
     src = Path(run_dir) / "figures_zh"
     pngs = sorted(path for path in src.glob("*.png") if path.is_file())
     if not pngs or iteration in (None, ""):
@@ -257,8 +257,13 @@ def _disruption(path, x, rows, decay):
     for start in STARTS:
         axes[1].plot(x, _smooth(_col(rows, f"fail_rate_start_{start}")),
                      linewidth=1.1, linestyle="--", label=f"起点 {start}")
+    right = axes[1].twinx()
+    fail_660 = _col(rows, "fail_ms_p50_start_660")
+    right.plot(x, fail_660, color="0.15", linewidth=1.6, label="660 失败时刻中位数")
+    right.set_ylabel("660 失败时刻中位数 (ms)")
     axes[1].set_ylabel("未存活率")
     _legend(axes[1], fontsize=7, ncol=4)
+    _legend(right, fontsize=7, loc="lower right")
     _marks(axes[0], decay)
     _marks(axes[1], decay)
     axes[1].set_xlabel("环境步数（千步）")
@@ -302,6 +307,14 @@ def _val_error(path, rows, decay):
         if np.any(~alive):
             axes[0].plot(x[~alive], np.zeros(np.count_nonzero(~alive)), "x",
                          color="C3", label="非 4/4")
+        for key, label, style in (
+            ("e3_700_720_740", "ē3（700/720/740）", "--"),
+            ("e2_700_740", "ē2（700/740）", "-."),
+        ):
+            y = _col(rows, key)
+            mask = np.isfinite(y)
+            if np.any(mask):
+                axes[0].plot(x[mask], y[mask], "o", linestyle=style, label=label)
         best_iter = ""
         best_e = float("nan")
         for row in rows:
@@ -314,6 +327,8 @@ def _val_error(path, rows, decay):
                 best_iter = row.get("best_iteration", "")
         if best_e == best_e:
             axes[0].axhline(best_e, color="C2", linewidth=0.8, label=f"best 第 {best_iter} 轮")
+            axes[0].axhline(0.98 * best_e, color="C2", linestyle=":", linewidth=0.8,
+                            label="0.98×best")
         for key, label in (("rel_ip", "Ip"), ("rel_rmin", "Rmin"),
                            ("rel_rmax", "Rmax"), ("rel_kappa", "κ")):
             y = _col(rows, key)
@@ -394,15 +409,49 @@ def _survival(path, x, rows, val, control, decay):
     return _save(fig, path)
 
 
-def _flat_bias(path, x, rows, val, decay):
-    fig, axes = plt.subplots(2, 1, figsize=(8.4, 6.2), sharex=False)
+def _by_step(rows, key) -> dict:
+    found = {}
+    for row in rows or []:
+        try:
+            step = float(row.get("env_steps"))
+            value = float(row.get(key, "nan"))
+        except (TypeError, ValueError):
+            continue
+        if step == step:
+            found[step] = value
+    return found
+
+
+def _aligned(val, other, key) -> np.ndarray:
+    table = _by_step(other, key)
+    out = []
+    for row in val or []:
+        try:
+            step = float(row.get("env_steps"))
+        except (TypeError, ValueError):
+            out.append(float("nan"))
+            continue
+        out.append(table.get(step, float("nan")))
+    return np.asarray(out, dtype=float)
+
+
+def _flat_bias(path, x, rows, val, control, decay):
+    fig, axes = plt.subplots(2, 1, figsize=(8.4, 7.2), sharex=False)
     if val:
         vx = _col(val, "env_steps") / 1000.0
         for start in STARTS:
-            axes[0].plot(vx, _col(val, f"bias_kappa_flat_{start}"), "o-", label=f"κ {start}")
-            axes[0].plot(vx, _col(val, f"bias_rmax_flat_{start}"), "s--", label=f"Rmax {start} mm")
+            axes[0].plot(vx, _col(val, f"bias_kappa_flat_{start}"), "o-", label=f"14795 κ {start}")
+            axes[0].plot(vx, _col(val, f"bias_rmax_flat_{start}"), "s--", label=f"14795 Rmax {start} mm")
+        train_k = _aligned(val, control, "bias_kappa_flat")
+        train_r = _aligned(val, control, "bias_rmax_flat_mm")
+        axes[0].plot(vx, train_k, color="0.25", linewidth=2.4, label="训练炮 κ")
+        axes[0].plot(vx, train_r, color="0.45", linewidth=2.4, linestyle="--", label="训练炮 Rmax mm")
+        axes[0].plot(vx, _col(val, "bias_kappa_flat") - train_k, color="0.25",
+                     linewidth=1.0, linestyle=":", label="κ 差（14795 − 训练炮）")
+        axes[0].plot(vx, _col(val, "bias_rmax_flat_mm") - train_r, color="0.45",
+                     linewidth=1.0, linestyle=":", label="Rmax 差（14795 − 训练炮）mm")
     axes[0].axhline(0.0, color="black", linewidth=1.4)
-    axes[0].set_title("快验平顶 κ 与 Rmax 偏差")
+    axes[0].set_title("快验平顶 κ 与 Rmax 偏差（目标 − 实测，负数为偏高）")
     axes[0].set_ylabel("目标 − 实测")
     _legend(axes[0], fontsize=7, ncol=4)
     axes[0].set_xlabel("环境步数（千步）")

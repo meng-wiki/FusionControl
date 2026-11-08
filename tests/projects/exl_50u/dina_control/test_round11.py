@@ -97,9 +97,10 @@ class TestRound11Schedule(unittest.TestCase):
         for shot in SHOTS:
             share = shots.count(shot) / len(shots)
             self.assertAlmostEqual(share, 1.0 / 3.0, delta=0.01)
-        for start in STARTS:
+        expected = {660: 0.40, 700: 0.20, 720: 0.20, 740: 0.20}
+        for start, target in expected.items():
             share = starts.count(start) / len(starts)
-            self.assertAlmostEqual(share, 0.25, delta=0.01)
+            self.assertAlmostEqual(share, target, delta=0.01)
         for shot in (14488, 14793, 14794, 14795, 20561):
             held = DinaSimulator("eval", _cfg(
                 _Plant(), shot=shot, fixed_shot=shot, is_evaluation=True,
@@ -111,14 +112,16 @@ class TestRound11Schedule(unittest.TestCase):
 
     def test_learning_rate_gate(self):
         self.assertEqual(lr_decay_start(200_000), 260_000)
-        self.assertEqual(lr_decay_start(275_000), 275_000)
+        self.assertEqual(lr_decay_start(275_000), 260_000)
+        self.assertEqual(lr_decay_start(320_000), 260_000)
         self.assertIsNone(lr_decay_start(None))
-        locked, origin = consider_lr_decay(None, 260_000, [0.2] * 20)
-        self.assertEqual((locked, origin), (260_000, 260_000))
-        locked, origin = consider_lr_decay(None, 275_000, [0.2] * 20)
-        self.assertEqual((locked, origin), (275_000, 275_000))
-        locked, origin = consider_lr_decay(None, 300_000, [0.9] * 20)
-        self.assertEqual((locked, origin), (300_000, 300_000))
+        for window in ([0.2] * 20, [0.9] * 20, [0.9] * 3):
+            locked, origin = consider_lr_decay(None, 260_000, window)
+            self.assertEqual((locked, origin), (260_000, 260_000))
+        locked, origin = consider_lr_decay(None, 259_999, [0.0] * 20)
+        self.assertEqual((locked, origin), (None, None))
+        locked, origin = consider_lr_decay(None, 275_000, [0.9] * 20)
+        self.assertEqual((locked, origin), (275_000, 260_000))
 
     def test_bias_penalty_weights(self):
         self.assertEqual(bias_penalty((2, 2, 2), gate=1), 20.0)
@@ -152,6 +155,10 @@ class TestRound11Schedule(unittest.TestCase):
             self.assertEqual(meta["schedule"]["offset_amp"], [0.25, 1.0])
             self.assertEqual(meta["schedule"]["terminal_penalty"], [-600.0, -3000.0])
             self.assertEqual(meta["bias_coeff"], [2.0, 4.0, 4.0])
+            self.assertEqual(meta["start_weights"], {
+                "660": 0.4, "700": 0.2, "720": 0.2, "740": 0.2,
+            })
+            self.assertEqual(meta["lr_rule"]["origin"], "fixed 260000")
             self.assertEqual(meta["action_origin"]["shot"], 14488)
             self.assertEqual(meta["action_origin"]["ms"], 700)
             self.assertIn("260000", meta["lr_rule"]["origin"])

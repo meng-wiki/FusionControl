@@ -1,4 +1,4 @@
-"""Read-only supervisor for the 20561 round-11 run.
+"""Read-only supervisor for the 20561 round-12 run.
 
 Every 30 minutes it checks that training is alive and that progress is moving,
 then appends one line to ``<root>/monitor.log``. It never restarts training,
@@ -15,12 +15,12 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r11-results")
+ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r12-results")
 NOTIFY_REPO = Path("/home/nkuai/data/workarea/fc-notify-20561")
 NOTIFY_REMOTE = "git@github.com:meng-wiki/FusionControl.git"
-TRAIN_SESSION = "dina-20561-r11-train"
-EVAL_SESSION = "dina-20561-r11-eval"
-RUN_TAG = "p20561r11"
+TRAIN_SESSION = "dina-20561-r12-train"
+EVAL_SESSION = "dina-20561-r12-eval"
+RUN_TAG = "p20561r12"
 # Section 9 of the round-11 plan. These are read-only notes, not stop rules.
 FAIL_JUMP = 0.20
 COIL_LIMIT = 0.10
@@ -33,7 +33,7 @@ RMAX_BIAS_LIMIT = -15.0
 KAPPA_BIAS_LIMIT = 0.03
 SCHEDULE_END = 280_000
 LR_HOLD = 3.0e-4
-LR_CAP = 300_000
+LR_FIXED = 260_000
 FAST_STARTS = (660, 700, 720, 740)
 ZH_FIGURES = (
     "01_reward.png", "02_entropy.png", "03_kl.png", "04_value_loss.png",
@@ -151,7 +151,7 @@ def send_mail(kind: str, body: str, state: dict, state_path: Path) -> None:
     note.parent.mkdir(parents=True, exist_ok=True)
     note.write_text(body.rstrip() + "\n", encoding="utf-8")
     subprocess.check_call(["git", "add", "notify/latest.md"], cwd=NOTIFY_REPO)
-    title = f"20561 方案第 11 轮：{kind}"
+    title = f"20561 方案第 12 轮：{kind}"
     first = next((line.strip() for line in body.splitlines() if line.strip()), kind)
     subprocess.check_call(
         ["git", "-c", "user.name=Cursor Agent", "-c", "user.email=cursoragent@cursor.com",
@@ -162,6 +162,17 @@ def send_mail(kind: str, body: str, state: dict, state_path: Path) -> None:
     sent.add(kind)
     state["sent"] = sorted(sent)
     _save_state(state_path, state)
+
+
+def _kappa_gap(run_dir: Path | None) -> float:
+    """14795 flat κ bias minus the training-shot control, same sign as the plan."""
+    if run_dir is None:
+        return float("nan")
+    val = _read_csv(run_dir / "eval_node" / "val_history.csv")
+    train = _read_csv(run_dir / "eval_node" / "val_history_train_shot.csv")
+    if not val or not train:
+        return float("nan")
+    return _num(val[-1], "bias_kappa_flat") - _num(train[-1], "bias_kappa_flat")
 
 
 def _decay_start(run_dir: Path | None) -> float:
@@ -271,6 +282,11 @@ def _snapshot(root: Path, run_dir: Path | None) -> dict:
         "max_peak": max(finite_peaks) if finite_peaks else float("nan"),
         "fast_iter": latest.get("iteration", ""),
         "e4": latest.get("e4", ""),
+        "e3": latest.get("e3_700_720_740", ""),
+        "e2": latest.get("e2_700_740", ""),
+        "fail_660": _mean(recent, "fail_rate_start_660"),
+        "fail_ms_660": _num(last, "fail_ms_p50_start_660") if last else float("nan"),
+        "kappa_gap": _kappa_gap(run_dir),
         "fast_rel": [latest.get(key, "") for key in ("rel_ip", "rel_rmin", "rel_rmax", "rel_kappa")],
         "fast_alive": latest.get("n_alive", ""),
         "fast_plant_error": latest.get("n_plant_error", ""),
@@ -902,6 +918,11 @@ def _line(snap: dict, alive: bool, progress_age_s: float | None) -> str:
         f"max_peak={_fmt(snap['max_peak'], 3)}",
         f"fast_iter={snap['fast_iter']}",
         f"e4={snap['e4']}",
+        f"e3={snap.get('e3', '')}",
+        f"e2={snap.get('e2', '')}",
+        f"fail660_20={_fmt(snap.get('fail_660', float('nan')), 3)}",
+        f"fail_ms_660={_fmt(snap.get('fail_ms_660', float('nan')), 0)}",
+        f"kappa_gap={_fmt(snap.get('kappa_gap', float('nan')), 4)}",
         f"fast_rel={','.join(str(value) for value in snap['fast_rel'])}",
         f"fast_alive={snap['fast_alive']}",
         f"fast_plant_error={snap['fast_plant_error']}",
@@ -940,6 +961,10 @@ def _mail_body(kind: str, snap: dict, run_dir: Path | None, extra: str = "") -> 
         f"历史最好快验：第 {snap['best_iteration']} 轮，ē4={_fmt(snap['best_e4'])}，"
         f"四路={','.join(str(value) for value in snap['fast_rel'])}，P_ΔV={snap['fast_pdv']}",
         f"快验存活：{snap['fast_alive']}    最好 ē4：{_fmt(snap['best_e4'])}",
+        f"快验 ē3（700/720/740）={snap.get('e3') or '空'}，ē2（700/740）={snap.get('e2') or '空'}",
+        f"训练 660 未存活率（20 轮）{_fmt(snap.get('fail_660', float('nan')), 3)}，"
+        f"失败时刻中位数 {_fmt(snap.get('fail_ms_660', float('nan')), 0)} ms",
+        f"κ 偏差差（14795 − 训练炮）{_fmt(snap.get('kappa_gap', float('nan')), 4)}",
         f"最近 20 轮：回报 {_fmt(snap['return'], 3)}，破裂率 {_fmt(snap['disrupt'], 3)}，"
         f"plant_error {_fmt(snap['plant_error'], 3)}，"
         f"线圈超限 {_fmt(snap['coil'], 3)}，四路相对误差 "
@@ -1027,7 +1052,7 @@ def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks
     expect = _section6(snap, run_dir)
     if expect:
         line += " 期望外=" + expect
-    judged = _round11(snap, run_dir)
+    judged = _round12(snap, run_dir)
     if judged:
         line += " " + judged
     line += " " + plateau_status(run_dir, snap.get("diag_rows"))
@@ -1056,7 +1081,7 @@ def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks
     kind, extra = _classify_stop(root, run_dir, progress)
     watched = _section6(snap, run_dir) or "第 9 节期望：这一拍没有超出。"
     plateau = plateau_status(run_dir, snap.get("diag_rows"))
-    judged = _round11(snap, run_dir)
+    judged = _round12(snap, run_dir)
     e3 = _e3_detail(run_dir) if "E3" in extra else ""
     extra = "\n".join(part for part in (_best_note(run_dir), watched, judged, plateau, e3, extra) if part)
     send_mail(kind, _mail_body(kind, snap, run_dir, extra), state, state_path)
@@ -1074,16 +1099,15 @@ def _steps_in_level(run_dir: Path | None, steps: float, level: float) -> float:
     return float("nan")
 
 
-def _round11(snap: dict, run_dir: Path | None) -> str:
-    """Notes for the next round. They do not stop this one."""
+def _round12(snap: dict, run_dir: Path | None) -> str:
+    """Notes for the next round. They do not stop this one and do not write STOP."""
     notes = []
     ramp = _ramp_deaths(_fast_rows(run_dir))
     if ramp:
         notes.append("起点 660 或 720 死在爬升段：" + "；".join(ramp))
     origin = _decay_start(run_dir)
-    if origin == origin and abs(origin - LR_CAP) < 1.0:
-        fail = snap.get("gate_fail", float("nan"))
-        notes.append(f"学习率 D 落在上限 {LR_CAP:.0f}，当时 20 轮未存活率 {_fmt(fail, 3)}")
+    if origin == origin and abs(origin - LR_FIXED) > 1.0:
+        notes.append(f"学习率 D 不是 {LR_FIXED:.0f}，而是 {origin:.0f}")
     if not notes:
         return ""
     return "判读：" + "；".join(notes)

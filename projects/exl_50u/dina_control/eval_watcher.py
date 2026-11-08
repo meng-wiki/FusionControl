@@ -26,6 +26,8 @@ from .selection import (
 
 HISTORY_FIELDS = (
     "checkpoint", "iteration", "env_steps", "e4",
+    "e3_700_720_740", "e2_700_740",
+    "e_bar_660", "e_bar_700", "e_bar_720", "e_bar_740",
     "rel_ip", "rel_rmin", "rel_rmax", "rel_kappa",
     "n_alive", "n_total", "p_dv", "e1_streak", "e3_streak",
     "best_e4", "best_iteration", "rule",
@@ -129,6 +131,44 @@ def _count_segment(rows, name: str) -> int:
     return count
 
 
+def _survived_ebar(row: dict):
+    try:
+        if int(float(row.get("survive_full") or 0)) != 1:
+            return None
+        value = float(row.get("e_bar"))
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return value
+
+
+def ebar_by_start(rows) -> dict:
+    """Mean ē of each start that survived the whole episode."""
+    found = {}
+    for row in rows or []:
+        try:
+            start = int(float(row.get("start_ms")))
+        except (TypeError, ValueError):
+            continue
+        value = _survived_ebar(row)
+        if value is None:
+            continue
+        found.setdefault(start, []).append(value)
+    return {start: float(np.mean(values)) for start, values in found.items()}
+
+
+def subgroup_ebar(rows, starts):
+    """Mean ē when every listed start survived. Empty otherwise.
+
+    These columns are diagnostic. E1, E3 and best still read only ē4.
+    """
+    found = ebar_by_start(rows)
+    if any(int(start) not in found for start in starts):
+        return ""
+    return float(np.mean([found[int(start)] for start in starts]))
+
+
 def _fast_summary(rows: list[dict]) -> dict:
     finished = [
         row for row in rows
@@ -162,7 +202,12 @@ def _fast_summary(rows: list[dict]) -> dict:
         "n_fail_flat": _count_segment(rows, "平顶"),
         "n_fail_down": _count_segment(rows, "降段"),
         "cs_v_mean_ramp": _mean(rows, "cs_v_mean_ramp"),
+        "e3_700_720_740": subgroup_ebar(rows, (700, 720, 740)),
+        "e2_700_740": subgroup_ebar(rows, (700, 740)),
     }
+    by_start = ebar_by_start(rows)
+    for start in STARTS:
+        summary[f"e_bar_{start}"] = by_start.get(int(start), "")
     for start in STARTS:
         mine = []
         for row in finished:

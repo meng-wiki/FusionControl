@@ -432,25 +432,19 @@ def _refresh_decay_start(callback) -> None:
 
 
 def consider_lr_decay(fail_ok_step, steps, fail_window):
-    """Return ``(fail_ok_step, D)``. A locked fail-ok step is not cleared.
+    """Return ``(fail_ok_step, D)``. A locked step is not cleared.
 
-    The gate opens on the first iteration whose env step is at least 260,000
-    and whose last 20 unfinished rates average at most 0.30. Fewer than 20
-    rates cannot open it. If the rate is still above 0.30 at 300,000 steps,
-    D is the cap. ``fail_window`` is oldest-first and already includes this
-    iteration.
+    D is fixed on the first iteration whose env step is at least 260,000.
+    ``fail_window`` is ignored. The returned step is that iteration's env
+    step, kept as a record; ``lr_decay_start`` clamps D to 260,000.
     """
-    from .default_ray import LR_DECAY_CAP, LR_DECAY_EARLIEST, LR_FAIL_GATE, lr_decay_start
+    from .default_ray import LR_DECAY_EARLIEST, lr_decay_start
 
+    del fail_window
     locked = fail_ok_step
     now = None if steps is None else _finite_step(steps)
-    window = [float(value) for value in list(fail_window or []) if _finite_step(value) is not None]
-    if locked is None and now is not None and now >= float(LR_DECAY_EARLIEST) and len(window) >= 20:
-        gate = sum(window[-20:]) / 20.0
-        if gate <= float(LR_FAIL_GATE):
-            locked = int(now) if now == int(now) else now
-    if locked is None and now is not None and now >= float(LR_DECAY_CAP):
-        locked = int(LR_DECAY_CAP)
+    if locked is None and now is not None and now >= float(LR_DECAY_EARLIEST):
+        locked = int(now) if now == int(now) else now
     return locked, lr_decay_start(locked)
 
 
@@ -780,8 +774,7 @@ def _push_linear_schedule(callback, algorithm, result: dict, env_config: dict) -
         getattr(callback, "fail_rate_window", []),
     )
     if locked is not None and getattr(callback, "lr_decay_fail_ok_step", None) is None:
-        gate = getattr(callback, "lr_decay_gate_fail", float("nan"))
-        print(f"lr decay fail gate met at env step {locked} fail20={gate}", flush=True)
+        print(f"lr decay start fixed, record step {locked} D={decay}", flush=True)
     callback.lr_decay_fail_ok_step = locked
     callback.lr_decay_start = decay
     amp = float(offset_amp(p))
@@ -897,8 +890,7 @@ def _push_curriculum(callback, algorithm, result: dict, iteration: int) -> None:
         getattr(callback, "fail_rate_window", []),
     )
     if locked is not None and getattr(callback, "lr_decay_fail_ok_step", None) is None:
-        gate = getattr(callback, "lr_decay_gate_fail", float("nan"))
-        print(f"lr decay fail gate met at env step {locked} fail20={gate}", flush=True)
+        print(f"lr decay start fixed, record step {locked} D={decay}", flush=True)
     callback.lr_decay_fail_ok_step = locked
     callback.lr_decay_start = decay
     extra = gated_state_payload(callback.gated) if mode == "gated" else {}
