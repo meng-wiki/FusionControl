@@ -88,8 +88,8 @@ def select_candidates(rows: list[dict], catalog: dict | None = None) -> list[dic
     """Top fast-eval checkpoints plus ±5/±10 iteration neighbors, at most 8.
 
     A core slot wants 4/4 survival and mean ``P_ΔV`` ≤ 2. If fewer than four
-    checkpoints pass, the lowest ``P_ΔV`` rows fill the rest. Neighbors are
-    looked up in ``catalog`` (iteration -> checkpoint path).
+    checkpoints pass, the rest fill by alive count (more first), then ``P_ΔV``,
+    then ē4. Neighbors are looked up in ``catalog`` (iteration -> checkpoint path).
     """
     catalog = {int(key): value for key, value in dict(catalog or {}).items()}
     usable = [dict(row) for row in rows if row.get("checkpoint")]
@@ -102,7 +102,8 @@ def select_candidates(rows: list[dict], catalog: dict | None = None) -> list[dic
     qualified.sort(key=lambda row: (_row_e4(row), int(row.get("iteration") or 0)))
     core = qualified[:CORE_COUNT]
     if len(core) < CORE_COUNT:
-        rest = sorted(usable, key=lambda row: (_row_pdv(row), _row_e4(row)))
+        rest = sorted(usable, key=lambda row: (
+            -int(row.get("n_alive") or 0), _row_pdv(row), _row_e4(row)))
         seen = {str(row.get("checkpoint")) for row in core}
         for row in rest:
             if str(row.get("checkpoint")) in seen:

@@ -1,4 +1,4 @@
-"""Read-only supervisor for the 20561 round-12 run.
+"""Read-only supervisor for the 20561 round-13 run.
 
 Every 30 minutes it checks that training is alive and that progress is moving,
 then appends one line to ``<root>/monitor.log``. It never restarts training,
@@ -15,12 +15,12 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r12-results")
+ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r13-results")
 NOTIFY_REPO = Path("/home/nkuai/data/workarea/fc-notify-20561")
 NOTIFY_REMOTE = "git@github.com:meng-wiki/FusionControl.git"
-TRAIN_SESSION = "dina-20561-r12-train"
-EVAL_SESSION = "dina-20561-r12-eval"
-RUN_TAG = "p20561r12"
+TRAIN_SESSION = "dina-20561-r13-train"
+EVAL_SESSION = "dina-20561-r13-eval"
+RUN_TAG = "p20561r13"
 # Section 9 of the round-11 plan. These are read-only notes, not stop rules.
 FAIL_JUMP = 0.20
 COIL_LIMIT = 0.10
@@ -38,8 +38,12 @@ FAST_STARTS = (660, 700, 720, 740)
 ZH_FIGURES = (
     "01_reward.png", "02_entropy.png", "03_kl.png", "04_value_loss.png",
     "05_disruption.png", "06_rel_error_train.png", "07_rel_error_val.png",
-    "08_schedule.png", "09_survival.png", "10_flat_bias.png",
+    "08_schedule.png", "09_survival.png", "10_flat_bias.png", "11_ext1200.png",
 )
+# Round-13 watch notes. They do not stop training.
+Z_IP_RAIL = 4.99
+IP_BIAS_LIMIT = 15.0
+START_GAP_R13 = 0.15
 POLL_S = 1800
 STALE_PROGRESS_S = 30 * 60
 STOP_MAIL_WAIT_S = 90 * 60
@@ -151,7 +155,7 @@ def send_mail(kind: str, body: str, state: dict, state_path: Path) -> None:
     note.parent.mkdir(parents=True, exist_ok=True)
     note.write_text(body.rstrip() + "\n", encoding="utf-8")
     subprocess.check_call(["git", "add", "notify/latest.md"], cwd=NOTIFY_REPO)
-    title = f"20561 方案第 12 轮：{kind}"
+    title = f"20561 方案第 13 轮：{kind}"
     first = next((line.strip() for line in body.splitlines() if line.strip()), kind)
     subprocess.check_call(
         ["git", "-c", "user.name=Cursor Agent", "-c", "user.email=cursoragent@cursor.com",
@@ -291,6 +295,8 @@ def _snapshot(root: Path, run_dir: Path | None) -> dict:
         "fast_alive": latest.get("n_alive", ""),
         "fast_plant_error": latest.get("n_plant_error", ""),
         "fast_bias_ip": latest.get("bias_ip_flat_kA", ""),
+        "fast_z_ip": latest.get("z_ip", ""),
+        "start_gap": _start_gap_value(diag_rows),
         "fast_pdv": latest.get("p_dv", ""),
         "best_e4": best_e,
         "best_iteration": best_iter,
@@ -565,39 +571,42 @@ def _row_segment(row: dict) -> str:
     return "降段"
 
 
-def _fast_fail_events(run_dir: Path | None) -> list[dict]:
-    """One record per fast eval: whether any shot failed in the 1100–1200 ms drop."""
+def _ext_rows(run_dir: Path | None) -> list[dict]:
     if run_dir is None:
         return []
-    node = run_dir / "eval_node"
-    if not node.is_dir():
-        return []
-    events = []
-    for summary_path in node.glob("*/summary.json"):
+    return _read_csv(run_dir / "eval_node" / "val_history_ext1200.csv")
+
+
+def _fast_fail_events(run_dir: Path | None) -> list[dict]:
+    """One record per fast eval, from the 1200 ms diagnostic curve only."""
+    grouped: dict[int, dict] = {}
+    for row in _ext_rows(run_dir):
         try:
-            summary = json.loads(summary_path.read_text(encoding="utf-8"))
-            iteration = int(float(summary.get("iteration")))
-            env_steps = float(summary.get("env_steps"))
-        except (OSError, ValueError, TypeError):
+            iteration = int(float(row.get("iteration")))
+            env_steps = float(row.get("env_steps"))
+        except (TypeError, ValueError):
             continue
-        down = False
-        for row in _read_csv(summary_path.parent / "val.csv"):
-            try:
-                survived = int(float(row.get("survive_full") or 0))
-            except (TypeError, ValueError):
-                continue
-            if survived:
-                continue
-            if _row_segment(row) == "降段":
-                down = True
-                break
-        events.append({"iteration": iteration, "env_steps": env_steps, "down": down})
+        item = grouped.setdefault(iteration, {
+            "iteration": iteration, "env_steps": env_steps, "down": False,
+        })
+        try:
+            alive = int(float(row.get("alive_1200") or 0)) == 1
+        except (TypeError, ValueError):
+            alive = False
+        if alive:
+            continue
+        if str(row.get("fail_segment") or "") == "降段":
+            item["down"] = True
+    events = list(grouped.values())
     events.sort(key=lambda item: item["iteration"])
     return events
 
 
 def _down_burst(run_dir: Path | None) -> str:
-    """Flag two successive post-200k fast evals that fail in the ramp-down."""
+    """Diagnostic note: two successive post-200k ext curves that die in the ramp-down.
+
+    This reads only ``val_history_ext1200.csv``. It does not stop training.
+    """
     late = [item for item in _fast_fail_events(run_dir) if item["env_steps"] >= 200_000]
     run = 0
     hit = None
@@ -607,7 +616,7 @@ def _down_burst(run_dir: Path | None) -> str:
             hit = item
     if hit is None:
         return ""
-    return f"20 万步后快验连续出现降段（1100–1200 ms）失败（最近第 {hit['iteration']} 轮）"
+    return f"诊断：20 万步后 1200 ms 曲线连续出现降段失败（最近第 {hit['iteration']} 轮）"
 
 
 def _e3_detail(run_dir: Path | None) -> str:
@@ -778,15 +787,28 @@ def _fail_jump(diag: list[dict]) -> str:
     return ""
 
 
-def _start_gap(diag: list[dict]) -> str:
+def _start_rates(diag: list[dict]) -> list[tuple[int, float]]:
     if len(diag) < 20:
-        return ""
+        return []
     window = diag[-20:]
     rates = []
     for start in FAST_STARTS:
         value = _mean(window, f"fail_rate_start_{start}")
         if value == value:
-            rates.append((start, value))
+            rates.append((int(start), value))
+    return rates
+
+
+def _start_gap_value(diag: list[dict]) -> float:
+    rates = _start_rates(diag)
+    if len(rates) < 2:
+        return float("nan")
+    values = [item[1] for item in rates]
+    return max(values) - min(values)
+
+
+def _start_gap(diag: list[dict]) -> str:
+    rates = _start_rates(diag)
     if len(rates) < 2:
         return ""
     low = min(rates, key=lambda item: item[1])
@@ -927,6 +949,8 @@ def _line(snap: dict, alive: bool, progress_age_s: float | None) -> str:
         f"fast_alive={snap['fast_alive']}",
         f"fast_plant_error={snap['fast_plant_error']}",
         f"fast_bias_ip={snap['fast_bias_ip']}",
+        f"fast_z_ip={snap.get('fast_z_ip', '')}",
+        f"start_gap20={_fmt(snap.get('start_gap', float('nan')), 3)}",
         f"fast_pdv={snap['fast_pdv']}",
         f"best_e4={_fmt(snap['best_e4'])}@{snap['best_iteration']}",
         f"e1={snap['e1']}",
@@ -960,7 +984,9 @@ def _mail_body(kind: str, snap: dict, run_dir: Path | None, extra: str = "") -> 
         f"最后轮次：{snap['iteration']}    步数：{snap['env_steps']}",
         f"历史最好快验：第 {snap['best_iteration']} 轮，ē4={_fmt(snap['best_e4'])}，"
         f"四路={','.join(str(value) for value in snap['fast_rel'])}，P_ΔV={snap['fast_pdv']}",
-        f"快验存活：{snap['fast_alive']}    最好 ē4：{_fmt(snap['best_e4'])}",
+        f"快验存活（起点起 200 步）：{snap['fast_alive']}    最好 ē4：{_fmt(snap['best_e4'])}",
+        f"快验 z_ip：{snap.get('fast_z_ip') or '空'}，平顶 Ip 偏差：{snap.get('fast_bias_ip') or '空'} kA，"
+        f"四起点未存活率之差：{_fmt(snap.get('start_gap', float('nan')), 3)}",
         f"快验 ē3（700/720/740）={snap.get('e3') or '空'}，ē2（700/740）={snap.get('e2') or '空'}",
         f"训练 660 未存活率（20 轮）{_fmt(snap.get('fail_660', float('nan')), 3)}，"
         f"失败时刻中位数 {_fmt(snap.get('fail_ms_660', float('nan')), 0)} ms",
@@ -1055,6 +1081,9 @@ def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks
     judged = _round12(snap, run_dir)
     if judged:
         line += " " + judged
+    watched13 = _round13(snap, run_dir)
+    if watched13:
+        line += " " + watched13
     line += " " + plateau_status(run_dir, snap.get("diag_rows"))
     if checks and checks % 4 == 0 and run_dir:
         line += " 图：" + _figure_note(run_dir, snap)
@@ -1082,8 +1111,10 @@ def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks
     watched = _section6(snap, run_dir) or "第 9 节期望：这一拍没有超出。"
     plateau = plateau_status(run_dir, snap.get("diag_rows"))
     judged = _round12(snap, run_dir)
+    watched13 = _round13(snap, run_dir)
     e3 = _e3_detail(run_dir) if "E3" in extra else ""
-    extra = "\n".join(part for part in (_best_note(run_dir), watched, judged, plateau, e3, extra) if part)
+    extra = "\n".join(
+        part for part in (_best_note(run_dir), watched, watched13, judged, plateau, e3, extra) if part)
     send_mail(kind, _mail_body(kind, snap, run_dir, extra), state, state_path)
     return True
 
@@ -1097,6 +1128,37 @@ def _steps_in_level(run_dir: Path | None, steps: float, level: float) -> float:
         entry = _level_entry_steps(run_dir, 0.5)
         return steps - entry if entry == entry else float("nan")
     return float("nan")
+
+
+def _round13(snap: dict, run_dir: Path | None) -> str:
+    """Round-13 watch notes. They do not stop training and do not write STOP."""
+    notes = []
+    try:
+        z_ip = float(snap.get("fast_z_ip"))
+    except (TypeError, ValueError):
+        z_ip = float("nan")
+    if z_ip == z_ip and abs(z_ip) >= Z_IP_RAIL:
+        notes.append(f"快验 z_ip {z_ip:.2f} 贴 ±5")
+    try:
+        bias = float(snap.get("fast_bias_ip"))
+    except (TypeError, ValueError):
+        bias = float("nan")
+    if bias == bias and abs(bias) > IP_BIAS_LIMIT:
+        notes.append(f"快验平顶 Ip 偏差 {bias:.1f} kA，绝对值 > {IP_BIAS_LIMIT:.0f}")
+    gap = snap.get("start_gap", float("nan"))
+    try:
+        gap = float(gap)
+    except (TypeError, ValueError):
+        gap = float("nan")
+    steps = snap.get("steps_f", float("nan"))
+    if steps == steps and steps >= 200_000 and gap == gap and gap > START_GAP_R13:
+        notes.append(f"四起点未存活率之差 {gap:.3f} > {START_GAP_R13}")
+    down = _down_burst(run_dir)
+    if down:
+        notes.append(down)
+    if not notes:
+        return ""
+    return "第 13 轮监督：" + "；".join(notes)
 
 
 def _round12(snap: dict, run_dir: Path | None) -> str:

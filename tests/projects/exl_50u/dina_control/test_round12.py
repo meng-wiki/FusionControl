@@ -60,10 +60,10 @@ def _rows(path: Path) -> list[dict]:
 
 class TestRound12(unittest.TestCase):
     def test_training_start_weights(self):
-        self.assertEqual(START_WEIGHTS, {660: 0.40, 700: 0.20, 720: 0.20, 740: 0.20})
+        self.assertEqual(START_WEIGHTS, {660: 0.25, 700: 0.25, 720: 0.25, 740: 0.25})
         narrowed = start_weights_for([660, 700])
-        self.assertAlmostEqual(float(narrowed[0]), 0.40 / 0.60)
-        self.assertAlmostEqual(float(narrowed[1]), 0.20 / 0.60)
+        self.assertAlmostEqual(float(narrowed[0]), 0.5)
+        self.assertAlmostEqual(float(narrowed[1]), 0.5)
         sim = DinaSimulator("draw", _cfg())
         shots, starts = [], []
         for _ in range(20_000):

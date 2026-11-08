@@ -1069,10 +1069,10 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
             "shot": EVAL_SHOT,
             "fixed_shot": EVAL_SHOT,
             "train_shots": [EVAL_SHOT],
-            # 14795 table task, 700 -> 1200 ms (plan 5.1).
-            "max_steps": 500,
-            "base_max_steps": 500,
-            "full_max_steps": 500,
+            # 14795 table task, 700 -> 900 ms. Logged only; not an early-stop input.
+            "max_steps": 200,
+            "base_max_steps": 200,
+            "full_max_steps": 200,
             "start_ms_override": 700,
             "cutoff_ms": simulator.cutoff_ms,
             "target_mode": "table",

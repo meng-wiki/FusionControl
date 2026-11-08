@@ -683,10 +683,9 @@ class TestRound7(unittest.TestCase):
         self.assertEqual(held.gate, 1.0)
         for _ in range(99):
             mean, penalty = held.update(error, flat)
-        expected = 1.0 - (0.99 ** 100)
-        self.assertAlmostEqual(float(mean[0]), expected, places=6)
+        expected = 1.0 - ((29.0 / 30.0) ** 100)
+        self.assertAlmostEqual(float(mean[0]), expected, places=5)
         self.assertAlmostEqual(penalty, 2.0 * expected, delta=0.02)
-        self.assertAlmostEqual(penalty, 1.26, delta=0.02)
         held.update(error, moving)
         self.assertEqual(held.gate, 0.0)
         self.assertEqual(held.last_b, 0.0)

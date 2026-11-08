@@ -37,7 +37,7 @@ SURVIVAL_BONUS = 25.0
 # outside it the means are cleared.
 BIAS_CHANNELS = ("ip", "rmax", "kappa")
 BIAS_SOURCE_INDEX = (0, 2, 3)
-BIAS_TAU_MS = 100.0
+BIAS_TAU_MS = 30.0
 BIAS_COEFF = (2.0, 4.0, 4.0)
 BIAS_CAP = 2.0
 BIAS_DREF = 0.5
@@ -187,7 +187,7 @@ def bias_penalty(means, gate=1.0) -> float:
 
 
 class BiasTracker:
-    """100 ms exponential mean of the true Ip / Rmax / κ error.
+    """30 ms exponential mean of the true Ip / Rmax / κ error.
 
     ``epsilon`` is (target − true measurement) / scale, with no delay and no
     noise. ``dref`` is the same 4-vector the policy sees (50 ms × target rate

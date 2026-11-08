@@ -39,8 +39,11 @@ def horizon_for(level: float, base: int = 200, full: int = 540,
 # describes the single 700 ms start used by older checkpoints. Training no
 # longer calls that table.
 ALL_STARTS = (660, 700, 720, 740)
-# Training draws 660 more often. Fast eval and confirmation stay uniform.
-START_WEIGHTS = {660: 0.40, 700: 0.20, 720: 0.20, 740: 0.20}
+# Equal weight on each start. Fast eval and confirmation stay uniform.
+START_WEIGHTS = {660: 0.25, 700: 0.25, 720: 0.25, 740: 0.25}
+# Every linear-schedule training episode. The four starts therefore end at
+# 860 / 900 / 920 / 940 ms. Evaluation does not use this.
+TRAIN_HORIZON_STEPS = 200
 LEVEL_STARTS = (700,)
 # Linear schedule. Only the offset scale and the terminal penalty move.
 # p = min(env_steps / SCHEDULE_END_STEPS, 1), then both hold.
@@ -48,12 +51,13 @@ SCHEDULE_END_STEPS = 280_000
 OFFSET_AMP = (0.25, 1.0)
 TERMINAL = (-600.0, -3000.0)
 # Fixed from iteration 1. These are the round-10 L2 target and physics settings.
+# horizon_end_ms stays on LEVELS only, for old checkpoints. Training length is
+# TRAIN_HORIZON_STEPS and does not read that field.
 FIXED_SPEC = {
     "name": "fixed",
     "ip_scale": (0.70, 1.10),
     "shape_frac": 1.0,
     "start_ms": ALL_STARTS,
-    "horizon_end_ms": 1200,
     "p_ip_change": 0.5,
     "p_shape_change": 0.3,
     "physics": ("client", "vs_pid", "dina"),

@@ -11,7 +11,8 @@ from typing import Any, Dict, Optional, Sequence
 import numpy as np
 
 from .curriculum import (
-    FIXED_SPEC, horizon_for, level_spec, offset_amp, start_weights_for, terminal_penalty,
+    FIXED_SPEC, TRAIN_HORIZON_STEPS, horizon_for, level_spec, offset_amp,
+    start_weights_for, terminal_penalty,
 )
 from .default_ray import (
     ACTION_MAX, ACTION_MIN, PF34_PAIR, pf34_enabled, pf34_res_ohm, zero_volt_action,
@@ -551,9 +552,7 @@ class DinaSimulator(_GymBase):
     def _horizon(self) -> int:
         start = getattr(self, "start_ms", None)
         if self.linear_schedule and not self.is_evaluation:
-            choices = getattr(self, "start_ms_choices", None) or [700]
-            origin = int(min(choices)) if start is None else int(start)
-            return max(1, int(round(self._episode_cutoff() - origin)))
+            return int(TRAIN_HORIZON_STEPS)
         if self.level_table:
             return horizon_for(self.curriculum_level, 200, 540, start_ms=start)
         return horizon_for(

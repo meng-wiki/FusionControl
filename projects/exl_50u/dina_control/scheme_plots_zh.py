@@ -1,4 +1,4 @@
-"""Chinese diagnostic figures for the 20561 round-12 run.
+"""Chinese diagnostic figures for the 20561 round-13 run.
 
 The axis is environment steps in thousands. A 20-iteration mean is the solid
 line and the raw value is a thin pale line. Vertical dashes mark 200,000
@@ -129,7 +129,7 @@ def _pair(ax, x, rows, key, label, color=None):
 
 
 def plot_zh(run_dir) -> list[str]:
-    """Write the ten Chinese figures. Returns the paths that were written."""
+    """Write the Chinese figures. Returns the paths that were written."""
     run_dir = Path(run_dir)
     rows = _read(run_dir / "diag.csv")
     if not rows:
@@ -140,6 +140,7 @@ def plot_zh(run_dir) -> list[str]:
     decay = _decay_mark(rows, run_dir)
     val = _read(run_dir / "eval_node" / "val_history.csv")
     control = _read(run_dir / "eval_node" / "val_history_train_shot.csv")
+    ext = _read(run_dir / "eval_node" / "val_history_ext1200.csv")
     written = [
         _reward(out / "01_reward.png", x, rows, decay),
         _entropy(out / "02_entropy.png", x, rows, decay),
@@ -149,14 +150,16 @@ def plot_zh(run_dir) -> list[str]:
         _train_error(out / "06_rel_error_train.png", x, rows, decay),
         _val_error(out / "07_rel_error_val.png", val, decay),
         _schedule(out / "08_schedule.png", x, rows, decay),
-        _survival(out / "09_survival.png", x, rows, val, control, decay),
+        _survival(out / "09_survival.png", x, rows, val, control, decay, ext),
         _flat_bias(out / "10_flat_bias.png", x, rows, val, control, decay),
     ]
+    if ext:
+        written.append(_ext1200(out / "11_ext1200.png", ext, decay))
     return [str(path) for path in written]
 
 
 def snapshot_zh(run_dir, iteration) -> str:
-    """Copy the current Chinese figures under the round-12 results root."""
+    """Copy the current Chinese figures under the round-13 results root."""
     src = Path(run_dir) / "figures_zh"
     pngs = sorted(path for path in src.glob("*.png") if path.is_file())
     if not pngs or iteration in (None, ""):
@@ -166,7 +169,7 @@ def snapshot_zh(run_dir, iteration) -> str:
     except (TypeError, ValueError):
         return ""
     root = os.environ.get("DINA_RESULTS_DIR", "").strip()
-    base = Path(root) if root else Path(run_dir).parent.parent
+    base = Path(root) if root else Path("/home/nkuai/data/workarea/dina-20561-r13-results")
     dest = base / "figures_zh_snapshots" / f"iter{label}"
     dest.mkdir(parents=True, exist_ok=True)
     for path in pngs:
@@ -266,7 +269,7 @@ def _disruption(path, x, rows, decay):
     _legend(right, fontsize=7, loc="lower right")
     _marks(axes[0], decay)
     _marks(axes[1], decay)
-    axes[1].set_xlabel("环境步数（千步）")
+    axes[1].set_xlabel("环境步数（千步），训练回合 200 步")
     return _save(fig, path)
 
 
@@ -279,8 +282,8 @@ def _train_error(path, x, rows, decay):
         ax.set_title(title)
         _legend(ax, fontsize=7)
         _marks(ax, decay)
-    axes[1, 0].set_xlabel("环境步数（千步）")
-    axes[1, 1].set_xlabel("环境步数（千步）")
+    axes[1, 0].set_xlabel("环境步数（千步），训练回合 200 步")
+    axes[1, 1].set_xlabel("环境步数（千步），训练回合 200 步")
     fig.suptitle("训练平顶四路相对误差")
     return _save(fig, path)
 
@@ -337,7 +340,7 @@ def _val_error(path, rows, decay):
             axes[1].plot(x[~alive], np.zeros(np.count_nonzero(~alive)), "x", color="0.4")
     axes[0].axhline(0.035, color="0.35", linestyle="--", linewidth=0.8, label="0.035")
     axes[0].set_ylabel("ē4")
-    axes[0].set_title("快验 14795 四路相对误差与 ē4")
+    axes[0].set_title("快验（起点起 200 步）")
     _legend(axes[0], fontsize=7)
     axes[1].set_ylabel("相对误差")
     _legend(axes[1], fontsize=7, ncol=4)
@@ -386,7 +389,7 @@ def _survival_points(ax, rows, prefix: str):
         ax.plot(x, y, "o", label=f"{prefix} {start}")
 
 
-def _survival(path, x, rows, val, control, decay):
+def _survival(path, x, rows, val, control, decay, ext=None):
     fig, axes = plt.subplots(2, 1, figsize=(8.4, 6.2), sharex=False)
     _pair(axes[0], x, rows, "episode_len_mean", "平均长度")
     right = axes[0].twinx()
@@ -398,15 +401,37 @@ def _survival(path, x, rows, val, control, decay):
     _legend(axes[0], loc="upper left", fontsize=7)
     _legend(right, loc="upper right", fontsize=7)
     _marks(axes[0], decay)
-    axes[0].set_xlabel("环境步数（千步）")
+    axes[0].set_xlabel("环境步数（千步），训练回合 200 步")
     _survival_points(axes[1], val, "14795")
     _survival_points(axes[1], control, "训练炮")
+    _ext_survival_points(axes[1], ext)
     axes[1].set_ylim(-0.05, 1.05)
     axes[1].set_ylabel("该起点是否活满")
     axes[1].set_xlabel("环境步数（千步）")
     _legend(axes[1], fontsize=7, ncol=4)
     _marks(axes[1], decay)
     return _save(fig, path)
+
+
+def _ext_survival_points(ax, rows):
+    """Hollow points: the same four starts rolled to 1200 ms. Diagnostic only."""
+    if not rows:
+        return
+    grouped = {}
+    for row in rows:
+        try:
+            step = float(row.get("env_steps"))
+            start = int(float(row.get("start_ms")))
+            alive = float(row.get("alive_1200"))
+        except (TypeError, ValueError):
+            continue
+        if step == step:
+            grouped.setdefault(start, []).append((step / 1000.0, 1.0 if alive == 1.0 else 0.0))
+    for start, points in grouped.items():
+        xs = [item[0] for item in points]
+        ys = [item[1] for item in points]
+        ax.plot(xs, ys, "o", markerfacecolor="none", markeredgewidth=1.2,
+                label=f"1200 ms {start}")
 
 
 def _by_step(rows, key) -> dict:
@@ -451,7 +476,7 @@ def _flat_bias(path, x, rows, val, control, decay):
         axes[0].plot(vx, _col(val, "bias_rmax_flat_mm") - train_r, color="0.45",
                      linewidth=1.0, linestyle=":", label="Rmax 差（14795 − 训练炮）mm")
     axes[0].axhline(0.0, color="black", linewidth=1.4)
-    axes[0].set_title("快验平顶 κ 与 Rmax 偏差（目标 − 实测，负数为偏高）")
+    axes[0].set_title("快验平顶 κ 与 Rmax 偏差（800 ms 到各条终点，目标 − 实测，负数为偏高）")
     axes[0].set_ylabel("目标 − 实测")
     _legend(axes[0], fontsize=7, ncol=4)
     axes[0].set_xlabel("环境步数（千步）")
@@ -461,5 +486,90 @@ def _flat_bias(path, x, rows, val, control, decay):
     axes[1].set_ylabel("偏差项均值绝对值")
     _legend(axes[1], fontsize=8)
     axes[1].set_xlabel("环境步数（千步）")
+    _marks(axes[1], decay)
+    return _save(fig, path)
+
+
+def _cause_color(kind: str, alive: bool) -> str:
+    if alive:
+        return "C2"
+    text = str(kind or "")
+    if text.startswith("线圈超限") and "CS" in text:
+        return "C0"
+    if text.startswith("线圈超限"):
+        return "C1"
+    if text.startswith("破裂") or text == "":
+        return "C3"
+    return "0.35"
+
+
+def _ext1200(path, rows, decay):
+    """Death time and the three-part ē of the 1200 ms diagnostic roll."""
+    fig, axes = plt.subplots(2, 1, figsize=(8.4, 7.2), sharex=True)
+    axes[0].axhspan(860, 940, color="0.85", zorder=0, label="训练段终点 860–940 ms")
+    markers = {660: "o", 700: "s", 720: "^", 740: "D"}
+    seen = set()
+    for row in rows:
+        try:
+            step = float(row.get("env_steps")) / 1000.0
+            start = int(float(row.get("start_ms")))
+            alive = int(float(row.get("alive_1200") or 0)) == 1
+        except (TypeError, ValueError):
+            continue
+        if step != step:
+            continue
+        if alive:
+            death = 1200.0
+        else:
+            try:
+                death = float(row.get("death_ms"))
+            except (TypeError, ValueError):
+                death = float("nan")
+        kind = str(row.get("fail_kind") or "")
+        color = _cause_color(kind, alive)
+        label_key = ("活到 1200", color) if alive else (kind or "破裂", color)
+        label = ""
+        if label_key not in seen:
+            seen.add(label_key)
+            label = label_key[0]
+        axes[0].scatter(
+            [step], [death], c=color, marker=markers.get(start, "o"),
+            s=28, zorder=3, label=label or None)
+    axes[0].set_ylabel("死亡时刻 (ms)")
+    axes[0].set_ylim(600, 1250)
+    axes[0].set_title("滚到 1200 ms（只作诊断，不参与早停）")
+    _legend(axes[0], fontsize=7, ncol=3)
+    _marks(axes[0], decay)
+    grouped = {}
+    for row in rows:
+        try:
+            step = float(row.get("env_steps"))
+        except (TypeError, ValueError):
+            continue
+        if step != step:
+            continue
+        bucket = grouped.setdefault(step, {"e_200": [], "e_flat_out": [], "e_down": []})
+        for key in bucket:
+            try:
+                value = float(row.get(key, "nan"))
+            except (TypeError, ValueError):
+                value = float("nan")
+            if value == value:
+                bucket[key].append(value)
+    if grouped:
+        steps = sorted(grouped)
+        x = np.asarray(steps, dtype=float) / 1000.0
+        for key, label, color in (
+            ("e_200", "200 步段", "C0"),
+            ("e_flat_out", "段外平顶到 1100", "C1"),
+            ("e_down", "降段", "C3"),
+        ):
+            y = [float(np.mean(grouped[step][key])) if grouped[step][key] else float("nan")
+                 for step in steps]
+            axes[1].plot(x, y, "o-", color=color, label=label)
+    axes[1].set_ylabel("ē")
+    axes[1].set_xlabel("环境步数（千步）")
+    axes[1].set_title("三段 ē（只作诊断，不参与早停）")
+    _legend(axes[1], fontsize=8)
     _marks(axes[1], decay)
     return _save(fig, path)

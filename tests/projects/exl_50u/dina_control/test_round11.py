@@ -71,20 +71,22 @@ class TestRound11Schedule(unittest.TestCase):
         self.assertAlmostEqual(terminal_penalty(1.0), -3000.0)
 
     def test_horizons(self):
-        for start, steps in ((660, 540), (700, 500), (720, 480), (740, 460)):
+        for start in (660, 700, 720, 740):
             sim = DinaSimulator("h", _cfg(
                 _Plant(), fixed_shot=14488, shot=14488, start_ms_override=start,
             ))
             sim.reset()
-            self.assertEqual(sim.max_steps, steps)
-            self.assertEqual(int(round(cutoff_for_shot(14488) - start)), steps)
-        for start, steps in ((660, 480), (700, 440), (720, 420), (740, 400)):
+            self.assertEqual(sim.max_steps, 200)
+            self.assertEqual(sim._episode_limit(), 200)
+            self.assertEqual(int(sim.start_ms) + 200, {660: 860, 700: 900, 720: 920, 740: 940}[start])
+        for start, room in ((660, 480), (700, 440), (720, 420), (740, 400)):
             sim = DinaSimulator("h20561", _cfg(
                 _Plant(), fixed_shot=20561, shot=20561, start_ms_override=start,
                 train_shots=[20561],
             ))
             sim.reset()
-            self.assertEqual(sim.max_steps, steps)
+            self.assertEqual(sim.max_steps, 200)
+            self.assertEqual(int(round(cutoff_for_shot(20561) - start)), room)
 
     def test_draws_and_fixed_origin(self):
         sim = DinaSimulator("draw", _cfg(_Plant(), seed=0))
@@ -97,7 +99,7 @@ class TestRound11Schedule(unittest.TestCase):
         for shot in SHOTS:
             share = shots.count(shot) / len(shots)
             self.assertAlmostEqual(share, 1.0 / 3.0, delta=0.01)
-        expected = {660: 0.40, 700: 0.20, 720: 0.20, 740: 0.20}
+        expected = {660: 0.25, 700: 0.25, 720: 0.25, 740: 0.25}
         for start, target in expected.items():
             share = starts.count(start) / len(starts)
             self.assertAlmostEqual(share, target, delta=0.01)
@@ -156,8 +158,11 @@ class TestRound11Schedule(unittest.TestCase):
             self.assertEqual(meta["schedule"]["terminal_penalty"], [-600.0, -3000.0])
             self.assertEqual(meta["bias_coeff"], [2.0, 4.0, 4.0])
             self.assertEqual(meta["start_weights"], {
-                "660": 0.4, "700": 0.2, "720": 0.2, "740": 0.2,
+                "660": 0.25, "700": 0.25, "720": 0.25, "740": 0.25,
             })
+            self.assertEqual(meta["train_horizon_steps"], 200)
+            self.assertEqual(meta["fast_horizon_steps"], 200)
+            self.assertEqual(meta["bias_tau_ms"], 30.0)
             self.assertEqual(meta["lr_rule"]["origin"], "fixed 260000")
             self.assertEqual(meta["action_origin"]["shot"], 14488)
             self.assertEqual(meta["action_origin"]["ms"], 700)

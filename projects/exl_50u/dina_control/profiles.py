@@ -420,13 +420,18 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
         payload["obs_version"] = sim.get("obs_version", "v7")
     from .curriculum import (
         ALL_STARTS, LEVELS, OFFSET_AMP, SCHEDULE_END_STEPS, START_WEIGHTS, TERMINAL,
+        TRAIN_HORIZON_STEPS,
     )
     from .default_ray import LR_RULE
-    from .rewards import BIAS_COEFF
+    from .evaluate_suite import FAST_HORIZON_STEPS
+    from .rewards import BIAS_COEFF, BIAS_TAU_MS
     payload["starts"] = [int(value) for value in ALL_STARTS]
     payload["start_weights"] = {
         str(int(key)): float(value) for key, value in START_WEIGHTS.items()
     }
+    payload["train_horizon_steps"] = int(TRAIN_HORIZON_STEPS)
+    payload["fast_horizon_steps"] = int(FAST_HORIZON_STEPS)
+    payload["bias_tau_ms"] = float(BIAS_TAU_MS)
     payload["schedule"] = {
         "end_steps": int(SCHEDULE_END_STEPS),
         "offset_amp": [float(value) for value in OFFSET_AMP],

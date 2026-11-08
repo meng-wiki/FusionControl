@@ -182,7 +182,7 @@ class TestRound10(unittest.TestCase):
         self.assertEqual(meta["curriculum"]["L1"]["horizon_end_ms"], 1200)
         self.assertEqual(meta["lr_rule"]["fail_gate"], 0.30)
         self.assertEqual(meta["lr_rule"]["origin"], "fixed 260000")
-        self.assertEqual(meta["start_weights"]["660"], 0.4)
+        self.assertEqual(meta["start_weights"]["660"], 0.25)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,9 @@ NOISY_SEEDS = (1, 2)
 TRANSITION_WINDOW_MS = (780.0, 840.0)
 # Fast eval, confirmation and the 20561 test. Every episode is noisy.
 FAST_STARTS = ((660, 101), (700, 102), (720, 103), (740, 104))
+# Fast eval, the training-shot control and confirmation stop 200 ms after the start.
+FAST_HORIZON_STEPS = 200
+EXT_CUTOFF_MS = 1200.0
 # Training-shot control. Not an E1/E3 input. One row per start, mixed shots.
 TRAIN_CONTROL = (
     (14488, 660, 101),
@@ -56,12 +59,25 @@ def steps_to_cutoff(start_ms: float) -> int:
 
 def _noisy_table(shot: int, start: int, seed: int, group: str = "table") -> dict:
     end = cutoff_for_shot(shot)
+    return _windowed_table(shot, start, seed, group, steps=int(round(end - float(start))), cutoff=end)
+
+
+def _windowed_table(shot: int, start: int, seed: int, group: str,
+                    *, steps: int, cutoff: float) -> dict:
     return {
         "shot": int(shot), "target_mode": "table", "start_ms": int(start),
-        "max_steps": int(round(end - float(start))), "cutoff_ms": float(end),
+        "max_steps": int(steps), "cutoff_ms": float(cutoff),
         "eval_seeds": (int(seed),), "apply_noise": True, "in_dist": True,
         "group": group,
     }
+
+
+def _fast_window(shot: int, start: int, seed: int, group: str = "table") -> dict:
+    """Noisy table episode that ends at the training horizon (start + 200 ms)."""
+    return _windowed_table(
+        shot, start, seed, group,
+        steps=FAST_HORIZON_STEPS, cutoff=float(start) + FAST_HORIZON_STEPS,
+    )
 
 
 def _two_phase_spec(shot: int, flat: float, shape, start: int, seeds=(0,), noise=False) -> dict:
@@ -92,19 +108,33 @@ VAL_SUITE = tuple(
 
 
 def fast_eval_specs(shot: int = EVAL_SHOT) -> list[dict]:
-    return [_noisy_table(shot, start, seed) for start, seed in FAST_STARTS]
+    return [_fast_window(shot, start, seed) for start, seed in FAST_STARTS]
 
 
 def train_control_specs() -> list[dict]:
     """Four noisy table episodes on the training shots. Not an early-stop input."""
-    return [_noisy_table(shot, start, seed) for shot, start, seed in TRAIN_CONTROL]
+    return [_fast_window(shot, start, seed) for shot, start, seed in TRAIN_CONTROL]
 
 
 def confirm_specs(shot: int = EVAL_SHOT) -> list[dict]:
-    rows = [_noisy_table(shot, start, seed) for start, seed in CONFIRM_TABLE]
+    rows = [_fast_window(shot, start, seed) for start, seed in CONFIRM_TABLE]
     for flat, shape, start, seed in CONFIRM_RANDOM:
-        rows.append(_two_phase_spec(shot, flat, shape, start, seeds=(seed,), noise=True))
+        spec = _two_phase_spec(shot, flat, shape, start, seeds=(seed,), noise=True)
+        spec["max_steps"] = FAST_HORIZON_STEPS
+        spec["cutoff_ms"] = float(start) + FAST_HORIZON_STEPS
+        rows.append(spec)
     return rows
+
+
+def fast_eval_ext_specs(shot: int = EVAL_SHOT) -> list[dict]:
+    """Same four starts and seeds as the fast eval, rolled to 1200 ms. Diagnostic only."""
+    return [
+        _windowed_table(
+            shot, start, seed, "table",
+            steps=int(round(EXT_CUTOFF_MS - float(start))), cutoff=EXT_CUTOFF_MS,
+        )
+        for start, seed in FAST_STARTS
+    ]
 
 
 def test_20561_specs() -> list[dict]:
@@ -172,6 +202,7 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
             "z_ip": nan, "z_rmin": nan, "z_rmax": nan, "z_kappa": nan,
             "bias_gate_open_ms": nan, "disrupt_bias_gate": nan, "disrupt_bias_m": "",
             "fail_kind": "", "fail_segment": "",
+            "e_200": nan, "e_flat_out": nan, "e_down": nan, "e_out": nan,
             "plant_error": 0,
         }
         for prefix in ("ramp", "flat"):
@@ -277,8 +308,28 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
     rels = _relative_means(ip, ip_ref, shape, shape_ref, alive)
     out["rel_ip"], out["rel_rmin"], out["rel_rmax"], out["rel_kappa"] = rels
     out["e_bar"] = float(np.mean(rels)) if survive_full and np.all(np.isfinite(rels)) else nan
+    end_200 = float(start_ms) + float(FAST_HORIZON_STEPS)
+    out["e_200"] = _segment_ebar(
+        ip, ip_ref, shape, shape_ref, alive & (time_ms <= end_200 + 1e-6))
+    out["e_flat_out"] = _segment_ebar(
+        ip, ip_ref, shape, shape_ref,
+        alive & (time_ms > end_200 + 1e-6) & (time_ms >= T_FLAT_MS) & (time_ms <= 1100.0 + 1e-6))
+    out["e_down"] = _segment_ebar(
+        ip, ip_ref, shape, shape_ref,
+        alive & (time_ms > 1100.0) & (time_ms <= float(cutoff_ms) + 1e-6))
+    out["e_out"] = _segment_ebar(
+        ip, ip_ref, shape, shape_ref,
+        alive & (time_ms > end_200 + 1e-6) & (time_ms <= float(cutoff_ms) + 1e-6))
     out.update(_step_penalty_metrics(rows))
     return out
+
+
+def _segment_ebar(ip, ip_ref, shape, shape_ref, mask) -> float:
+    """Mean of the four relative errors on ``mask``. NaN when the mask is empty."""
+    rels = _relative_means(ip, ip_ref, shape, shape_ref, mask)
+    if not np.all(np.isfinite(rels)):
+        return float("nan")
+    return float(np.mean(rels))
 
 
 def _fail_kind(reason: str, failed: bool) -> str:
@@ -752,7 +803,8 @@ EPISODE_FIELDS = (
     "mae_kappa_flat", "steps_flat",
     "ip_800_900", "max_ip_rel_780_840", "max_ip_kA_780_840", "cs_v_mean_ramp",
     "mean_step_score", "sat_frac", "volt_tv", "obs_delay_steps",
-    "e_bar", "rel_ip", "rel_rmin", "rel_rmax", "rel_kappa",
+    "e_bar", "e_200", "e_flat_out", "e_down", "e_out",
+    "rel_ip", "rel_rmin", "rel_rmax", "rel_kappa",
     "p_dv_mean", "p_coil_mean", "failure_reason", "coil_limit", "plant_error",
     "bias_ip_flat_kA", "bias_rmin_flat_mm", "bias_rmax_flat_mm", "bias_kappa_flat",
     "z_ip", "z_rmin", "z_rmax", "z_kappa",

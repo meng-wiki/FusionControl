@@ -24,6 +24,20 @@ from .selection import (
     select_candidates,
 )
 
+EXT_FIELDS = (
+    "checkpoint", "iteration", "env_steps", "start_ms", "eval_seed",
+    "alive_1200", "death_ms", "fail_kind", "fail_segment",
+    "e_200", "e_flat_out", "e_down",
+)
+
+
+def apply_fast_eval(state, *, env_steps, iteration, e4, n_alive, n_total=4, ext=None):
+    """Update E1/E3 from the 200-step fast eval. ``ext`` is not read."""
+    del ext
+    return note_fast_eval(
+        state, env_steps=env_steps, iteration=iteration, e4=e4,
+        n_alive=n_alive, n_total=n_total)
+
 HISTORY_FIELDS = (
     "checkpoint", "iteration", "env_steps", "e4",
     "e3_700_720_740", "e2_700_740",
@@ -338,7 +352,7 @@ class Watcher:
         summary = _fast_summary(rows)
         iteration = int(meta["iteration"])
         env_steps = float(meta.get("env_steps") or float("nan"))
-        self.fast_state = note_fast_eval(
+        self.fast_state = apply_fast_eval(
             self.fast_state, env_steps=int(env_steps) if _finite(env_steps) else 0,
             iteration=iteration, e4=summary["e4"], n_alive=summary["n_alive"],
             n_total=max(int(summary["n_total"]), 1))
@@ -357,12 +371,14 @@ class Watcher:
             json.dumps(summary, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
         self._append_history(summary)
         self._maybe_stop(summary)
-        # Persist the 14795 result before the control group. A control failure
-        # must not rerun this eval and count E1/E3 twice.
+        # Persist the 14795 result before the 1200 ms curve and the control
+        # group. Neither of those may rerun this eval or count E1/E3 twice.
         key = str(checkpoint)
         self.state["done"] = list(self.state.get("done") or []) + [key]
         self.state["fast_ran"] = list(self.state.get("fast_ran") or []) + [key]
         self._save_state()
+        self._record_ext(checkpoint, meta)
+        self._refresh_figures(iteration)
         self._try_control(checkpoint, meta)
         return summary
 
@@ -412,12 +428,60 @@ class Watcher:
 
     def _append_history(self, summary: dict) -> None:
         self._append_csv(self.out_dir / "val_history.csv", summary)
+
+    def _refresh_figures(self, iteration) -> None:
         try:
             from .scheme_plots_zh import plot_zh, snapshot_zh
             plot_zh(self.run_dir)
-            snapshot_zh(self.run_dir, summary.get("iteration"))
+            snapshot_zh(self.run_dir, iteration)
         except Exception as exc:
             print(f"中文诊断图更新失败：{exc}", flush=True)
+
+    def _record_ext(self, checkpoint: Path, meta: dict) -> None:
+        """Roll the same four starts to 1200 ms. Log only. Does not stop training."""
+        try:
+            from .evaluate_suite import fast_eval_ext_specs, run_jobs
+
+            jobs = []
+            for spec in fast_eval_ext_specs():
+                jobs.append({
+                    "checkpoint": str(checkpoint),
+                    "spec": spec,
+                    "seed": int(spec["eval_seeds"][0]),
+                })
+            rows = run_jobs(self.cfg, jobs, self.endpoints or None)
+            self._append_ext(checkpoint, meta, rows)
+        except Exception as exc:
+            print(f"1200 ms 诊断曲线失败，不计入早停：{exc}", flush=True)
+
+    def _append_ext(self, checkpoint: Path, meta: dict, rows: list[dict]) -> None:
+        path = self.out_dir / "val_history_ext1200.csv"
+        new = not path.is_file()
+        iteration = int(meta["iteration"])
+        env_steps = meta.get("env_steps", "")
+        with path.open("a", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(EXT_FIELDS), extrasaction="ignore")
+            if new:
+                writer.writeheader()
+            for row in rows:
+                try:
+                    alive = int(float(row.get("survive_full") or 0)) == 1
+                except (TypeError, ValueError):
+                    alive = False
+                writer.writerow({
+                    "checkpoint": str(checkpoint),
+                    "iteration": iteration,
+                    "env_steps": env_steps,
+                    "start_ms": row.get("start_ms", ""),
+                    "eval_seed": row.get("eval_seed", ""),
+                    "alive_1200": int(alive),
+                    "death_ms": "" if alive else row.get("disrupt_ms", ""),
+                    "fail_kind": "" if alive else row.get("fail_kind", ""),
+                    "fail_segment": "" if alive else row.get("fail_segment", ""),
+                    "e_200": row.get("e_200", ""),
+                    "e_flat_out": row.get("e_flat_out", ""),
+                    "e_down": row.get("e_down", ""),
+                })
 
     def _append_csv(self, path: Path, summary: dict) -> None:
         new = not path.is_file()
