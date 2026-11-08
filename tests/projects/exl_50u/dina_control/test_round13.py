@@ -7,7 +7,7 @@ import numpy as np
 
 from projects.exl_50u.dina_control.curriculum import START_WEIGHTS, TRAIN_HORIZON_STEPS
 from projects.exl_50u.dina_control.dina_simulator import DinaSimulator
-from projects.exl_50u.dina_control.eval_watcher import apply_fast_eval
+from projects.exl_50u.dina_control.eval_watcher import apply_fast_eval, disruption_count
 from projects.exl_50u.dina_control.evaluate_suite import (
     FAST_HORIZON_STEPS,
     confirm_specs,
@@ -198,6 +198,42 @@ class TestRound13(unittest.TestCase):
         self.assertEqual(again["e3_streak"], direct["e3_streak"])
         self.assertEqual(again["best_e4"], direct["best_e4"])
         self.assertEqual(again["e3_streak"], 0)
+
+    def test_disruption_does_not_count_toward_e3(self):
+        rows = [
+            {"survive_full": 0, "fail_kind": "破裂", "failure_reason": "disruption"},
+            {"survive_full": 0, "fail_kind": "", "failure_reason": "nonfinite"},
+            {"survive_full": 0, "fail_kind": "线圈超限:CS", "failure_reason": "coil_limit:CS"},
+            {"survive_full": 1, "fail_kind": "", "failure_reason": ""},
+        ]
+        self.assertEqual(disruption_count(rows), 2)
+        state = None
+        for iteration, steps in ((220, 211_200), (240, 230_400)):
+            state = note_fast_eval(
+                state, env_steps=steps, iteration=iteration, e4=float("nan"),
+                n_alive=0, n_total=4, n_disrupt=4)
+        self.assertEqual(state["e3_streak"], 0)
+        self.assertEqual(state["rule"], "")
+        coils = None
+        for iteration, steps in ((220, 211_200), (240, 230_400)):
+            coils = note_fast_eval(
+                coils, env_steps=steps, iteration=iteration, e4=float("nan"),
+                n_alive=2, n_total=4, n_disrupt=0)
+        self.assertEqual(coils["e3_streak"], 2)
+        self.assertEqual(coils["rule"], "E3")
+        mixed = note_fast_eval(
+            None, env_steps=211_200, iteration=220, e4=float("nan"),
+            n_alive=1, n_total=4, n_disrupt=2)
+        mixed = note_fast_eval(
+            mixed, env_steps=230_400, iteration=240, e4=float("nan"),
+            n_alive=1, n_total=4, n_disrupt=2)
+        self.assertEqual(mixed["e3_streak"], 0)
+        self.assertEqual(mixed["rule"], "")
+        early = note_fast_eval(
+            None, env_steps=19_200, iteration=20, e4=float("nan"),
+            n_alive=0, n_total=4, n_disrupt=0)
+        self.assertEqual(early["e3_streak"], 0)
+        self.assertEqual(early["rule"], "")
 
     def test_bias_tracker_tau_is_30_ms(self):
         self.assertEqual(BIAS_TAU_MS, 30.0)

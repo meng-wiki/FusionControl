@@ -31,12 +31,42 @@ EXT_FIELDS = (
 )
 
 
-def apply_fast_eval(state, *, env_steps, iteration, e4, n_alive, n_total=4, ext=None):
+def _episode_fail_kind(row: dict) -> str:
+    kind = str(row.get("fail_kind") or "")
+    if kind:
+        return kind
+    reason = str(row.get("failure_reason") or "")
+    if reason.startswith("coil_limit"):
+        name = reason.split(":", 1)[-1] or "coil"
+        return f"线圈超限:{name}"
+    if reason == "plant_error":
+        return "plant_error"
+    if reason:
+        return "破裂"
+    return ""
+
+
+def disruption_count(rows) -> int:
+    """Fast-eval episodes whose recorded cause is disruption. Not an E3 input."""
+    count = 0
+    for row in rows or []:
+        try:
+            if int(float(row.get("survive_full") or 0)) == 1:
+                continue
+        except (TypeError, ValueError):
+            pass
+        if _episode_fail_kind(row) == "破裂":
+            count += 1
+    return count
+
+
+def apply_fast_eval(state, *, env_steps, iteration, e4, n_alive, n_total=4,
+                    n_disrupt: int = 0, ext=None):
     """Update E1/E3 from the 200-step fast eval. ``ext`` is not read."""
     del ext
     return note_fast_eval(
         state, env_steps=env_steps, iteration=iteration, e4=e4,
-        n_alive=n_alive, n_total=n_total)
+        n_alive=n_alive, n_total=n_total, n_disrupt=n_disrupt)
 
 HISTORY_FIELDS = (
     "checkpoint", "iteration", "env_steps", "e4",
@@ -352,10 +382,12 @@ class Watcher:
         summary = _fast_summary(rows)
         iteration = int(meta["iteration"])
         env_steps = float(meta.get("env_steps") or float("nan"))
+        n_disrupt = disruption_count(rows)
+        summary["n_disrupt"] = n_disrupt
         self.fast_state = apply_fast_eval(
             self.fast_state, env_steps=int(env_steps) if _finite(env_steps) else 0,
             iteration=iteration, e4=summary["e4"], n_alive=summary["n_alive"],
-            n_total=max(int(summary["n_total"]), 1))
+            n_total=max(int(summary["n_total"]), 1), n_disrupt=n_disrupt)
         summary.update({
             "checkpoint": str(checkpoint),
             "iteration": iteration,

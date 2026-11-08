@@ -39,8 +39,13 @@ def _finite(value) -> bool:
 
 
 def note_fast_eval(state: dict | None, *, env_steps: int, iteration: int,
-                   e4, n_alive: int, n_total: int = 4) -> dict:
-    """Update the E1/E3 counters. Only a 4/4 fast eval can lower ``best_e4``."""
+                   e4, n_alive: int, n_total: int = 4, n_disrupt: int = 0) -> dict:
+    """Update the E1/E3 counters. Only a 4/4 fast eval can lower ``best_e4``.
+
+    E1 is the 2% rule on a 4/4 ē4. E3 counts episodes that missed the end for
+    a reason other than disruption. A disruption does not add to that count,
+    does not by itself write STOP, and does not stop training.
+    """
     out = dict(state or empty_fast_state())
     for key, value in empty_fast_state().items():
         out.setdefault(key, value)
@@ -52,7 +57,8 @@ def note_fast_eval(state: dict | None, *, env_steps: int, iteration: int,
     if steps >= EARLY_STOP_STEPS and _finite(previous):
         improved = complete and float(e4) < E1_FACTOR * float(previous)
         out["e1_streak"] = 0 if improved else int(out.get("e1_streak") or 0) + 1
-    fails = total - alive
+    disrupt = max(int(n_disrupt), 0)
+    fails = max(total - alive - disrupt, 0)
     if steps >= EARLY_STOP_STEPS and fails >= E3_FAILS:
         out["e3_streak"] = int(out.get("e3_streak") or 0) + 1
     else:
