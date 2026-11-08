@@ -1,6 +1,9 @@
-情形：代码已推送
-时刻：2026-11-08 22:12:15 UTC
-分支：cursor/allstarts-20561-r13-impl
-提交：8dc5775908d4a450a7b53acf707feca8197f202f
-内容：训练回合固定 200 步（终点 660→860、700→900、720→920、740→940 ms）。快验、训练炮对照、复核用同一窗口。每次快验写完 val_history.csv 后再把同样四条滚到 1200 ms，写入 val_history_ext1200.csv 和 figures_zh/11_ext1200.png；这条曲线不进 E1、E3、best，不写 STOP。起点权重各 0.25。BIAS_TAU_MS 30。复核无 4/4 时先按活着条数再按 P_ΔV 补位。E1、E3 阈值、动作原点、学习率 D=260000、偏差系数 2/4/4、线圈和电压硬限制未改。
-没有推 main，没有开 PR，没有合并 notify，没有动 r12、已有 DINA 进程和 cursor-worker。
+情形：训练已启动
+时刻：2026-11-08 22:17:49 UTC
+实现提交：8dc5775908d4a450a7b53acf707feca8197f202f
+DINA 提交：245737241b8c31595ca001b2f18e966bfbb91562（/home/nkuai/data/workarea/DINA，14795 不在 IMAS 那份上）
+运行目录：/home/nkuai/data/workarea/dina-20561-r13-results/DINA_RAY/p20561r13_s0_94af775a
+端口：训练 127.0.0.1:6472-6503（32），验证 127.0.0.1:6504-6507（4）。r12 的 6436-6471 仍在听，没有动。
+tmux：dina-20561-r13-train、dina-20561-r13-eval、dina-20561-r13-monitor
+seed 0，batch 960，4 ms 延迟，观测噪声开着。第 2 轮、1920 步已写出，学习率 3e-4。
+没有推 main，没有开 PR，没有合并 notify，没有动 cursor-worker。
