@@ -79,7 +79,7 @@ class TestDinaRayConfig(unittest.TestCase):
         self.assertEqual(cfg.simulator.max_steps, 200)
         self.assertEqual(cfg.simulator.full_max_steps, 540)
         self.assertEqual(cfg.simulator.cutoff_ms, 1200.0)
-        self.assertEqual(cfg.simulator.curriculum_mode, "gated")
+        self.assertEqual(cfg.simulator.curriculum_mode, "linear_steps")
         self.assertEqual(cfg.simulator.target_mode, "two_phase")
         self.assertEqual(cfg.simulator.target_rand["ip_rate_max_kA_per_ms"], 1.5)
         self.assertTrue(cfg.simulator.action_bias["enabled"])

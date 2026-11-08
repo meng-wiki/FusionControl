@@ -54,9 +54,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ip-scale-l1", default=None)
     parser.add_argument("--physics-dr", default=None,
                         help="默认 client,vs_pid,dina；gated 课程按等级表逐级打开")
-    parser.add_argument("--start-ms", default="700")
-    parser.add_argument("--curriculum", default=None,
-                        choices=["gated", "perf", "linear", "off", "fixed"])
+    parser.add_argument("--start-ms", default="660,700,720,740")
+    parser.add_argument("--curriculum", default="linear_steps",
+                        choices=["linear_steps", "gated", "perf", "linear", "off", "fixed"])
     parser.add_argument("--horizon", default=None, help="非 gated 课程的 base,full 步数")
     parser.add_argument("--action-bias", default=None, choices=["on", "off"],
                         help="起点单点反演电压偏置；v3 默认 on")
@@ -81,7 +81,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--init-cs-v", type=float, default=None)
     parser.add_argument("--ip-rate-max", type=float, default=None)
     parser.add_argument("--require-clean", action="store_true")
-    parser.add_argument("--train-shots", default="14488")
+    parser.add_argument("--train-shots", default="14488,14793,14794")
     parser.add_argument("--val-shot", type=int, default=14795)
     parser.add_argument("--fold", type=int, default=None)
     parser.add_argument("--num-iters", type=int, default=None)
@@ -156,6 +156,9 @@ def main(argv=None):
     )
     os.environ["DINA_RUN_DIR"] = str(cfg.run_dir)
     os.environ["DINA_CURRICULUM_FILE"] = str(cfg.simulator.curriculum_file)
+    schedule_file = getattr(cfg.simulator, "schedule_file", "")
+    if schedule_file:
+        os.environ["DINA_SCHEDULE_FILE"] = str(schedule_file)
     run_dir_file = os.environ.get("DINA_RUN_DIR_FILE", "").strip()
     if run_dir_file:
         # The eval node's checkpoint watcher reads the run directory from here.

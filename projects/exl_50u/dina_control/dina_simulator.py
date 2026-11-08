@@ -10,7 +10,9 @@ from typing import Any, Dict, Optional, Sequence
 
 import numpy as np
 
-from .curriculum import horizon_for, level_spec
+from .curriculum import (
+    FIXED_SPEC, horizon_for, level_spec, offset_amp, terminal_penalty,
+)
 from .default_ray import (
     ACTION_MAX, ACTION_MIN, PF34_PAIR, pf34_enabled, pf34_res_ohm, zero_volt_action,
 )
@@ -28,7 +30,8 @@ from .obs_v7 import (
 )
 from .references import (
     CUTOFF_MS, TEST_SHOT, TRAIN_SHOTS, TWO_PHASE_MODE, ReferenceBook, TargetParams,
-    TwoPhaseParams, TwoPhaseSampler, apply_ramp_limits, build_two_phase, phase_of,
+    TwoPhaseParams, TwoPhaseSampler, apply_ramp_limits, build_two_phase, cutoff_for_shot,
+    phase_of,
 )
 from .start_bias import (
     ORIGIN_MS, ORIGIN_SHOT, PIECEWISE_MAP, START_OFFSET_V,
@@ -356,6 +359,11 @@ class DinaSimulator(_GymBase):
         if start_env:
             self.curriculum_level = float(start_env)
         self.curriculum_level = float(min(max(self.curriculum_level, 0.0), 1.0))
+        self.linear_schedule = str(cfg.get("curriculum_mode", "")).lower() == "linear_steps"
+        self.schedule_p = float(self.curriculum_level if self.linear_schedule else 0.0)
+        self.schedule_file = cfg.get("schedule_file") or ""
+        self._episode_p = float(self.schedule_p)
+        self._replay_p = None
         # Failure replay: a reset may redraw the shot, start, physics and target
         # of an episode that ended in disruption, a coil limit, a non-finite
         # plant value, or a plant error. Truncation is not replayed.
@@ -372,7 +380,9 @@ class DinaSimulator(_GymBase):
         # Gated curriculum (plan 4.3): the level table fixes starts, horizon and
         # physics randomization. Evaluation episodes keep their own settings.
         gated = str(cfg.get("curriculum_mode", "")).lower() == "gated"
-        self.level_table = bool(cfg.get("level_table", gated)) and not self.is_evaluation
+        self.level_table = (
+            bool(cfg.get("level_table", gated)) and not self.is_evaluation
+            and not self.linear_schedule)
         self._fixed_max_steps = (
             "max_steps" in cfg and "base_max_steps" not in cfg and "full_max_steps" not in cfg)
         self.max_steps = self._horizon()
@@ -423,7 +433,10 @@ class DinaSimulator(_GymBase):
         self.ref_book = ReferenceBook(cfg.get("csv_14079"))
         self.shot = int(self.fixed_shot or self.train_shots[0])
         self.start_ms_choices = [int(v) for v in (cfg.get("start_ms_choices") or [700])]
-        self.start_ms = int(self.start_ms_choices[0])
+        override = cfg.get("start_ms_override")
+        self.start_ms = int(self.start_ms_choices[0] if override is None else override)
+        if self.linear_schedule and not self._fixed_max_steps and not self.is_evaluation:
+            self.max_steps = self._horizon()
         self.duration_ms = float(cfg.get("duration_ms", 1250.0))
         self.duration_ms_by_shot = {
             int(key): float(value)
@@ -527,12 +540,30 @@ class DinaSimulator(_GymBase):
         if info is not None:
             self.history["info"].append(info)
 
+    def _episode_cutoff(self) -> float:
+        """20561 ends at 1140 ms. Training and 14795 end at 1200 ms."""
+        if self.linear_schedule and not self.is_evaluation:
+            shot = int(getattr(self, "shot", 0) or 0)
+            if shot:
+                return float(cutoff_for_shot(shot))
+        return float(self.cutoff_ms)
+
     def _horizon(self) -> int:
         start = getattr(self, "start_ms", None)
+        if self.linear_schedule and not self.is_evaluation:
+            choices = getattr(self, "start_ms_choices", None) or [700]
+            origin = int(min(choices)) if start is None else int(start)
+            return max(1, int(round(self._episode_cutoff() - origin)))
         if self.level_table:
             return horizon_for(self.curriculum_level, 200, 540, start_ms=start)
         return horizon_for(
             self.curriculum_level, self.base_max_steps, self.full_max_steps, start_ms=start)
+
+    def set_schedule_p(self, p: float) -> None:
+        """Remember the linear-schedule progress. Replay keeps the p it was drawn with."""
+        self.schedule_p = float(min(max(float(p), 0.0), 1.0))
+        if self.linear_schedule:
+            self.curriculum_level = float(self.schedule_p)
 
     def set_curriculum_level(self, level: float) -> None:
         level = float(min(max(level, 0.0), 1.0))
@@ -557,11 +588,25 @@ class DinaSimulator(_GymBase):
         dt_ms = float(self.time_step) * 1000.0
         if dt_ms <= 0.0:
             return horizon
-        room = int(round((float(self.cutoff_ms) - float(self.start_ms)) / dt_ms))
+        room = int(round((float(self._episode_cutoff()) - float(self.start_ms)) / dt_ms))
         return max(1, min(horizon, room))
 
     def _pull_curriculum(self) -> None:
         if self.ignore_curriculum_file:
+            return
+        if self.linear_schedule:
+            path = self.schedule_file or os.environ.get("DINA_SCHEDULE_FILE", "")
+            if not path:
+                fallback = self.curriculum_file or os.environ.get("DINA_CURRICULUM_FILE", "")
+                path = str(Path(fallback).with_name("schedule.json")) if fallback else ""
+            if path and Path(path).is_file():
+                try:
+                    import json
+                    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    payload = {}
+                if "p" in payload:
+                    self.set_schedule_p(float(payload["p"]))
             return
         path = self.curriculum_file or os.environ.get("DINA_CURRICULUM_FILE", "")
         if not path or not Path(path).is_file():
@@ -580,6 +625,8 @@ class DinaSimulator(_GymBase):
             self._noise_pipeline.bind_rng(self.rng)
 
     def _level_scale(self) -> float:
+        if self.linear_schedule:
+            return float(FIXED_SPEC["physics_amp"]) * float(self.physics_dr.get("scale", 1.0))
         if self.level_table:
             amp = float(level_spec(self.curriculum_level)["physics_amp"])
             return amp * float(self.physics_dr.get("scale", 1.0))
@@ -637,7 +684,10 @@ class DinaSimulator(_GymBase):
         spec = dict(self.physics_dr or {})
         if self.is_evaluation or not spec.get("enabled", False):
             return np.zeros(6, dtype=float)
-        amp = float(level_spec(self.curriculum_level).get("start_offset_amp", 0.0))
+        if self.linear_schedule:
+            amp = float(offset_amp(getattr(self, "_episode_p", self.schedule_p)))
+        else:
+            amp = float(level_spec(self.curriculum_level).get("start_offset_amp", 0.0))
         scale = np.asarray(START_OFFSET_V, dtype=float) * amp
         return np.asarray(self.rng.uniform(-1.0, 1.0, size=6), dtype=float) * scale
 
@@ -750,6 +800,8 @@ class DinaSimulator(_GymBase):
 
     def start_ms_choices_for(self, level: float) -> list[int]:
         choices = [int(v) for v in self.start_ms_choices] or [700]
+        if self.linear_schedule:
+            return choices
         if self.level_table:
             allowed = [int(v) for v in level_spec(level)["start_ms"]]
             picked = [item for item in choices if item in allowed]
@@ -834,8 +886,9 @@ class DinaSimulator(_GymBase):
             cfg = dict(self.target_rand)
             if self.target_mode == "two_phase_only":
                 cfg["mode_probs"] = {TWO_PHASE_MODE: 1.0}
+            spec = FIXED_SPEC if self.linear_schedule else level_spec(self.curriculum_level)
             params = TwoPhaseSampler(cfg, self.rng).sample(
-                self.shot, t0, meas0, level_spec(self.curriculum_level))
+                self.shot, t0, meas0, spec)
             self.target_params = None if params.mode == "table" else params
             return
         from .references import TargetSampler
@@ -933,7 +986,7 @@ class DinaSimulator(_GymBase):
             err_scale = self._err_obs.scale if self._err_obs is not None else load_v3_scales()["err_scale"]
             critic = compose_critic(
                 coils, self._ipf0, true_err, time_ms, step, int(self.max_steps),
-                float(self.curriculum_level), self._physics, self.bias_volts,
+                float(getattr(self, "_episode_p", self.curriculum_level)), self._physics, self.bias_volts,
                 ACTION_MIN, ACTION_MAX, ipf_scale=self.ipf_scale,
                 err_scale=err_scale)
             if self.obs_version == "v3":
@@ -1082,7 +1135,8 @@ class DinaSimulator(_GymBase):
             # Observation noise keeps drawing from the main stream, so a replay
             # repeats the episode conditions but not its noise.
             self.rng = main_rng
-        self._episode_cond = (cond_state, tries) if self.replay_prob > 0.0 else None
+        drawn_p = float(self._replay_p) if self.replayed and self._replay_p is not None else float(self.schedule_p if self.linear_schedule else self.curriculum_level)
+        self._episode_cond = (cond_state, tries, drawn_p) if self.replay_prob > 0.0 else None
         obs = self._compose_obs(raw)
         self.current_state = obs
         info = self._step_info(raw)
@@ -1092,10 +1146,13 @@ class DinaSimulator(_GymBase):
     def _next_condition(self) -> tuple[dict, int]:
         """RNG state that draws this episode's shot, start, physics and target."""
         if self._replay_buf and self.rng.random() < self.replay_prob:
-            state, tries = self._replay_buf.popleft()
+            item = self._replay_buf.popleft()
+            state, tries = item[0], item[1]
+            self._replay_p = item[2] if len(item) > 2 else None
             self.replayed = True
             return state, int(tries) + 1
         self.replayed = False
+        self._replay_p = None
         state = copy.deepcopy(self.rng.bit_generator.state) if self.replay_prob > 0.0 else {}
         return state, 0
 
@@ -1105,11 +1162,24 @@ class DinaSimulator(_GymBase):
         self._episode_cond = None
         if cond is None or self.replay_prob <= 0.0:
             return
-        state, tries = cond
+        state, tries = cond[0], cond[1]
         if tries < self.replay_tries:
-            self._replay_buf.append((state, tries))
+            drawn = cond[2] if len(cond) > 2 else getattr(self, "_episode_p", self.schedule_p)
+            self._replay_buf.append((state, tries, drawn))
+
+    def _arm_episode_p(self) -> None:
+        """Freeze p for this episode. A replay keeps the p of the original draw."""
+        if self.replayed and self._replay_p is not None:
+            self._episode_p = float(self._replay_p)
+        elif self.linear_schedule:
+            self._episode_p = float(self.schedule_p)
+        else:
+            self._episode_p = float(self.curriculum_level)
+        if self.linear_schedule and not self.is_evaluation:
+            self.reward_fn.terminal_reward = float(terminal_penalty(self._episode_p))
 
     def _reset_condition(self):
+        self._arm_episode_p()
         self.shot = self._select_shot()
         self._physics = self._sample_physics()
         self._physics["start_offset"] = self._sample_start_offset()
@@ -1156,7 +1226,8 @@ class DinaSimulator(_GymBase):
         info["target_params"] = self._params_dict()
         info["obs_delay_steps"] = int(self.obs_delay_steps)
         info["start_ms"] = int(self.start_ms)
-        info["curriculum_level"] = float(self.curriculum_level)
+        info["curriculum_level"] = float(getattr(self, "_episode_p", self.curriculum_level))
+        info["progress_p"] = float(getattr(self, "_episode_p", self.schedule_p))
         info["replayed"] = bool(self.replayed)
         if self.target is not None:
             info["rel_err"] = [

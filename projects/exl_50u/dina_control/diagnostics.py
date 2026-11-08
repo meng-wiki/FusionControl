@@ -15,7 +15,7 @@ import numpy as np
 
 from .coil_limits import COIL_NAMES
 from .curriculum import STARTS
-from .references import fail_segment
+from .references import TRAIN_SHOTS, fail_segment
 from .voltage_step import PENALTY_CAP
 
 PHASES = ("ramp", "flat")
@@ -92,11 +92,24 @@ def note_step(episode) -> None:
             start_ms = int(float(info.get("start_ms")))
         except (TypeError, ValueError):
             start_ms = None
-        if (phase == "flat" and start_ms in STARTS and len(rel) >= 4
-                and all(_ok(value) for value in rel[:4])):
+        try:
+            time_ms = float(info.get("time_ms"))
+        except (TypeError, ValueError):
+            time_ms = float("nan")
+        # Flat top is 800–1100 ms. A row without a clock still uses the phase label.
+        if time_ms == time_ms:
+            on_clock = 800.0 <= time_ms < 1100.0
+        else:
+            on_clock = phase == "flat"
+        on_flat_top = on_clock and len(rel) >= 4 and all(_ok(value) for value in rel[:4])
+        if on_flat_top and start_ms in STARTS:
             for index, value in enumerate(rel[:4]):
                 _add(data, f"diag_relflat_{start_ms}_{index}", abs(float(value)))
             _add(data, f"diag_relflat_{start_ms}_n", 1.0)
+        if on_flat_top and mode in MODES:
+            for index, value in enumerate(rel[:4]):
+                _add(data, f"diag_relflat_{mode}_{index}", abs(float(value)))
+            _add(data, f"diag_relflat_{mode}_n", 1.0)
     ratios = list(info.get("ipf_ratio") or [])
     peaks = data.setdefault("diag_ipf_peak", [0.0] * 11)
     if ratios:
@@ -134,6 +147,10 @@ def note_step(episode) -> None:
     reason = str(info.get("failure_reason") or "")
     try:
         data["diag_start_ms"] = int(float(info.get("start_ms")))
+    except (TypeError, ValueError):
+        pass
+    try:
+        data["diag_shot"] = int(float(info.get("shot")))
     except (TypeError, ValueError):
         pass
     if info.get("failure") and _ok(info.get("time_ms")):
@@ -197,6 +214,14 @@ def commit_episode(episode) -> None:
         start = None
     if start in STARTS:
         metrics[f"diag_dead_{start}"] = dead
+        metrics[f"diag_start_n_{start}"] = 1.0
+    try:
+        shot = int(data.get("diag_shot"))
+    except (TypeError, ValueError):
+        shot = None
+    if shot in TRAIN_SHOTS:
+        metrics[f"diag_dead_shot_{shot}"] = dead
+        metrics[f"diag_shot_n_{shot}"] = 1.0
     metrics["diag_fail_ramp"] = 0.0
     metrics["diag_fail_flat"] = 0.0
     metrics["diag_fail_down"] = 0.0
@@ -222,6 +247,8 @@ def commit_episode(episode) -> None:
         hist = getattr(episode, "hist_data", None)
         if isinstance(hist, dict):
             hist["diag_fail_ms"] = [float(data["diag_fail_ms"])]
+            if start in STARTS:
+                hist[f"diag_fail_ms_{start}"] = [float(data["diag_fail_ms"])]
 
 
 def _dig(result: dict, path: str):
@@ -253,13 +280,13 @@ def _metric(result: dict, name: str) -> float:
     return float("nan")
 
 
-def fail_times_from_result(result: dict) -> list[float]:
+def fail_times_from_result(result: dict, key: str = "diag_fail_ms") -> list[float]:
     """Failure times (ms) carried in this iteration's smoothed hist_stats."""
     runners = result.get("env_runners") if isinstance(result.get("env_runners"), dict) else {}
     hist = runners.get("hist_stats") if isinstance(runners, dict) else None
     if not isinstance(hist, dict):
         hist = result.get("hist_stats") if isinstance(result.get("hist_stats"), dict) else {}
-    raw = hist.get("diag_fail_ms") or []
+    raw = hist.get(key) or []
     if isinstance(raw, (int, float)):
         raw = [raw]
     return [float(value) for value in raw if _ok(value)]
@@ -363,6 +390,10 @@ def _diag_row(result: dict, iteration: int, action_std: list[float]) -> dict:
         "start_offset_abs_pf12": _metric(result, "diag_off_abs_pf12"),
         "fail_rate_off_lo": _ratio(result, "diag_off_lo_dead", "diag_off_lo_n"),
         "fail_rate_off_hi": _ratio(result, "diag_off_hi_dead", "diag_off_hi_n"),
+        "offset_amp": _num(_dig(result, "dina/offset_amp")),
+        "terminal_penalty": _num(_dig(result, "dina/terminal_penalty")),
+        "progress_p": _num(_dig(result, "dina/progress_p")),
+        "lr_decay_start": _num(_dig(result, "dina/lr_decay_start")),
         "early_disrupt_rate": _metric(result, "diag_early_disrupt"),
         "episode_len_mean": _num(_dig(result, "env_runners/episode_len_mean")),
         "full_horizon_frac": _metric(result, "diag_completed"),
@@ -394,8 +425,18 @@ def _diag_row(result: dict, iteration: int, action_std: list[float]) -> dict:
             for mode in MODES:
                 row[f"mae_{name}_{phase}_{mode}"] = _ratio(
                     result, f"diag_abs_{mode}_{phase}_{index}", f"diag_abs_{mode}_{phase}_n")
+    for shot in TRAIN_SHOTS:
+        row[f"fail_rate_shot_{shot}"] = _ratio(
+            result, f"diag_dead_shot_{shot}", f"diag_shot_n_{shot}")
+    for mode in MODES:
+        for index, name in enumerate(CHANNELS):
+            row[f"rel_flat_{mode}_{name}"] = _ratio(
+                result, f"diag_relflat_{mode}_{index}", f"diag_relflat_{mode}_n")
     for start in STARTS:
-        row[f"fail_rate_{start}"] = _metric(result, f"diag_dead_{start}")
+        row[f"fail_rate_start_{start}"] = _ratio(
+            result, f"diag_dead_{start}", f"diag_start_n_{start}")
+        row[f"fail_rate_{start}"] = row[f"fail_rate_start_{start}"]
+        row[f"fail_ms_p50_start_{start}"] = _num(_dig(result, f"dina/fail_ms_p50_start_{start}"))
         for index, name in enumerate(CHANNELS):
             row[f"rel_flat_{start}_{name}"] = _ratio(
                 result, f"diag_relflat_{start}_{index}", f"diag_relflat_{start}_n")

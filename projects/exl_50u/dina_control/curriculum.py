@@ -33,24 +33,47 @@ def horizon_for(level: float, base: int = 200, full: int = 540,
     return int(base) if float(level) < 0.75 else int(full)
 
 
+# Training draws these four starts. The retained level table below still
+# describes the single 700 ms start used by older checkpoints. Training no
+# longer calls that table.
+ALL_STARTS = (660, 700, 720, 740)
+LEVEL_STARTS = (700,)
+# Linear schedule. Only the offset scale and the terminal penalty move.
+# p = min(env_steps / SCHEDULE_END_STEPS, 1), then both hold.
+SCHEDULE_END_STEPS = 280_000
+OFFSET_AMP = (0.25, 1.0)
+TERMINAL = (-600.0, -3000.0)
+# Fixed from iteration 1. These are the round-10 L2 target and physics settings.
+FIXED_SPEC = {
+    "name": "fixed",
+    "ip_scale": (0.70, 1.10),
+    "shape_frac": 1.0,
+    "start_ms": ALL_STARTS,
+    "horizon_end_ms": 1200,
+    "p_ip_change": 0.5,
+    "p_shape_change": 0.3,
+    "physics": ("client", "vs_pid", "dina"),
+    "physics_amp": 1.0,
+}
 # One start, 700 ms. Physics amplitude multiplies the per-term ranges in
 # DinaSimulator._sample_physics. start_offset_amp multiplies START_OFFSET_V.
 # L1, L1.5 and L2 all run to 1200 ms. L0 is the shorter 200-step block.
-ALL_STARTS = (700,)
+# Kept so an old checkpoint can still be read. The linear schedule does not
+# call gated_next_level.
 LEVELS = (
     {"name": "L0", "level": 0.0, "ip_scale": (0.95, 1.05), "shape_frac": 0.3,
-     "start_ms": ALL_STARTS, "horizon": 200, "p_ip_change": 0.0, "p_shape_change": 0.0,
+     "start_ms": LEVEL_STARTS, "horizon": 200, "p_ip_change": 0.0, "p_shape_change": 0.0,
      "physics": (), "physics_amp": 0.0, "start_offset_amp": 0.25},
     {"name": "L1", "level": 0.5, "ip_scale": (0.80, 1.10), "shape_frac": 0.6,
-     "start_ms": ALL_STARTS, "horizon": 200, "horizon_end_ms": 1200,
+     "start_ms": LEVEL_STARTS, "horizon": 200, "horizon_end_ms": 1200,
      "p_ip_change": 0.5, "p_shape_change": 0.3,
      "physics": ("client",), "physics_amp": 0.5, "start_offset_amp": 0.5},
     {"name": "L1.5", "level": 0.75, "ip_scale": (0.75, 1.10), "shape_frac": 0.8,
-     "start_ms": ALL_STARTS, "horizon": 540, "horizon_end_ms": 1200,
+     "start_ms": LEVEL_STARTS, "horizon": 540, "horizon_end_ms": 1200,
      "p_ip_change": 0.5, "p_shape_change": 0.3,
      "physics": ("client", "vs_pid", "dina"), "physics_amp": 0.5, "start_offset_amp": 0.75},
     {"name": "L2", "level": 1.0, "ip_scale": (0.70, 1.10), "shape_frac": 1.0,
-     "start_ms": ALL_STARTS, "horizon": 540, "horizon_end_ms": 1200,
+     "start_ms": LEVEL_STARTS, "horizon": 540, "horizon_end_ms": 1200,
      "p_ip_change": 0.5, "p_shape_change": 0.3,
      "physics": ("client", "vs_pid", "dina"), "physics_amp": 1.0, "start_offset_amp": 1.0},
 )
@@ -66,6 +89,31 @@ FORCE_AFTER_STEPS = 60_000
 FORCE_FAIL_CAP = 0.30
 MAX_FORCED = 3
 STARTS = ALL_STARTS
+
+
+def progress(steps: float) -> float:
+    """Schedule progress in 0..1. It reaches 1 at SCHEDULE_END_STEPS and stays there."""
+    try:
+        raw = float(steps)
+    except (TypeError, ValueError):
+        return 0.0
+    if raw != raw or raw <= 0.0:
+        return 0.0
+    return min(raw / float(SCHEDULE_END_STEPS), 1.0)
+
+
+def offset_amp(p: float) -> float:
+    """Start-voltage offset scale. 0.25 at p=0, 0.625 at p=0.5, 1 at p=1."""
+    low, high = (float(OFFSET_AMP[0]), float(OFFSET_AMP[1]))
+    clamped = min(max(float(p), 0.0), 1.0)
+    return low + (high - low) * clamped
+
+
+def terminal_penalty(p: float) -> float:
+    """Terminal penalty. -600 at p=0, -1800 at p=0.5, -3000 at p=1."""
+    low, high = (float(TERMINAL[0]), float(TERMINAL[1]))
+    clamped = min(max(float(p), 0.0), 1.0)
+    return low + (high - low) * clamped
 
 
 def gate_fail(level: float) -> float:

@@ -74,7 +74,7 @@ PROFILES = {
         "num_epochs": None,
         "fcnet_hiddens": [64, 64],
         "num_iters": 625,
-        "curriculum_mode": "gated",
+        "curriculum_mode": "linear_steps",
         "checkpoint_frequency": 5,
         "diag_steps": 200,
         "stop_rules": True,
@@ -418,8 +418,18 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
     if sim.get("integral"):
         payload["integral"] = sim.get("integral")
         payload["obs_version"] = sim.get("obs_version", "v7")
-    from .curriculum import LEVELS
+    from .curriculum import (
+        ALL_STARTS, LEVELS, OFFSET_AMP, SCHEDULE_END_STEPS, TERMINAL,
+    )
     from .default_ray import LR_RULE
+    from .rewards import BIAS_COEFF
+    payload["starts"] = [int(value) for value in ALL_STARTS]
+    payload["schedule"] = {
+        "end_steps": int(SCHEDULE_END_STEPS),
+        "offset_amp": [float(value) for value in OFFSET_AMP],
+        "terminal_penalty": [float(value) for value in TERMINAL],
+    }
+    payload["bias_coeff"] = [float(value) for value in BIAS_COEFF]
     payload["lr_rule"] = dict(LR_RULE)
     payload["curriculum"] = {
         str(spec["name"]): {
@@ -453,6 +463,20 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
     curriculum = Path(run_dir) / "curriculum.json"
     curriculum.write_text(json.dumps({"level": level}), encoding="utf-8")
     cfg.simulator.curriculum_file = str(curriculum)
+    from .curriculum import offset_amp, progress, terminal_penalty
+    p0 = progress(0)
+    schedule = {
+        "p": p0,
+        "level": p0 if str(sim.get("curriculum_mode")) == "linear_steps" else level,
+        "offset_amp": float(offset_amp(p0)),
+        "terminal_penalty": float(terminal_penalty(p0)),
+        "lr_decay_start": None,
+        "lr_decay_fail_ok_step": None,
+        "env_steps": 0,
+    }
+    schedule_path = Path(run_dir) / "schedule.json"
+    schedule_path.write_text(json.dumps(schedule, ensure_ascii=False), encoding="utf-8")
+    cfg.simulator.schedule_file = str(schedule_path)
 
 
 def build_config(profile: str = "full", *, seed: int = 0, run_tag: str = "main",

@@ -43,6 +43,10 @@ HISTORY_FIELDS = (
     *(f"max_ip_780_{start}" for start in STARTS),
     "n_fail_ramp", "n_fail_flat", "n_fail_down",
     "cs_v_mean_ramp",
+    *(f"bias_rmax_flat_{start}" for start in STARTS),
+    *(f"bias_kappa_flat_{start}" for start in STARTS),
+    *(f"n_fail_{start}" for start in STARTS),
+    *(f"fail_ms_{start}" for start in STARTS),
     "wall_s",
 )
 
@@ -184,6 +188,26 @@ def _fast_summary(rows: list[dict]) -> dict:
             if got == int(start):
                 started.append(row)
         summary[f"cs_x_{start}"] = _mean_cs(started)
+        summary[f"bias_rmax_flat_{start}"] = _mean(mine, "bias_rmax_flat_mm")
+        summary[f"bias_kappa_flat_{start}"] = _mean(mine, "bias_kappa_flat")
+        failed = []
+        for row in started:
+            try:
+                if int(float(row.get("survive_full") or 0)) == 1:
+                    continue
+            except (TypeError, ValueError):
+                pass
+            failed.append(row)
+        summary[f"n_fail_{start}"] = len(failed)
+        times = []
+        for row in failed:
+            try:
+                ms = float(row.get("disrupt_ms"))
+            except (TypeError, ValueError):
+                continue
+            if ms == ms:
+                times.append(ms)
+        summary[f"fail_ms_{start}"] = float(np.median(times)) if times else float("nan")
     return summary
 
 
@@ -304,7 +328,7 @@ class Watcher:
         try:
             self._record_train_shot(checkpoint, meta)
         except Exception as exc:
-            print(f"14488 对照快验失败，不计入早停：{exc}", flush=True)
+            print(f"训练炮对照快验失败，不计入早停：{exc}", flush=True)
             return
         self.state["control_done"] = list(self.state.get("control_done") or []) + [key]
         self._save_state()
@@ -343,6 +367,12 @@ class Watcher:
 
     def _append_history(self, summary: dict) -> None:
         self._append_csv(self.out_dir / "val_history.csv", summary)
+        try:
+            from .scheme_plots_zh import plot_zh, snapshot_zh
+            plot_zh(self.run_dir)
+            snapshot_zh(self.run_dir, summary.get("iteration"))
+        except Exception as exc:
+            print(f"中文诊断图更新失败：{exc}", flush=True)
 
     def _append_csv(self, path: Path, summary: dict) -> None:
         new = not path.is_file()
@@ -353,18 +383,17 @@ class Watcher:
             writer.writerow({key: summary.get(key, "") for key in HISTORY_FIELDS})
 
     def _record_train_shot(self, checkpoint: Path, meta: dict) -> None:
-        """14488 table, same four seeds. Recorded only. Not an early-stop input."""
-        from .evaluate_suite import fast_eval_specs, run_jobs, write_episodes
-        from .references import TRAIN_SHOTS
+        """Training-shot table control. Recorded only. Not an early-stop input."""
+        from .evaluate_suite import run_jobs, train_control_specs, write_episodes
 
-        shot = int(TRAIN_SHOTS[0])
         jobs = []
-        for spec in fast_eval_specs(shot):
+        for spec in train_control_specs():
             jobs.append({
                 "checkpoint": str(checkpoint),
                 "spec": spec,
                 "seed": int(spec["eval_seeds"][0]),
             })
+        shot = "mixed"
         rows = run_jobs(self.cfg, jobs, self.endpoints or None)
         dest = self.out_dir / checkpoint.name
         write_episodes(dest / "val_train_shot.csv", rows)

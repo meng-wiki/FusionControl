@@ -24,21 +24,29 @@ GRID_SHAPES = ((0.28, 1.22, 1.55), (0.30, 1.27, 1.70), (0.31, 1.31, 1.85))
 NOISY_SEEDS = (1, 2)
 TRANSITION_WINDOW_MS = (780.0, 840.0)
 # Fast eval, confirmation and the 20561 test. Every episode is noisy.
-FAST_STARTS = ((700, 101), (700, 102), (700, 103), (700, 104))
+FAST_STARTS = ((660, 101), (700, 102), (720, 103), (740, 104))
+# Training-shot control. Not an E1/E3 input. One row per start, mixed shots.
+TRAIN_CONTROL = (
+    (14488, 660, 101),
+    (14793, 700, 102),
+    (14794, 720, 103),
+    (14488, 740, 104),
+)
 CONFIRM_TABLE = (
-    (700, 201), (700, 202), (700, 203), (700, 204), (700, 205),
-    (700, 206), (700, 207), (700, 208), (700, 209),
+    (660, 201), (700, 202), (720, 203), (740, 204),
+    (660, 205), (700, 206), (720, 207), (740, 208),
+    (700, 209),
 )
 CONFIRM_RANDOM = (
-    (450.0, (0.30, 1.27, 1.70), 700, 210),
-    (400.0, (0.28, 1.22, 1.55), 700, 211),
+    (450.0, (0.30, 1.27, 1.70), 660, 210),
+    (400.0, (0.28, 1.22, 1.55), 720, 211),
     (500.0, (0.31, 1.31, 1.85), 700, 212),
 )
 TEST_20561 = (
-    (700, 301, "T3"),
+    (660, 301, "T3"),
     (700, 302, "T3"),
-    (700, 303, "T3"),
-    (700, 304, "T3"),
+    (720, 303, "T3"),
+    (740, 304, "T3"),
 )
 
 
@@ -86,6 +94,11 @@ VAL_SUITE = tuple(
 
 def fast_eval_specs(shot: int = EVAL_SHOT) -> list[dict]:
     return [_noisy_table(shot, start, seed) for start, seed in FAST_STARTS]
+
+
+def train_control_specs() -> list[dict]:
+    """Four noisy table episodes on the training shots. Not an early-stop input."""
+    return [_noisy_table(shot, start, seed) for shot, start, seed in TRAIN_CONTROL]
 
 
 def confirm_specs(shot: int = EVAL_SHOT) -> list[dict]:

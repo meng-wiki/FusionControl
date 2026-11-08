@@ -255,18 +255,18 @@ class TestRound9(unittest.TestCase):
             path = node / "val_history.csv"
             with path.open("w", newline="", encoding="utf-8") as handle:
                 writer = csv.DictWriter(handle, fieldnames=(
-                    "iteration", "env_steps", "n_alive", "n_total", "n_fail_ramp", "cs_v_mean_ramp",
+                    "iteration", "env_steps", "n_alive", "n_total", "n_fail_720", "fail_ms_720",
                 ))
                 writer.writeheader()
                 writer.writerow({
-                    "iteration": 80, "env_steps": 76800, "n_alive": 0, "n_total": 4,
-                    "n_fail_ramp": 4, "cs_v_mean_ramp": -400,
+                    "iteration": 220, "env_steps": 211200, "n_alive": 3, "n_total": 4,
+                    "n_fail_720": 1, "fail_ms_720": 751,
                 })
             text = _section6({
-                "diag_rows": [], "steps_f": 80000.0, "best_e4": float("nan"), "origin_note": "",
+                "diag_rows": [], "steps_f": 211200.0, "best_e4": float("nan"),
             }, Path(tmp))
-        self.assertIn("爬升段失败", text)
-        self.assertIn("CS 平均", text)
+        self.assertIn("起点 720", text)
+        self.assertIn("爬升段", text)
 
 
 if __name__ == "__main__":

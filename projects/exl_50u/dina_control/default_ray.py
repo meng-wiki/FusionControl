@@ -172,26 +172,29 @@ def _obs_blocks_from_env():
 
 
 def _start_ms_from_env():
-    raw = os.environ.get("DINA_START_MS", "700").strip()
+    raw = os.environ.get("DINA_START_MS", "660,700,720,740").strip()
     return [int(part) for part in raw.split(",") if part.strip()]
 
 
-# Learning rate stays at 3e-4 until D = min(S2, D_fail).
-# D_fail is the first L1.5 iteration whose env step is at least S1.5 + 40_000
-# and whose 20-iteration unfinished rate is at most 0.30. RLlib's fixed
-# lr_schedule cannot follow that, so the training callback writes the optimizer.
-# S1.5 / S2 are the env-step counts at entry. A later rise does not clear D_fail.
+# Learning rate stays at 3e-4 until D, then falls to 1e-4 over 120,000 steps
+# and to 3e-5 at 600,000. D is not tied to a curriculum level.
+# D = min(300,000, the first step at or after 260,000 whose 20-iteration
+# unfinished rate is at most 0.30). If that rate never arrives, D is 300,000.
+# A later rise does not clear D. RLlib's fixed lr_schedule cannot follow that,
+# so the training callback writes the optimizer.
 LR_BASE = 3.0e-4
 LR_MID = 1.0e-4
 LR_END = 3.0e-5
-LR_S15_DELAY = 40_000
+LR_DECAY_CAP = 300_000
+LR_DECAY_EARLIEST = 260_000
 LR_RAMP1_STEPS = 120_000
 LR_END_STEP = 600_000
 LR_FAIL_GATE = 0.30
 LR_RULE = {
     "base": LR_BASE,
-    "origin": "min(s2, first step in L1.5 with steps>=s15+40000 and fail<=0.30)",
-    "s15_delay": LR_S15_DELAY,
+    "origin": "min(300000, first step>=260000 with fail<=0.30)",
+    "cap": LR_DECAY_CAP,
+    "earliest": LR_DECAY_EARLIEST,
     "ramp1_steps": LR_RAMP1_STEPS,
     "mid": LR_MID,
     "end_step": LR_END_STEP,
@@ -212,31 +215,27 @@ def _finite_mark(raw):
     return value
 
 
-def lr_decay_start(s15, s2, fail_ok_step=None, delay=LR_S15_DELAY):
-    """D = min(S2, fail_ok_step). None until one of those steps exists.
+def lr_decay_start(fail_ok_step, cap=LR_DECAY_CAP, earliest=LR_DECAY_EARLIEST):
+    """D = min(cap, max(fail_ok_step, earliest)). None until a step is known.
 
-    ``fail_ok_step`` is the first step whose 20-round unfinished rate is at
-    most 0.30. A step earlier than S1.5 + ``delay`` is lifted to that boundary,
-    because decay also waits until ``env_steps >= S1.5 + 40_000``. The caller
-    keeps the step once it is chosen; this function does not look at a later rate.
+    ``fail_ok_step`` is an iteration-end step count. A step earlier than
+    ``earliest`` is lifted to that boundary. A step later than ``cap`` is
+    cut to the cap, which is also what the caller passes when the fail-rate
+    gate is still open at 300,000 steps. The caller keeps the step once it
+    is chosen; this function does not look at a later rate.
     """
-    candidates = []
-    entered_l2 = _finite_mark(s2)
-    if entered_l2 is not None:
-        candidates.append(entered_l2)
     ok = _finite_mark(fail_ok_step)
-    if ok is not None:
-        entered = _finite_mark(s15)
-        wait = _finite_mark(delay)
-        if entered is not None and wait is not None:
-            ok = max(ok, entered + wait)
-        candidates.append(ok)
-    if not candidates:
+    if ok is None:
         return None
-    value = min(candidates)
-    if value == int(value):
-        return int(value)
-    return value
+    floor = _finite_mark(earliest)
+    if floor is not None:
+        ok = max(ok, floor)
+    ceiling = _finite_mark(cap)
+    if ceiling is not None:
+        ok = min(ok, ceiling)
+    if ok == int(ok):
+        return int(ok)
+    return ok
 
 
 def lr_for_step(step, d=None, *, base=LR_BASE, mid=LR_MID, end=LR_END,
@@ -772,16 +771,18 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
             "ip_rate_max_kA_per_ms": float(os.environ.get("DINA_IP_RATE_MAX", "1.2") or 1.2),
             "shape_ramp_frac": 0.6,
         }
-    gated = (os.environ.get("DINA_CURRICULUM", "gated").strip() or "gated") == "gated"
-    # Under the gated curriculum the level table switches each term on (plan 4.3).
+    curriculum_mode = os.environ.get("DINA_CURRICULUM", "linear_steps").strip() or "linear_steps"
+    wide_physics = curriculum_mode in ("gated", "linear_steps")
+    # linear_steps keeps client, vs_pid and dina on from the first iteration.
+    # The retained gated table still switches terms on by level when selected.
     simulator.physics_dr = parse_physics_dr(os.environ.get(
-        "DINA_PHYSICS_DR", "client,vs_pid,dina" if gated else "client,vs_pid"))
+        "DINA_PHYSICS_DR", "client,vs_pid,dina" if wide_physics else "client,vs_pid"))
     simulator.start_ms_choices = _start_ms_from_env()
     simulator.duration_ms = 1250.0
     simulator.cutoff_ms = float(os.environ.get("DINA_CUTOFF_MS", "") or CUTOFF_MS)
     simulator.action_bias = action_bias_config(action_bias_enabled(obs_version))
     simulator.eval_mode = eval_mode()
-    simulator.curriculum_mode = os.environ.get("DINA_CURRICULUM", "gated").strip() or "gated"
+    simulator.curriculum_mode = curriculum_mode
     simulator.curriculum_step = 0.25
     simulator.curriculum_score_gate = 65.0
     simulator.curriculum_early_gate = 0.10

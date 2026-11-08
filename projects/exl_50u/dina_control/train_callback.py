@@ -378,7 +378,7 @@ def _mark_from(payload: dict, key: str):
 
 
 def restore_lr_marks(callback, path: str) -> None:
-    """Keep S1.5, S2, the fail-rate gate step and D across a driver restart."""
+    """Keep the fail-rate gate step and D across a driver restart."""
     callback.s15_steps = None
     callback.s2_steps = None
     callback.lr_decay_fail_ok_step = None
@@ -393,8 +393,9 @@ def restore_lr_marks(callback, path: str) -> None:
     callback.s2_steps = _mark_from(payload, "s2_steps")
     callback.lr_decay_fail_ok_step = _mark_from(payload, "lr_decay_fail_ok_step")
     from .default_ray import lr_decay_start
-    callback.lr_decay_start = lr_decay_start(
-        callback.s15_steps, callback.s2_steps, callback.lr_decay_fail_ok_step)
+    callback.lr_decay_start = lr_decay_start(callback.lr_decay_fail_ok_step)
+    if callback.lr_decay_start is None:
+        callback.lr_decay_start = _mark_from(payload, "lr_decay_start")
 
 
 def restore_s2(callback, path: str) -> None:
@@ -427,33 +428,30 @@ def _note_s2(callback, result: dict, level: float) -> None:
 
 def _refresh_decay_start(callback) -> None:
     from .default_ray import lr_decay_start
-    callback.lr_decay_start = lr_decay_start(
-        getattr(callback, "s15_steps", None),
-        getattr(callback, "s2_steps", None),
-        getattr(callback, "lr_decay_fail_ok_step", None),
-    )
+    callback.lr_decay_start = lr_decay_start(getattr(callback, "lr_decay_fail_ok_step", None))
 
 
-def consider_lr_decay(s15, s2, fail_ok_step, steps, level, fail_window):
+def consider_lr_decay(fail_ok_step, steps, fail_window):
     """Return ``(fail_ok_step, D)``. A locked fail-ok step is not cleared.
 
-    D_fail is the first L1.5 step at or after S1.5 + 40_000 whose last 20
-    unfinished rates average at most 0.30. Fewer than 20 rates cannot open it.
-    ``fail_window`` is oldest-first and already includes this iteration.
+    The gate opens on the first iteration whose env step is at least 260,000
+    and whose last 20 unfinished rates average at most 0.30. Fewer than 20
+    rates cannot open it. If the rate is still above 0.30 at 300,000 steps,
+    D is the cap. ``fail_window`` is oldest-first and already includes this
+    iteration.
     """
-    from .default_ray import LR_FAIL_GATE, LR_S15_DELAY, lr_decay_start
+    from .default_ray import LR_DECAY_CAP, LR_DECAY_EARLIEST, LR_FAIL_GATE, lr_decay_start
 
     locked = fail_ok_step
-    entered = None if s15 is None else _finite_step(s15)
     now = None if steps is None else _finite_step(steps)
-    in_l15 = 0.75 - 1e-9 <= float(level) < 1.0 - 1e-9
-    if locked is None and entered is not None and now is not None and in_l15:
-        window = [float(value) for value in list(fail_window or []) if _finite_step(value) is not None]
-        if now >= entered + float(LR_S15_DELAY) and len(window) >= 20:
-            gate = sum(window[-20:]) / 20.0
-            if gate <= float(LR_FAIL_GATE):
-                locked = int(now) if now == int(now) else now
-    return locked, lr_decay_start(s15, s2, locked)
+    window = [float(value) for value in list(fail_window or []) if _finite_step(value) is not None]
+    if locked is None and now is not None and now >= float(LR_DECAY_EARLIEST) and len(window) >= 20:
+        gate = sum(window[-20:]) / 20.0
+        if gate <= float(LR_FAIL_GATE):
+            locked = int(now) if now == int(now) else now
+    if locked is None and now is not None and now >= float(LR_DECAY_CAP):
+        locked = int(LR_DECAY_CAP)
+    return locked, lr_decay_start(locked)
 
 
 def _finite_step(raw):
@@ -508,11 +506,34 @@ def _record_fail_ms(callback, result: dict) -> float:
         del window[:-20]
     value = fail_ms_p50(window) if len(window) >= 20 else float("nan")
     callback.fail_ms_p50 = value
+    from .curriculum import STARTS
+    by_start = {}
+    for start in STARTS:
+        current_start = fail_times_from_result(result, f"diag_fail_ms_{start}")
+        seen_attr = f"_fail_ms_seen_{start}"
+        hist_attr = f"_fail_ms_hist_{start}"
+        if not getattr(callback, seen_attr, False):
+            setattr(callback, hist_attr, list(current_start))
+            setattr(callback, seen_attr, True)
+            fresh_start = []
+        else:
+            fresh_start = new_fail_times(getattr(callback, hist_attr, []), current_start)
+            setattr(callback, hist_attr, list(current_start))
+        win_attr = f"fail_ms_iters_{start}"
+        start_window = getattr(callback, win_attr, None)
+        if start_window is None:
+            start_window = []
+            setattr(callback, win_attr, start_window)
+        start_window.append(fresh_start)
+        if len(start_window) > 20:
+            del start_window[:-20]
+        by_start[int(start)] = fail_ms_p50(start_window) if len(start_window) >= 20 else float("nan")
+    callback.fail_ms_p50_by_start = by_start
     return value
 
 
 def _apply_curriculum_lr(algorithm, result: dict, decay_start) -> None:
-    """Hold 3e-4 until D, then decay. D is min(S2, the L1.5 fail-rate gate).
+    """Hold 3e-4 until D, then decay. D is the fixed-step gate, not a level.
 
     A set ``DINA_LR`` wins and stays constant. Otherwise the value is written
     onto the policy and every optimizer param group. RLlib has no lr_schedule
@@ -744,10 +765,90 @@ def _eval_plateau(scores: list[float]) -> bool:
     return recent <= prior * 1.01
 
 
+def _push_linear_schedule(callback, algorithm, result: dict, env_config: dict) -> None:
+    """Broadcast p. Offset scale and terminal penalty follow it; nothing else does."""
+    from .curriculum import offset_amp, progress, terminal_penalty
+
+    steps = _sampled_steps(result)
+    p = progress(0 if steps is None else steps)
+    callback.curriculum.level = float(p)
+    _record_fail_window(callback, result)
+    _record_fail_ms(callback, result)
+    locked, decay = consider_lr_decay(
+        getattr(callback, "lr_decay_fail_ok_step", None),
+        steps,
+        getattr(callback, "fail_rate_window", []),
+    )
+    if locked is not None and getattr(callback, "lr_decay_fail_ok_step", None) is None:
+        gate = getattr(callback, "lr_decay_gate_fail", float("nan"))
+        print(f"lr decay fail gate met at env step {locked} fail20={gate}", flush=True)
+    callback.lr_decay_fail_ok_step = locked
+    callback.lr_decay_start = decay
+    amp = float(offset_amp(p))
+    penalty = float(terminal_penalty(p))
+    extra = {
+        "p": float(p),
+        "offset_amp": amp,
+        "terminal_penalty": penalty,
+        "lr_decay_fail_ok_step": locked,
+        "lr_decay_start": decay,
+        "env_steps": None if steps is None else int(steps),
+    }
+    _broadcast_curriculum(algorithm, p, env_config, extra)
+    _append_schedule_history(env_config, extra)
+    dina = result.setdefault("dina", {})
+    if isinstance(dina, dict):
+        dina["curriculum_level"] = float(p)
+        dina["progress_p"] = float(p)
+        dina["offset_amp"] = amp
+        dina["terminal_penalty"] = penalty
+        dina["lr_decay_start"] = float("nan") if decay is None else float(decay)
+        dina["curriculum_forced"] = 0
+        dina["fail_frac"] = _fail_fraction(result)
+        dina["lr_decay_gate_fail"] = float(getattr(callback, "lr_decay_gate_fail", float("nan")))
+        dina["fail_ms_p50"] = float(getattr(callback, "fail_ms_p50", float("nan")))
+        for start, value in dict(getattr(callback, "fail_ms_p50_by_start", {}) or {}).items():
+            dina[f"fail_ms_p50_start_{start}"] = float(value)
+        dina["early_frac"] = early_fraction_from_result(result)
+        dina["early_frac_fresh"] = _mean_metric(result, "early_fresh")
+        dina["disrupted_fresh"] = _mean_metric(result, "disrupted_fresh")
+        dina["mid_frac_fresh"] = _mean_metric(result, "mid_fresh")
+        dina["replay_frac"] = _mean_metric(result, "replayed")
+        dina["per_step_clean"] = _mean_metric(result, "per_step_clean")
+
+
+def _append_schedule_history(env_config: dict, extra: dict) -> None:
+    path = _schedule_path(env_config)
+    if path is None:
+        return
+    history = path.with_name("schedule_history.jsonl")
+    try:
+        with history.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(extra, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        print(f"schedule history write failed: {exc}", flush=True)
+
+
+def _schedule_path(env_config: dict) -> Path | None:
+    raw = env_config.get("schedule_file") or os.environ.get("DINA_SCHEDULE_FILE", "").strip()
+    if raw:
+        return Path(raw)
+    curriculum = env_config.get("curriculum_file") or os.environ.get("DINA_CURRICULUM_FILE", "").strip()
+    if curriculum:
+        return Path(curriculum).with_name("schedule.json")
+    run_dir = os.environ.get("DINA_RUN_DIR", "").strip()
+    if run_dir:
+        return Path(run_dir) / "schedule.json"
+    return None
+
+
 def _push_curriculum(callback, algorithm, result: dict, iteration: int) -> None:
     """Raise the shared difficulty and tell every env, with a file as backup."""
     env_config = _env_config(algorithm)
     mode = str(env_config.get("curriculum_mode", "perf"))
+    if mode == "linear_steps":
+        _push_linear_schedule(callback, algorithm, result, env_config)
+        return
     if mode == "fixed":
         level = float(env_config.get("curriculum_level", callback.curriculum.level))
         callback.curriculum.level = level
@@ -791,11 +892,8 @@ def _push_curriculum(callback, algorithm, result: dict, iteration: int) -> None:
     _record_fail_window(callback, result)
     _record_fail_ms(callback, result)
     locked, decay = consider_lr_decay(
-        getattr(callback, "s15_steps", None),
-        getattr(callback, "s2_steps", None),
         getattr(callback, "lr_decay_fail_ok_step", None),
         _sampled_steps(result),
-        level,
         getattr(callback, "fail_rate_window", []),
     )
     if locked is not None and getattr(callback, "lr_decay_fail_ok_step", None) is None:
@@ -875,6 +973,8 @@ def _broadcast_curriculum(algorithm, level: float, env_config: dict,
                           extra: dict | None = None) -> None:
     body = {"level": float(level)}
     body.update(extra or {})
+    if "p" not in body and "offset_amp" in body:
+        body["p"] = float(level)
     payload = json.dumps(body)
     path = env_config.get("curriculum_file") or ""
     if not path:
@@ -885,13 +985,25 @@ def _broadcast_curriculum(algorithm, level: float, env_config: dict,
         dest = Path(path)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(payload, encoding="utf-8")
+    schedule = _schedule_path(env_config)
+    if schedule is not None and ("p" in body or "offset_amp" in body):
+        schedule.parent.mkdir(parents=True, exist_ok=True)
+        schedule.write_text(payload, encoding="utf-8")
+    progress = body.get("p", level)
+
+    def _apply(env, value=float(level), p_value=float(progress)):
+        if hasattr(env, "set_schedule_p") and ("p" in body or "offset_amp" in body):
+            env.set_schedule_p(p_value)
+        else:
+            env.set_curriculum_level(value)
+
     for name in ("env_runner_group", "workers"):
         group = getattr(algorithm, name, None)
         foreach = getattr(group, "foreach_env", None) if group is not None else None
         if foreach is None:
             continue
         try:
-            foreach(lambda env, value=level: env.set_curriculum_level(value))
+            foreach(_apply)
         except Exception as exc:
             print(f"curriculum foreach_env via {name} failed: {exc}", flush=True)
 
@@ -1196,7 +1308,9 @@ def _write_diagnostics(algorithm, result: dict, iteration: int) -> None:
         bool(result.get("dina_stop")))
     if int(iteration) % 10 == 0:
         from .scheme_plots import plot_scheme
+        from .scheme_plots_zh import plot_zh
         plot_scheme(save_dir)
+        plot_zh(save_dir)
 
 
 def _stop_requested(algorithm) -> bool:

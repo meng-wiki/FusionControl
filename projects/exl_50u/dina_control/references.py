@@ -1,9 +1,9 @@
 """DINA RL reference trajectories.
 
-Training uses shot 14488 only. The 500 kA table is still read for 14488,
-14793, 14794 and 14795. 14795 is validation and 20561 is the test. 14079
-keeps its 400 kA table for older checks. The experimental Ip and EFIT shape
-stay available as ``own_experiment``.
+Training draws 14488, 14793 and 14794 with equal probability. The 500 kA
+table is read for those three shots and for 14795. 14795 is validation and
+20561 is the test. 14079 keeps its 400 kA table for older checks. The
+experimental Ip and EFIT shape stay available as ``own_experiment``.
 
 Training and validation stop at CUTOFF_MS (1200). Shot 20561 stops at 1140 ms.
 """
@@ -17,12 +17,12 @@ from typing import Iterable, Sequence
 import numpy as np
 
 TARGET_KEYS = ("Ip", "Rmin", "Rmax", "kappa")
-TRAIN_SHOTS = (14488,)
+TRAIN_SHOTS = (14488, 14793, 14794)
 EVAL_SHOT = 14795
 SHOT_14079 = 14079
 TEST_SHOT = 20561
-# Table lookup still covers 14793 and 14794. They are not training shots.
-KA500_SHOTS = (14488, 14793, 14794, EVAL_SHOT)
+# 14795 is validation. It stays on the 500 kA table and is not a training shot.
+KA500_SHOTS = TRAIN_SHOTS + (EVAL_SHOT,)
 # 20561 is scored on the same 500 kA table. It is not a training shot.
 TABLE_500KA_SHOTS = KA500_SHOTS + (TEST_SHOT,)
 ALL_500KA_SHOTS = KA500_SHOTS

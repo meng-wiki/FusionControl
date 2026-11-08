@@ -328,7 +328,7 @@ class TestRound3Diagnostics(unittest.TestCase):
         other = Ep({"phase": "flat", "start_ms": 660, "failure": False,
                     "rel_err": [0.5, 0.5, 0.5, 0.5]})
         note_step(other)
-        self.assertNotIn("diag_relflat_660_n", other.user_data)
+        self.assertAlmostEqual(other.user_data["diag_relflat_660_n"], 1.0)
         result = {"env_runners": {"custom_metrics": {
             "diag_relflat_700_3_mean": 0.08,
             "diag_relflat_700_n_mean": 2.0,
@@ -339,7 +339,7 @@ class TestRound3Diagnostics(unittest.TestCase):
         }}}}}
         row = _diag_row(result, 1, [])
         self.assertAlmostEqual(row["rel_flat_700_kappa"], 0.04)
-        self.assertNotIn("rel_flat_660_kappa", row)
+        self.assertTrue(np.isnan(row["rel_flat_660_kappa"]))
         self.assertIn("fail_rate_ramp", row)
         self.assertIn("fail_rate_flat", row)
         self.assertIn("fail_rate_down", row)
@@ -361,7 +361,7 @@ class TestRound3Diagnostics(unittest.TestCase):
 
         summary = _fast_summary([row(700, 0.112), row(700, 0.050), row(680, 0.2, alive=0)])
         self.assertAlmostEqual(summary["kappa_flat_700"], 0.081)
-        self.assertNotIn("kappa_flat_660", summary)
+        self.assertTrue(np.isnan(summary["kappa_flat_660"]))
         self.assertAlmostEqual(summary["cs_x_700"], 1.7)
         self.assertEqual(summary["n_fail_down"], 0)
 
@@ -691,8 +691,8 @@ class TestRound7(unittest.TestCase):
         self.assertEqual(held.gate, 0.0)
         self.assertEqual(held.last_b, 0.0)
         np.testing.assert_allclose(held.m, 0.0)
-        self.assertEqual(bias_penalty([2.0, 2.0, 2.0], 1.0), 12.0)
-        self.assertEqual(bias_penalty([5.0, 5.0, 5.0], 1.0), 12.0)
+        self.assertEqual(bias_penalty([2.0, 2.0, 2.0], 1.0), 20.0)
+        self.assertEqual(bias_penalty([5.0, 5.0, 5.0], 1.0), 20.0)
         self.assertEqual(bias_penalty([2.0, 2.0, 2.0], 0.0), 0.0)
 
     def test_learning_rate_waits_for_l2(self):
@@ -717,12 +717,12 @@ class TestRound8(unittest.TestCase):
             horizon = horizon_for(level, start_ms=start)
             return max(1, min(horizon, 1200 - start))
 
-        self.assertEqual(STARTS, (700,))
+        self.assertEqual(STARTS, (660, 700, 720, 740))
         self.assertEqual(length(0.0), 200)
         self.assertEqual(length(0.5), 500)
         self.assertEqual(length(0.75), 500)
         self.assertEqual(length(1.0), 500)
-        self.assertEqual(TRAIN_SHOTS, (14488,))
+        self.assertEqual(TRAIN_SHOTS, (14488, 14793, 14794))
         self.assertEqual(KA500_SHOTS, (14488, 14793, 14794, 14795))
         sim = DinaSimulator("r8", _cfg(
             _Plant([0.0] * 12), fixed_shot=None, train_shots=[14488],
@@ -762,21 +762,17 @@ class TestRound8(unittest.TestCase):
         self.assertLessEqual(share, 0.51)
         self.assertEqual(
             LR_RULE["origin"],
-            "min(s2, first step in L1.5 with steps>=s15+40000 and fail<=0.30)",
+            "min(300000, first step>=260000 with fail<=0.30)",
         )
-        self.assertEqual(LR_RULE["s15_delay"], 40_000)
         self.assertEqual(LR_RULE["fail_gate"], 0.30)
-        self.assertIsNone(lr_decay_start(200_000, None))
-        origin = lr_decay_start(100_000, None, 170_000)
-        self.assertEqual(origin, 170_000)
+        self.assertEqual(lr_decay_start(200_000), 260_000)
+        self.assertEqual(lr_decay_start(275_000), 275_000)
+        self.assertIsNone(lr_decay_start(None))
+        origin = 170_000
         self.assertAlmostEqual(lr_for_step(169_999, origin), 3e-4)
         self.assertAlmostEqual(lr_for_step(230_000, origin), 2e-4)
         self.assertAlmostEqual(lr_for_step(290_000, origin), 1e-4)
         self.assertAlmostEqual(lr_for_step(600_000, origin), 3e-5)
-        self.assertEqual(lr_decay_start(100_000, None, 130_000), 140_000)
-        self.assertEqual(lr_decay_start(100_000, 150_000), 150_000)
-        self.assertEqual(lr_decay_start(200_000, 220_000), 220_000)
-        self.assertIsNone(lr_decay_start(None, None))
         self.assertAlmostEqual(lr_for_step(400_000, None), 3e-4)
 
     def test_fast_and_20561_are_start_700(self):
@@ -785,20 +781,22 @@ class TestRound8(unittest.TestCase):
             test_20561_specs,
         )
 
-        self.assertEqual(FAST_STARTS, ((700, 101), (700, 102), (700, 103), (700, 104)))
-        self.assertEqual([start for start, _seed in CONFIRM_TABLE], [700] * 9)
+        self.assertEqual(FAST_STARTS, ((660, 101), (700, 102), (720, 103), (740, 104)))
+        self.assertEqual([start for start, _seed in CONFIRM_TABLE],
+                         [660, 700, 720, 740, 660, 700, 720, 740, 700])
         self.assertEqual([seed for _start, seed in CONFIRM_TABLE], list(range(201, 210)))
-        self.assertTrue(all(item[2] == 700 for item in CONFIRM_RANDOM))
+        self.assertEqual([item[2] for item in CONFIRM_RANDOM], [660, 720, 700])
         two_phase = [spec for spec in VAL_SUITE if spec["target_mode"] != "table"]
         self.assertTrue(two_phase)
         self.assertTrue(all(spec["start_ms"] == 700 for spec in two_phase))
         self.assertEqual(TEST_20561, (
-            (700, 301, "T3"), (700, 302, "T3"), (700, 303, "T3"), (700, 304, "T3"),
+            (660, 301, "T3"), (700, 302, "T3"), (720, 303, "T3"), (740, 304, "T3"),
         ))
         specs = test_20561_specs()
         self.assertEqual(len(specs), 4)
-        self.assertTrue(all(spec["start_ms"] == 700 and spec["shot"] == 20561 for spec in specs))
-        self.assertTrue(all(spec["cutoff_ms"] == 1140.0 and spec["max_steps"] == 440 for spec in specs))
+        self.assertEqual([spec["start_ms"] for spec in specs], [660, 700, 720, 740])
+        self.assertTrue(all(spec["shot"] == 20561 and spec["cutoff_ms"] == 1140.0 for spec in specs))
+        self.assertEqual([spec["max_steps"] for spec in specs], [480, 440, 420, 400])
 
     def test_failure_segment_columns(self):
         from projects.exl_50u.dina_control.diagnostics import commit_episode, note_step

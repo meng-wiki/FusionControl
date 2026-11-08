@@ -31,13 +31,14 @@ REWARD_SCALE = 100.0
 REWARD_FLOOR = -20.0
 SURVIVAL_BONUS = 25.0
 # Flat-top sustained-bias penalty. One shared gate, three channels, each
-# capped at 2 scales, times 2, so the step deduction is at most 12. Applied
-# before the -20 floor. The gate is shut until the flat-top has held 30 ms
-# and the episode is at least 100 ms old; outside it the means are cleared.
+# capped at 2 scales. Ip is weighted 2, Rmax and kappa 4, so the step
+# deduction is at most 20. Applied before the -20 floor. The gate is shut
+# until the flat-top has held 30 ms and the episode is at least 100 ms old;
+# outside it the means are cleared.
 BIAS_CHANNELS = ("ip", "rmax", "kappa")
 BIAS_SOURCE_INDEX = (0, 2, 3)
 BIAS_TAU_MS = 100.0
-BIAS_COEFF = 2.0
+BIAS_COEFF = (2.0, 4.0, 4.0)
 BIAS_CAP = 2.0
 BIAS_DREF = 0.5
 BIAS_FLAT_HOLD_MS = 30.0
@@ -158,8 +159,17 @@ def compute_tracking_reward(measurement, target) -> float:
     return float(_smooth_max(parts, REWARD_WEIGHTS, alpha=-1.0) * REWARD_SCALE)
 
 
+def _bias_coeff(index: int) -> float:
+    coeffs = BIAS_COEFF
+    if isinstance(coeffs, (int, float)):
+        return float(coeffs)
+    if index < len(coeffs):
+        return float(coeffs[index])
+    return float(coeffs[-1])
+
+
 def bias_penalty(means, gate=1.0) -> float:
-    """``2 * G * Σ min(|m_k|, 2)``. Three channels at the cap deduct 12."""
+    """``G * Σ c_k min(|m_k|, 2)`` with c = (2, 4, 4). Three channels at the cap deduct 20."""
     try:
         opened = float(gate) >= 0.5
     except (TypeError, ValueError):
@@ -172,8 +182,8 @@ def bias_penalty(means, gate=1.0) -> float:
         value = float(values[index]) if index < len(values) else 0.0
         if not math.isfinite(value):
             value = 0.0
-        total += min(abs(value), BIAS_CAP)
-    return float(BIAS_COEFF * total)
+        total += _bias_coeff(index) * min(abs(value), BIAS_CAP)
+    return float(total)
 
 
 class BiasTracker:
