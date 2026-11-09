@@ -1,6 +1,9 @@
-情形：代码已推送
-时刻：2026-11-09 07:57:35 UTC
-分支：cursor/allstarts-20561-r14-impl
-提交：db17b19ef5b9dca1362cf3237b88d8d7bdb978f6
-内容：四路窄 softplus 的 bad 从 0.050 改为 0.100。wide_bad 0.250、四路等权、smooth-max α = −1、偏差项、线圈罚项、E1/E2/E3、200 步、起点权重、动作原点、限幅和学习率都没改。快验增加爬升段带符号 Rmin/Rmax 偏差、起点后 20 ms 的 Rmax MAE、窗口末 PF3 电流比和 PF3 斜率，并加图 12_pf3.png。这些诊断不进 E1、E3、best，不写 STOP。快验破裂仍不计入 E3，线圈超限仍按原 E3。
-没有推 main，没有开 PR，没有合并 notify，没有动 r13、已有 DINA 进程和 cursor-worker。
+情形：训练已启动
+时刻：2026-11-09 08:06:11 UTC
+实现提交：5d0d2d1584897bf26d9f6ae299ae6838a0f3e773
+DINA 提交：245737241b8c31595ca001b2f18e966bfbb91562（/home/nkuai/data/workarea/DINA，14795 不在 IMAS 那份上）
+运行目录：/home/nkuai/data/workarea/dina-20561-r14-results/DINA_RAY/p20561r14_s0_d37bea12
+端口：训练 127.0.0.1:6508-6539（32），验证 127.0.0.1:6540-6543（4）。r12 的 6436-6471 和 r13 的 6472-6507 仍在听，没有动。
+tmux：dina-20561-r14-train、dina-20561-r14-eval、dina-20561-r14-monitor
+seed 0，batch 960，4 ms 延迟，观测噪声开着。窄 softplus bad = 0.100。第 4 轮、3840 步已写出，学习率 3e-4。
+没有推 main，没有开 PR，没有合并 notify，没有动 cursor-worker。
