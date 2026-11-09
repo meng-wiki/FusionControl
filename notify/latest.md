@@ -1,6 +1,9 @@
-情形：代码已推送
-时刻：2026-11-09 17:24:19 UTC
-分支：cursor/allstarts-20561-r15-impl
-提交：43cf301de8b079f071f176b56487c913c085ad0e
-内容：四路窄 softplus 的 bad 从 0.100 收回 0.050。wide_bad 0.250、四路等权、smooth-max α = −1、偏差项（Ip 2 / Rmax 4 / κ 4）、线圈罚项、E1/E2/E3、200 步、起点权重、动作原点、限幅和学习率都没改。快验存活到窗口终点时 pf3_ratio_end 取最后一行；新增起点 Rmax / Ip 失配、爬升段带符号 Ip 偏差，以及图 13_start_mismatch.png。这些诊断不进 E1、E3、best，不写 STOP。快验破裂仍不计入 E3，线圈超限仍按原 E3。
-没有推 main，没有开 PR，没有合并 notify，没有动 r14 的代码和结果、已有 DINA 进程和 cursor-worker。
+情形：训练已启动
+时刻：2026-11-09 17:28:28 UTC
+实现提交：43cf301de8b079f071f176b56487c913c085ad0e
+DINA 提交：245737241b8c31595ca001b2f18e966bfbb91562（/home/nkuai/data/workarea/DINA，14795 不在 IMAS 那份上）
+运行目录：/home/nkuai/data/workarea/dina-20561-r15-results/DINA_RAY/p20561r15_s0_1b052802
+端口：训练 127.0.0.1:6544-6575（32），验证 127.0.0.1:6576-6579（4）。r12 的 6436-6471、r13 的 6472-6507、r14 的 6508-6543 仍在听，没有动。
+tmux：dina-20561-r15-train、dina-20561-r15-eval、dina-20561-r15-monitor
+seed 0，batch 960，4 ms 延迟，观测噪声开着。窄 softplus bad = 0.050。第 1 轮、960 步已写出，学习率 3e-4。
+没有推 main，没有开 PR，没有合并 notify，没有动 cursor-worker，没有动 r14 的 tmux 和端口。
