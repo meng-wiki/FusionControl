@@ -424,7 +424,7 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
     )
     from .default_ray import LR_RULE
     from .evaluate_suite import FAST_HORIZON_STEPS
-    from .rewards import BIAS_COEFF, BIAS_TAU_MS
+    from .rewards import BIAS_COEFF, BIAS_TAU_MS, SOFTPLUS
     payload["starts"] = [int(value) for value in ALL_STARTS]
     payload["start_weights"] = {
         str(int(key)): float(value) for key, value in START_WEIGHTS.items()
@@ -438,6 +438,7 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
         "terminal_penalty": [float(value) for value in TERMINAL],
     }
     payload["bias_coeff"] = [float(value) for value in BIAS_COEFF]
+    payload["softplus_bad"] = float(SOFTPLUS[0]["bad"])
     payload["lr_rule"] = dict(LR_RULE)
     payload["curriculum"] = {
         str(spec["name"]): {

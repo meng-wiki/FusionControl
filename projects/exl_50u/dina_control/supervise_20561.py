@@ -1,4 +1,4 @@
-"""Read-only supervisor for the 20561 round-13 run.
+"""Read-only supervisor for the 20561 round-14 run.
 
 Every 30 minutes it checks that training is alive and that progress is moving,
 then appends one line to ``<root>/monitor.log``. It never restarts training,
@@ -15,12 +15,12 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r13-results")
+ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r14-results")
 NOTIFY_REPO = Path("/home/nkuai/data/workarea/fc-notify-20561")
 NOTIFY_REMOTE = "git@github.com:meng-wiki/FusionControl.git"
-TRAIN_SESSION = "dina-20561-r13-train"
-EVAL_SESSION = "dina-20561-r13-eval"
-RUN_TAG = "p20561r13"
+TRAIN_SESSION = "dina-20561-r14-train"
+EVAL_SESSION = "dina-20561-r14-eval"
+RUN_TAG = "p20561r14"
 # Section 9 of the round-11 plan. These are read-only notes, not stop rules.
 FAIL_JUMP = 0.20
 COIL_LIMIT = 0.10
@@ -39,9 +39,17 @@ ZH_FIGURES = (
     "01_reward.png", "02_entropy.png", "03_kl.png", "04_value_loss.png",
     "05_disruption.png", "06_rel_error_train.png", "07_rel_error_val.png",
     "08_schedule.png", "09_survival.png", "10_flat_bias.png", "11_ext1200.png",
+    "12_pf3.png",
 )
 # Round-13 watch notes. They do not stop training.
 Z_IP_RAIL = 4.99
+# Round-14 watch lines from section 9. Alerts only; they do not stop training.
+RMIN_REL_LIMIT = 0.045
+RMAX_REL_LIMIT = 0.045
+IP_REL_LIMIT = 0.035
+KAPPA_REL_LIMIT = 0.030
+RMIN_FLAT_BIAS_MM = 12.0
+RMAX_RAMP_MAE_MM = 70.0
 IP_BIAS_LIMIT = 15.0
 START_GAP_R13 = 0.15
 POLL_S = 1800
@@ -1084,6 +1092,9 @@ def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks
     watched13 = _round13(snap, run_dir)
     if watched13:
         line += " " + watched13
+    watched14 = _round14(snap, run_dir)
+    if watched14:
+        line += " " + watched14
     line += " " + plateau_status(run_dir, snap.get("diag_rows"))
     if checks and checks % 4 == 0 and run_dir:
         line += " 图：" + _figure_note(run_dir, snap)
@@ -1112,9 +1123,12 @@ def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks
     plateau = plateau_status(run_dir, snap.get("diag_rows"))
     judged = _round12(snap, run_dir)
     watched13 = _round13(snap, run_dir)
+    watched14 = _round14(snap, run_dir)
     e3 = _e3_detail(run_dir) if "E3" in extra else ""
     extra = "\n".join(
-        part for part in (_best_note(run_dir), watched, watched13, judged, plateau, e3, extra) if part)
+        part for part in (
+            _best_note(run_dir), watched, watched13, watched14, judged, plateau, e3, extra,
+        ) if part)
     send_mail(kind, _mail_body(kind, snap, run_dir, extra), state, state_path)
     return True
 
@@ -1159,6 +1173,74 @@ def _round13(snap: dict, run_dir: Path | None) -> str:
     if not notes:
         return ""
     return "第 13 轮监督：" + "；".join(notes)
+
+
+def _round14(snap: dict, run_dir: Path | None) -> str:
+    """Round-14 watch notes. They do not stop training and do not write STOP."""
+    del snap
+    rows = _fast_rows(run_dir)
+    if not rows:
+        return ""
+    last = rows[-1]
+    breaches = []
+    steps = _num(last, "env_steps")
+    if steps == steps and steps >= 200_000:
+        rel_rmin = _num(last, "rel_rmin")
+        rel_rmax = _num(last, "rel_rmax")
+        if rel_rmin == rel_rmin and rel_rmin > RMIN_REL_LIMIT:
+            breaches.append(f"快验 Rmin 相对误差 {rel_rmin:.3f} > {RMIN_REL_LIMIT}")
+        if rel_rmax == rel_rmax and rel_rmax > RMAX_REL_LIMIT:
+            breaches.append(f"快验 Rmax 相对误差 {rel_rmax:.3f} > {RMAX_REL_LIMIT}")
+        rel_ip = _num(last, "rel_ip")
+        rel_kappa = _num(last, "rel_kappa")
+        if rel_ip == rel_ip and rel_ip > IP_REL_LIMIT:
+            breaches.append(f"快验 Ip 相对误差 {rel_ip:.3f} > {IP_REL_LIMIT}")
+        if rel_kappa == rel_kappa and rel_kappa > KAPPA_REL_LIMIT:
+            breaches.append(f"快验 κ 相对误差 {rel_kappa:.3f} > {KAPPA_REL_LIMIT}")
+        bias = _num(last, "bias_rmin_flat_mm")
+        if bias == bias and abs(bias) > RMIN_FLAT_BIAS_MM:
+            breaches.append(f"快验平顶 Rmin 偏差 {bias:.1f} mm，绝对值 > {RMIN_FLAT_BIAS_MM:.0f}")
+        folder = _latest_eval_dir(run_dir)
+        ramp = _mean(_read_csv(folder / "val.csv"), "mae_rmax_mm_ramp") if folder else float("nan")
+        if ramp == ramp and ramp > RMAX_RAMP_MAE_MM:
+            breaches.append(f"爬升段 Rmax MAE {ramp:.0f} mm > {RMAX_RAMP_MAE_MM:.0f}")
+    records = []
+    ratio = _num(last, "pf3_ratio_end")
+    slope = _num(last, "pf3_slope_A_per_ms")
+    if ratio == ratio or slope == slope:
+        records.append(
+            f"窗口末 PF3 电流比 {_fmt(ratio, 3)}，斜率 {_fmt(slope, 2)} A/ms")
+    latest = _latest_ext(run_dir)
+    if latest:
+        bits = []
+        for row in latest:
+            start = row.get("start_ms", "")
+            try:
+                alive = int(float(row.get("alive_1200") or 0)) == 1
+            except (TypeError, ValueError):
+                alive = False
+            if alive:
+                bits.append(f"{start} 活到 1200")
+            else:
+                bits.append(
+                    f"{start} 死于 {row.get('death_ms') or '?'} ms {row.get('fail_kind') or ''}".rstrip())
+        records.append("1200 ms " + "，".join(bits))
+    parts = []
+    if breaches:
+        parts.append("超出：" + "；".join(breaches))
+    if records:
+        parts.append("记录：" + "；".join(records))
+    if not parts:
+        return ""
+    return "第 14 轮监督：" + "；".join(parts)
+
+
+def _latest_ext(run_dir: Path | None) -> list[dict]:
+    rows = _ext_rows(run_dir)
+    if not rows:
+        return []
+    stamp = str(rows[-1].get("iteration"))
+    return [row for row in rows if str(row.get("iteration")) == stamp]
 
 
 def _round12(snap: dict, run_dir: Path | None) -> str:

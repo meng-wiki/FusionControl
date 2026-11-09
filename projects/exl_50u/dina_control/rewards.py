@@ -15,14 +15,14 @@ import numpy as np
 from .references import TARGET_KEYS
 
 # ē4 is the equal-weight mean of the four relative errors, so the reward uses
-# the same width and the same weight on every channel. Round 4 keeps bad at
-# 0.050 and opens wide_bad to 0.250 so the large-error slope comes back.
+# the same width and the same weight on every channel. r14 起窄项 bad 0.100，
+# 四路仍同宽同权。wide_bad stays 0.250.
 REWARD_WEIGHTS = (1.0, 1.0, 1.0, 1.0)
 SOFTPLUS = (
-    {"good": 0.0, "bad": 0.050, "wide_bad": 0.250},
-    {"good": 0.0, "bad": 0.050, "wide_bad": 0.250},
-    {"good": 0.0, "bad": 0.050, "wide_bad": 0.250},
-    {"good": 0.0, "bad": 0.050, "wide_bad": 0.250},
+    {"good": 0.0, "bad": 0.100, "wide_bad": 0.250},
+    {"good": 0.0, "bad": 0.100, "wide_bad": 0.250},
+    {"good": 0.0, "bad": 0.100, "wide_bad": 0.250},
+    {"good": 0.0, "bad": 0.100, "wide_bad": 0.250},
 )
 # Curriculum endpoints. Level 0/0.5/0.75/1 maps to -600/-1800/-2400/-3000.
 TERMINAL_SCHEDULE = (-600.0, -3000.0)

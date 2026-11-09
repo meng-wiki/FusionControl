@@ -11,11 +11,19 @@ from pathlib import Path
 
 import numpy as np
 
+from .coil_limits import COIL_LIMIT_A
 from .references import (
     CUTOFF_MS, EVAL_SHOT, T_FLAT_MS, TEST_SHOT, TWO_PHASE_MODE, cutoff_for_shot,
     fail_segment, phase_of,
 )
 from .start_bias import ORIGIN_SHOT
+
+# PF3 is I_PF[3]. The ratio is |I| / 12 kA. Slope uses the last 50 steps.
+_PF3_INDEX = 3
+_PF3_LIMIT_A = float(COIL_LIMIT_A[_PF3_INDEX])
+_PF3_STEP = 200
+_PF3_SLOPE_STEPS = 50
+_RMAX_FIRST_STEPS = 20
 
 STARTS_MS = (660, 680, 700, 720, 740)
 GRID_FLATS_KA = (350.0, 400.0, 450.0, 500.0, 550.0)
@@ -199,6 +207,8 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
             "max_ip_rel_780_840": nan, "cs_v_mean_ramp": nan,
             "bias_ip_flat_kA": nan, "bias_rmin_flat_mm": nan, "bias_rmax_flat_mm": nan,
             "bias_kappa_flat": nan,
+            "bias_rmin_ramp_mm": nan, "bias_rmax_ramp_mm": nan,
+            "mae_rmax_mm_first20": nan, "pf3_ratio_end": nan, "pf3_slope_A_per_ms": nan,
             "z_ip": nan, "z_rmin": nan, "z_rmax": nan, "z_kappa": nan,
             "bias_gate_open_ms": nan, "disrupt_bias_gate": nan, "disrupt_bias_m": "",
             "fail_kind": "", "fail_segment": "",
@@ -282,6 +292,11 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
         "bias_rmin_flat_mm": _mean(((shape_ref[0] - shape[0]) * 1000.0)[flat]) if flat.any() else nan,
         "bias_rmax_flat_mm": _mean(((shape_ref[1] - shape[1]) * 1000.0)[flat]) if flat.any() else nan,
         "bias_kappa_flat": _mean((shape_ref[2] - shape[2])[flat]) if flat.any() else nan,
+        "bias_rmin_ramp_mm": _mean(((shape_ref[0] - shape[0]) * 1000.0)[ramp]) if ramp.any() else nan,
+        "bias_rmax_ramp_mm": _mean(((shape_ref[1] - shape[1]) * 1000.0)[ramp]) if ramp.any() else nan,
+        "mae_rmax_mm_first20": _first20_rmax_mae(shape[1], shape_ref[1], alive),
+        "pf3_ratio_end": _pf3_ratio_end(rows),
+        "pf3_slope_A_per_ms": _pf3_slope(rows, time_ms),
         "z_ip": _finite(rows[-1].get("z_ip")),
         "z_rmin": _finite(rows[-1].get("z_rmin")),
         "z_rmax": _finite(rows[-1].get("z_rmax")),
@@ -322,6 +337,60 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
         alive & (time_ms > end_200 + 1e-6) & (time_ms <= float(cutoff_ms) + 1e-6))
     out.update(_step_penalty_metrics(rows))
     return out
+
+
+def _first20_rmax_mae(meas, ref, alive) -> float:
+    """Rmax MAE, in mm, on the first 20 alive steps after the start."""
+    index = np.arange(meas.shape[0])
+    mask = alive & (index < _RMAX_FIRST_STEPS)
+    if not np.any(mask):
+        return float("nan")
+    return _mean((np.abs(meas - ref) * 1000.0)[mask])
+
+
+def _pf3_ratio_end(rows) -> float:
+    """|I_PF3| / 12 kA at step 200. NaN when the episode never reached it."""
+    if len(rows) < _PF3_STEP:
+        return float("nan")
+    row = rows[_PF3_STEP - 1]
+    raw = row.get("I_PF3")
+    if raw not in ("", None):
+        amp = _finite(raw)
+        if amp == amp:
+            return abs(amp) / _PF3_LIMIT_A
+    ratios = row.get("ipf_ratio") or []
+    try:
+        value = float(ratios[_PF3_INDEX])
+    except (TypeError, ValueError, IndexError):
+        return float("nan")
+    return value if value == value else float("nan")
+
+
+def _pf3_slope(rows, time_ms) -> float:
+    """Signed linear slope of I_PF3 over the last 50 steps, A/ms."""
+    signed = np.array([
+        _finite(row.get("I_PF3")) if row.get("I_PF3") not in ("", None) else float("nan")
+        for row in rows
+    ], dtype=float)
+    width = min(_PF3_SLOPE_STEPS, signed.size)
+    if width < 2:
+        return float("nan")
+    return _lin_slope(np.asarray(time_ms, dtype=float)[-width:], signed[-width:])
+
+
+def _lin_slope(time_ms, values) -> float:
+    t = np.asarray(time_ms, dtype=float)
+    y = np.asarray(values, dtype=float)
+    mask = np.isfinite(t) & np.isfinite(y)
+    t = t[mask]
+    y = y[mask]
+    if t.size < 2:
+        return float("nan")
+    centered = t - float(t.mean())
+    denom = float(np.dot(centered, centered))
+    if denom <= 0.0:
+        return float("nan")
+    return float(np.dot(centered, y - float(y.mean())) / denom)
 
 
 def _segment_ebar(ip, ip_ref, shape, shape_ref, mask) -> float:
@@ -807,6 +876,8 @@ EPISODE_FIELDS = (
     "rel_ip", "rel_rmin", "rel_rmax", "rel_kappa",
     "p_dv_mean", "p_coil_mean", "failure_reason", "coil_limit", "plant_error",
     "bias_ip_flat_kA", "bias_rmin_flat_mm", "bias_rmax_flat_mm", "bias_kappa_flat",
+    "bias_rmin_ramp_mm", "bias_rmax_ramp_mm", "mae_rmax_mm_first20",
+    "pf3_ratio_end", "pf3_slope_A_per_ms",
     "z_ip", "z_rmin", "z_rmax", "z_kappa",
     "bias_gate_open_ms", "disrupt_bias_gate", "disrupt_bias_m",
     "dv_gt1_frac", "dv_mean", "dv_p95", "ipf_peak", "group",
