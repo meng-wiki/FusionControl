@@ -64,8 +64,8 @@ def apply_fast_eval(state, *, env_steps, iteration, e4, n_alive, n_total=4,
                     n_disrupt: int = 0, ext=None, **diagnostics):
     """Update E1/E3 from the 200-step fast eval.
 
-    ``ext`` and the ramp / PF3 diagnostics are not read. They do not move
-    E1, E3, best or STOP.
+    ``ext`` and the ramp / PF3 / start-mismatch diagnostics are not read.
+    They do not move E1, E3, best or STOP.
     """
     del ext, diagnostics
     return note_fast_eval(
@@ -83,6 +83,7 @@ HISTORY_FIELDS = (
     "n_plant_error",
     "bias_ip_flat_kA", "bias_rmin_flat_mm", "bias_rmax_flat_mm", "bias_kappa_flat",
     "bias_rmin_ramp_mm", "bias_rmax_ramp_mm", "mae_rmax_mm_first20",
+    "rmax_err0_mm", "ip_err0_kA", "bias_ip_ramp_kA",
     "pf3_ratio_end", "pf3_slope_A_per_ms",
     "z_ip", "z_rmin", "z_rmax", "z_kappa", "n_z_cap", "bias_gate_open_ms",
     *(f"bias_ip_{start}" for start in STARTS),
@@ -99,6 +100,10 @@ HISTORY_FIELDS = (
     *(f"bias_kappa_flat_{start}" for start in STARTS),
     *(f"bias_rmin_ramp_{start}" for start in STARTS),
     *(f"bias_rmax_ramp_{start}" for start in STARTS),
+    *(f"bias_ip_ramp_{start}" for start in STARTS),
+    *(f"rmax_err0_{start}" for start in STARTS),
+    *(f"ip_err0_{start}" for start in STARTS),
+    *(f"mae_rmax_mm_first20_{start}" for start in STARTS),
     *(f"n_fail_{start}" for start in STARTS),
     *(f"fail_ms_{start}" for start in STARTS),
     "wall_s",
@@ -246,6 +251,9 @@ def _fast_summary(rows: list[dict]) -> dict:
         "bias_kappa_flat": _mean(finished, "bias_kappa_flat"),
         "bias_rmin_ramp_mm": _mean(rows, "bias_rmin_ramp_mm"),
         "bias_rmax_ramp_mm": _mean(rows, "bias_rmax_ramp_mm"),
+        "bias_ip_ramp_kA": _mean(rows, "bias_ip_ramp_kA"),
+        "rmax_err0_mm": _mean(rows, "rmax_err0_mm"),
+        "ip_err0_kA": _mean(rows, "ip_err0_kA"),
         "mae_rmax_mm_first20": _mean(rows, "mae_rmax_mm_first20"),
         "pf3_ratio_end": _mean(rows, "pf3_ratio_end"),
         "pf3_slope_A_per_ms": _mean(rows, "pf3_slope_A_per_ms"),
@@ -294,6 +302,10 @@ def _fast_summary(rows: list[dict]) -> dict:
         summary[f"bias_kappa_flat_{start}"] = _mean(mine, "bias_kappa_flat")
         summary[f"bias_rmin_ramp_{start}"] = _mean(started, "bias_rmin_ramp_mm")
         summary[f"bias_rmax_ramp_{start}"] = _mean(started, "bias_rmax_ramp_mm")
+        summary[f"bias_ip_ramp_{start}"] = _mean(started, "bias_ip_ramp_kA")
+        summary[f"rmax_err0_{start}"] = _mean(started, "rmax_err0_mm")
+        summary[f"ip_err0_{start}"] = _mean(started, "ip_err0_kA")
+        summary[f"mae_rmax_mm_first20_{start}"] = _mean(started, "mae_rmax_mm_first20")
         failed = []
         for row in started:
             try:
@@ -399,8 +411,8 @@ class Watcher:
         env_steps = float(meta.get("env_steps") or float("nan"))
         n_disrupt = disruption_count(rows)
         summary["n_disrupt"] = n_disrupt
-        # Ramp bias, first-20 Rmax and PF3 stay in the csv. They are not
-        # arguments of the E1/E3 update and do not move best or STOP.
+        # Ramp bias, start mismatch, first-20 Rmax and PF3 stay in the csv.
+        # They are not arguments of the E1/E3 update and do not move best or STOP.
         self.fast_state = apply_fast_eval(
             self.fast_state, env_steps=int(env_steps) if _finite(env_steps) else 0,
             iteration=iteration, e4=summary["e4"], n_alive=summary["n_alive"],

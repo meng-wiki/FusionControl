@@ -208,6 +208,7 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
             "bias_ip_flat_kA": nan, "bias_rmin_flat_mm": nan, "bias_rmax_flat_mm": nan,
             "bias_kappa_flat": nan,
             "bias_rmin_ramp_mm": nan, "bias_rmax_ramp_mm": nan,
+            "rmax_err0_mm": nan, "ip_err0_kA": nan, "bias_ip_ramp_kA": nan,
             "mae_rmax_mm_first20": nan, "pf3_ratio_end": nan, "pf3_slope_A_per_ms": nan,
             "z_ip": nan, "z_rmin": nan, "z_rmax": nan, "z_kappa": nan,
             "bias_gate_open_ms": nan, "disrupt_bias_gate": nan, "disrupt_bias_m": "",
@@ -294,8 +295,12 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
         "bias_kappa_flat": _mean((shape_ref[2] - shape[2])[flat]) if flat.any() else nan,
         "bias_rmin_ramp_mm": _mean(((shape_ref[0] - shape[0]) * 1000.0)[ramp]) if ramp.any() else nan,
         "bias_rmax_ramp_mm": _mean(((shape_ref[1] - shape[1]) * 1000.0)[ramp]) if ramp.any() else nan,
+        "rmax_err0_mm": _signed0(shape_ref[1], shape[1], 1000.0),
+        "ip_err0_kA": _signed0(ip_ref, ip, 1.0),
+        "bias_ip_ramp_kA": _mean((ip_ref - ip)[ramp]) if ramp.any() else nan,
         "mae_rmax_mm_first20": _first20_rmax_mae(shape[1], shape_ref[1], alive),
-        "pf3_ratio_end": _pf3_ratio_end(rows),
+        "pf3_ratio_end": _pf3_ratio_end(
+            rows, survived_to_end=bool(survive_full) and limit >= _PF3_STEP),
         "pf3_slope_A_per_ms": _pf3_slope(rows, time_ms),
         "z_ip": _finite(rows[-1].get("z_ip")),
         "z_rmin": _finite(rows[-1].get("z_rmin")),
@@ -348,11 +353,33 @@ def _first20_rmax_mae(meas, ref, alive) -> float:
     return _mean((np.abs(meas - ref) * 1000.0)[mask])
 
 
-def _pf3_ratio_end(rows) -> float:
-    """|I_PF3| / 12 kA at step 200. NaN when the episode never reached it."""
-    if len(rows) < _PF3_STEP:
+def _signed0(ref, meas, scale: float) -> float:
+    """Target minus measurement on the first logged step. NaN when either is missing."""
+    if len(ref) == 0 or len(meas) == 0:
         return float("nan")
-    row = rows[_PF3_STEP - 1]
+    target = float(ref[0])
+    value = float(meas[0])
+    if target != target or value != value:
+        return float("nan")
+    return (target - value) * float(scale)
+
+
+def _pf3_ratio_end(rows, *, survived_to_end: bool = False) -> float:
+    """|I_PF3| / 12 kA at the 200-step window.
+
+    A log of at least 200 rows uses step 200, so a 1200 ms roll still reports
+    the training-window sample. A shorter log uses the last row only when the
+    episode reached that window (fast eval records 198 rows). Death before
+    the end stays NaN.
+    """
+    if not rows:
+        return float("nan")
+    if len(rows) >= _PF3_STEP:
+        row = rows[_PF3_STEP - 1]
+    elif survived_to_end:
+        row = rows[-1]
+    else:
+        return float("nan")
     raw = row.get("I_PF3")
     if raw not in ("", None):
         amp = _finite(raw)
@@ -877,6 +904,7 @@ EPISODE_FIELDS = (
     "p_dv_mean", "p_coil_mean", "failure_reason", "coil_limit", "plant_error",
     "bias_ip_flat_kA", "bias_rmin_flat_mm", "bias_rmax_flat_mm", "bias_kappa_flat",
     "bias_rmin_ramp_mm", "bias_rmax_ramp_mm", "mae_rmax_mm_first20",
+    "rmax_err0_mm", "ip_err0_kA", "bias_ip_ramp_kA",
     "pf3_ratio_end", "pf3_slope_A_per_ms",
     "z_ip", "z_rmin", "z_rmax", "z_kappa",
     "bias_gate_open_ms", "disrupt_bias_gate", "disrupt_bias_m",

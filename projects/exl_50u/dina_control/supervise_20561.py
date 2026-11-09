@@ -1,4 +1,4 @@
-"""Read-only supervisor for the 20561 round-14 run.
+"""Read-only supervisor for the 20561 round-15 run.
 
 Every 30 minutes it checks that training is alive and that progress is moving,
 then appends one line to ``<root>/monitor.log``. It never restarts training,
@@ -15,12 +15,12 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r14-results")
+ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r15-results")
 NOTIFY_REPO = Path("/home/nkuai/data/workarea/fc-notify-20561")
 NOTIFY_REMOTE = "git@github.com:meng-wiki/FusionControl.git"
-TRAIN_SESSION = "dina-20561-r14-train"
-EVAL_SESSION = "dina-20561-r14-eval"
-RUN_TAG = "p20561r14"
+TRAIN_SESSION = "dina-20561-r15-train"
+EVAL_SESSION = "dina-20561-r15-eval"
+RUN_TAG = "p20561r15"
 # Section 9 of the round-11 plan. These are read-only notes, not stop rules.
 FAIL_JUMP = 0.20
 COIL_LIMIT = 0.10
@@ -39,11 +39,19 @@ ZH_FIGURES = (
     "01_reward.png", "02_entropy.png", "03_kl.png", "04_value_loss.png",
     "05_disruption.png", "06_rel_error_train.png", "07_rel_error_val.png",
     "08_schedule.png", "09_survival.png", "10_flat_bias.png", "11_ext1200.png",
-    "12_pf3.png",
+    "12_pf3.png", "13_start_mismatch.png",
 )
 # Round-13 watch notes. They do not stop training.
 Z_IP_RAIL = 4.99
-# Round-14 watch lines from section 9. Alerts only; they do not stop training.
+# Round-14 watch lines from section 9. Kept for the unit test; the live
+# supervisor uses the round-15 lines below. Neither writes STOP.
+# Round-15 watch lines from section 8. Alerts only; they do not stop training.
+BEST_E4_R15 = 0.036
+CS_RAMP_LO = -430.0
+CS_RAMP_HI = -380.0
+FAST_FULL_FROM = 100_000
+IP_BIAS_FROM = 120_000
+FAIL_JUMP_UNTIL = 200_000
 RMIN_REL_LIMIT = 0.045
 RMAX_REL_LIMIT = 0.045
 IP_REL_LIMIT = 0.035
@@ -163,7 +171,7 @@ def send_mail(kind: str, body: str, state: dict, state_path: Path) -> None:
     note.parent.mkdir(parents=True, exist_ok=True)
     note.write_text(body.rstrip() + "\n", encoding="utf-8")
     subprocess.check_call(["git", "add", "notify/latest.md"], cwd=NOTIFY_REPO)
-    title = f"20561 方案第 14 轮：{kind}"
+    title = f"20561 方案第 15 轮：{kind}"
     first = next((line.strip() for line in body.splitlines() if line.strip()), kind)
     subprocess.check_call(
         ["git", "-c", "user.name=Cursor Agent", "-c", "user.email=cursoragent@cursor.com",
@@ -1092,9 +1100,9 @@ def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks
     watched13 = _round13(snap, run_dir)
     if watched13:
         line += " " + watched13
-    watched14 = _round14(snap, run_dir)
-    if watched14:
-        line += " " + watched14
+    watched15 = _round15(snap, run_dir)
+    if watched15:
+        line += " " + watched15
     line += " " + plateau_status(run_dir, snap.get("diag_rows"))
     if checks and checks % 4 == 0 and run_dir:
         line += " 图：" + _figure_note(run_dir, snap)
@@ -1123,11 +1131,11 @@ def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks
     plateau = plateau_status(run_dir, snap.get("diag_rows"))
     judged = _round12(snap, run_dir)
     watched13 = _round13(snap, run_dir)
-    watched14 = _round14(snap, run_dir)
+    watched15 = _round15(snap, run_dir)
     e3 = _e3_detail(run_dir) if "E3" in extra else ""
     extra = "\n".join(
         part for part in (
-            _best_note(run_dir), watched, watched13, watched14, judged, plateau, e3, extra,
+            _best_note(run_dir), watched, watched13, watched15, judged, plateau, e3, extra,
         ) if part)
     send_mail(kind, _mail_body(kind, snap, run_dir, extra), state, state_path)
     return True
@@ -1233,6 +1241,96 @@ def _round14(snap: dict, run_dir: Path | None) -> str:
     if not parts:
         return ""
     return "第 14 轮监督：" + "；".join(parts)
+
+
+def _fail_jump_until(diag: list[dict], limit_steps: float) -> str:
+    """A 20-iteration unfinished-rate rise larger than 0.20 up to ``limit_steps``."""
+    window_rows = [row for row in diag if _num(row, "env_steps") <= limit_steps]
+    if len(window_rows) < 20:
+        return ""
+    for index in range(19, len(window_rows)):
+        window = window_rows[index - 19:index + 1]
+        first = _mean(window[:10], "fail_rate")
+        second = _mean(window[10:], "fail_rate")
+        if first == first and second == second and second - first > FAIL_JUMP:
+            return (f"20 万步内未存活率 20 轮上升 {second - first:.3f} > {FAIL_JUMP}，"
+                    f"第 {_iter_of(window[-1])} 轮")
+    return ""
+
+
+def _round15(snap: dict, run_dir: Path | None) -> str:
+    """Round-15 watch lines from section 8. Alerts only; they do not write STOP."""
+    breaches = []
+    jump = _fail_jump_until(snap.get("diag_rows") or [], FAIL_JUMP_UNTIL)
+    if jump:
+        breaches.append(jump)
+    rows = _fast_rows(run_dir)
+    last = rows[-1] if rows else {}
+    fast_steps = _num(last, "env_steps") if last else float("nan")
+    if fast_steps == fast_steps and fast_steps >= FAST_FULL_FROM:
+        try:
+            alive = int(float(last.get("n_alive") or 0))
+            total = int(float(last.get("n_total") or 4))
+        except (TypeError, ValueError):
+            alive, total = 0, 4
+        if not (alive == 4 and total == 4):
+            breaches.append(f"快验 {alive}/{total}，不是 4/4")
+        cs = _num(last, "cs_v_mean_ramp")
+        if cs == cs and not (CS_RAMP_LO <= cs <= CS_RAMP_HI):
+            breaches.append(
+                f"爬升段 CS 平均电压 {cs:.0f} V，不在 {CS_RAMP_LO:.0f} ~ {CS_RAMP_HI:.0f}")
+    if fast_steps == fast_steps and fast_steps >= IP_BIAS_FROM:
+        bias = _num(last, "bias_ip_flat_kA")
+        if bias == bias and abs(bias) > IP_BIAS_LIMIT:
+            breaches.append(f"平顶 Ip 偏差 {bias:.1f} kA，绝对值 > {IP_BIAS_LIMIT:.0f}")
+    try:
+        best = float(snap.get("best_e4"))
+    except (TypeError, ValueError):
+        best = float("nan")
+    if best == best and best > BEST_E4_R15:
+        breaches.append(f"best ē4 {best:.4f} > {BEST_E4_R15}")
+    if fast_steps == fast_steps and fast_steps >= 200_000:
+        rel_ip = _num(last, "rel_ip")
+        if rel_ip == rel_ip and rel_ip > IP_REL_LIMIT:
+            breaches.append(f"快验 Ip 相对误差 {rel_ip:.3f} > {IP_REL_LIMIT}")
+    try:
+        gap = float(snap.get("start_gap"))
+    except (TypeError, ValueError):
+        gap = float("nan")
+    if gap == gap and gap > START_GAP_R13:
+        breaches.append(f"四起点未存活率之差 {gap:.3f} > {START_GAP_R13}")
+    records = []
+    if last:
+        records.append(
+            "起点失配 Rmax "
+            f"{_fmt(_num(last, 'rmax_err0_mm'), 3)} mm，Ip {_fmt(_num(last, 'ip_err0_kA'), 3)} kA，"
+            f"爬升段 Ip 偏差 {_fmt(_num(last, 'bias_ip_ramp_kA'), 3)} kA")
+        records.append(
+            f"窗口末 PF3 电流比 {_fmt(_num(last, 'pf3_ratio_end'), 3)}，"
+            f"斜率 {_fmt(_num(last, 'pf3_slope_A_per_ms'), 2)} A/ms")
+    latest = _latest_ext(run_dir)
+    if latest:
+        bits = []
+        for row in latest:
+            start = row.get("start_ms", "")
+            try:
+                alive_1200 = int(float(row.get("alive_1200") or 0)) == 1
+            except (TypeError, ValueError):
+                alive_1200 = False
+            if alive_1200:
+                bits.append(f"{start} 活到 1200")
+            else:
+                bits.append(
+                    f"{start} 死于 {row.get('death_ms') or '?'} ms {row.get('fail_kind') or ''}".rstrip())
+        records.append("1200 ms " + "，".join(bits))
+    parts = []
+    if breaches:
+        parts.append("超出：" + "；".join(breaches))
+    if records:
+        parts.append("记录：" + "；".join(records))
+    if not parts:
+        return ""
+    return "第 15 轮监督：" + "；".join(parts)
 
 
 def _latest_ext(run_dir: Path | None) -> list[dict]:

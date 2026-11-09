@@ -1,4 +1,4 @@
-"""Round 14: narrow softplus bad 0.100, and fast-eval diagnostics that do not stop."""
+"""Round 14 fast-eval diagnostics that do not stop. The live softplus bad is 0.050."""
 import csv
 import json
 import os
@@ -100,6 +100,7 @@ class TestRound14(unittest.TestCase):
         self.assertEqual(seen["best_iteration"], 140)
 
     def test_run_meta_records_softplus_bad(self):
+        """run_meta reads SOFTPLUS. r15 put the narrow bad back to 0.050."""
         from projects.exl_50u.dina_control.profiles import build_config
 
         saved = {key: os.environ.get(key) for key in (
@@ -119,7 +120,7 @@ class TestRound14(unittest.TestCase):
                     else:
                         os.environ[key] = value
             meta = json.loads((Path(cfg.run_dir) / "run_meta.json").read_text(encoding="utf-8"))
-        self.assertEqual(meta["softplus_bad"], 0.100)
+        self.assertEqual(meta["softplus_bad"], 0.050)
 
     def test_pf3_figure_and_missing_r13_curve(self):
         from projects.exl_50u.dina_control import scheme_plots_zh as plots

@@ -1,4 +1,4 @@
-"""Chinese diagnostic figures for the 20561 round-14 run.
+"""Chinese diagnostic figures for the 20561 round-15 run.
 
 The axis is environment steps in thousands. A 20-iteration mean is the solid
 line and the raw value is a thin pale line. Vertical dashes mark 200,000
@@ -27,6 +27,12 @@ R13_VAL_HISTORY = Path(
     "/home/nkuai/data/workarea/dina-20561-r13-results/DINA_RAY/"
     "p20561r13_s0_94af775a/eval_node/val_history.csv"
 )
+R14_VAL_HISTORY = Path(
+    "/home/nkuai/data/workarea/dina-20561-r14-results/DINA_RAY/"
+    "p20561r14_s0_d37bea12/eval_node/val_history.csv"
+)
+# Table target minus the 14795 experimental Rmax at the four starts, mm.
+_RMAX_MISMATCH_MM = ((660, -203.0), (700, -143.0), (720, -110.0), (740, -110.0))
 _MARKS = ((200.0, "20 万"), (280.0, "28 万"))
 _CHANNELS = (("ip", "Ip"), ("rmin", "Rmin"), ("rmax", "Rmax"), ("kappa", "κ"))
 _PAIRS = ("CS", "PF1-2", "PF3-4", "PF5-6", "PF7-8", "PF9-10")
@@ -161,11 +167,13 @@ def plot_zh(run_dir) -> list[str]:
         written.append(_ext1200(out / "11_ext1200.png", ext, decay))
     if val or control or ext:
         written.append(_pf3(out / "12_pf3.png", val, control, ext, decay))
+    if val:
+        written.append(_start_mismatch(out / "13_start_mismatch.png", val, decay))
     return [str(path) for path in written]
 
 
 def snapshot_zh(run_dir, iteration) -> str:
-    """Copy the current Chinese figures under the round-14 results root."""
+    """Copy the current Chinese figures under the round-15 results root."""
     src = Path(run_dir) / "figures_zh"
     pngs = sorted(path for path in src.glob("*.png") if path.is_file())
     if not pngs or iteration in (None, ""):
@@ -175,7 +183,7 @@ def snapshot_zh(run_dir, iteration) -> str:
     except (TypeError, ValueError):
         return ""
     root = os.environ.get("DINA_RESULTS_DIR", "").strip()
-    base = Path(root) if root else Path("/home/nkuai/data/workarea/dina-20561-r14-results")
+    base = Path(root) if root else Path("/home/nkuai/data/workarea/dina-20561-r15-results")
     dest = base / "figures_zh_snapshots" / f"iter{label}"
     dest.mkdir(parents=True, exist_ok=True)
     for path in pngs:
@@ -196,7 +204,7 @@ def _reward(path, x, rows, decay):
     right.set_ylabel("每步分数")
     _marks(ax, decay)
     ax.set_xlabel("环境步数（千步）")
-    ax.set_title("训练回报与每步奖励（r14 窄 softplus bad = 0.10，回报不能和 r13 直接比）")
+    ax.set_title("训练回报与每步奖励（r15 窄 softplus bad = 0.05（同 r13），回报可和 r13 比，不能和 r14 比）")
     _legend(ax, loc="upper left", fontsize=8)
     _legend(right, loc="upper right", fontsize=8)
     return _save(fig, path)
@@ -345,6 +353,7 @@ def _val_error(path, rows, decay):
         if np.any(~alive):
             axes[1].plot(x[~alive], np.zeros(np.count_nonzero(~alive)), "x", color="0.4")
         _r13_channels(axes[1])
+        _r14_channels(axes[1])
     axes[0].axhline(0.035, color="0.35", linestyle="--", linewidth=0.8, label="0.035")
     axes[0].set_ylabel("ē4")
     axes[0].set_title("快验（起点起 200 步）")
@@ -468,7 +477,7 @@ def _aligned(val, other, key) -> np.ndarray:
 
 
 def _r13_channels(ax) -> None:
-    """r13 four-channel relative errors. Missing file draws nothing."""
+    """r13 four-channel relative errors, thin gray. Missing file draws nothing."""
     rows = _read(R13_VAL_HISTORY)
     if not rows:
         return
@@ -483,12 +492,29 @@ def _r13_channels(ax) -> None:
             ax.plot(x[mask], y[mask], color=color, linewidth=0.8, label=label)
 
 
+def _r14_channels(ax) -> None:
+    """r14 four-channel relative errors, light dashed. Missing file draws nothing."""
+    rows = _read(R14_VAL_HISTORY)
+    if not rows:
+        return
+    x = _col(rows, "env_steps") / 1000.0
+    colors = ("#9ecae1", "#a1d99b", "#fdae6b", "#bcbddc")
+    for (key, label), color in zip(
+            (("rel_ip", "r14 Ip"), ("rel_rmin", "r14 Rmin"),
+             ("rel_rmax", "r14 Rmax"), ("rel_kappa", "r14 κ")), colors):
+        y = _col(rows, key)
+        mask = np.isfinite(x) & np.isfinite(y)
+        if np.any(mask):
+            ax.plot(x[mask], y[mask], color=color, linestyle="--",
+                    linewidth=0.9, label=label)
+
+
 def _flat_bias(path, x, rows, val, control, decay):
     del x, rows
     fig, axes = plt.subplots(2, 2, figsize=(9.4, 7.4), sharex=True)
     panels = (
-        (axes[0, 0], "平顶 Ip 偏差 (kA)", "bias_ip_flat_kA",
-         tuple(f"bias_ip_{start}" for start in STARTS), None),
+        (axes[0, 0], "平顶 / 爬升 Ip 偏差 (kA)", "bias_ip_flat_kA",
+         tuple(f"bias_ip_{start}" for start in STARTS), "bias_ip_ramp_kA"),
         (axes[0, 1], "平顶 / 爬升 Rmin 偏差 (mm)", "bias_rmin_flat_mm",
          (), "bias_rmin_ramp_mm"),
         (axes[1, 0], "平顶 / 爬升 Rmax 偏差 (mm)", "bias_rmax_flat_mm",
@@ -507,7 +533,12 @@ def _flat_bias(path, x, rows, val, control, decay):
                 ax.plot(vx, train, color="0.35", linewidth=1.6, label="训练炮平顶")
             if ramp_key:
                 ax.plot(vx, _col(val, ramp_key), color="C3", linewidth=1.6, label="爬升段四条平均")
-                prefix = "bias_rmin_ramp" if "rmin" in ramp_key else "bias_rmax_ramp"
+                if "rmin" in ramp_key:
+                    prefix = "bias_rmin_ramp"
+                elif "ip" in ramp_key:
+                    prefix = "bias_ip_ramp"
+                else:
+                    prefix = "bias_rmax_ramp"
                 for start in STARTS:
                     ax.plot(vx, _col(val, f"{prefix}_{start}"),
                             linestyle="--", linewidth=0.8, label=f"爬升 {start}")
@@ -523,6 +554,35 @@ def _flat_bias(path, x, rows, val, control, decay):
     for ax in axes[1, :]:
         ax.set_xlabel("环境步数（千步）")
     fig.suptitle("偏差 = 目标 − 实测（负数为实测偏大）")
+    return _save(fig, path)
+
+
+def _start_mismatch(path, val, decay):
+    """Start Rmax mismatch, the first 20 steps, and the signed ramp bias."""
+    fig, axes = plt.subplots(3, 1, figsize=(8.4, 9.2), sharex=True)
+    panels = (
+        (axes[0], "起点 Rmax 偏差 rmax_err0 (mm)", "rmax_err0"),
+        (axes[1], "前 20 步 Rmax MAE (mm)", "mae_rmax_mm_first20"),
+        (axes[2], "爬升段 Rmax 偏差 (mm)", "bias_rmax_ramp"),
+    )
+    x = _col(val, "env_steps") / 1000.0 if val else np.asarray([])
+    for ax, title, prefix in panels:
+        if val:
+            for start in STARTS:
+                ax.plot(x, _col(val, f"{prefix}_{start}"), "o-", markersize=3,
+                        linewidth=1.1, label=str(start))
+        ax.axhline(0.0, color="black", linewidth=0.7)
+        ax.set_ylabel("mm")
+        ax.set_title(title)
+        _marks(ax, decay)
+        if ax is not axes[0]:
+            _legend(ax, fontsize=7, ncol=4)
+    for start, mismatch in _RMAX_MISMATCH_MM:
+        axes[0].axhline(mismatch, linestyle="--", linewidth=0.8,
+                        label=f"表−实验 {start}")
+    _legend(axes[0], fontsize=6, ncol=4)
+    axes[2].set_xlabel("环境步数（千步）")
+    fig.suptitle("只作诊断")
     return _save(fig, path)
 
 
