@@ -457,6 +457,13 @@ def _finite(value) -> float:
     return number
 
 
+def _json_number(value):
+    number = _finite(value)
+    if number != number:
+        return None
+    return number
+
+
 def summarize_groups(rows: list[dict]) -> list[dict]:
     groups = []
     for iteration, _name in CHECKPOINTS:
@@ -485,10 +492,10 @@ def summarize_groups(rows: list[dict]) -> list[dict]:
                         "steps": int(row.get("steps") or 0),
                         "fail_kind": row.get("fail_kind") or "",
                         "e_bar": None if int(row.get("survived") or 0) != 1
-                        else _finite(row.get("e_bar")),
-                        "bias_r0_flat_mm": _finite(row.get("bias_r0_flat_mm")),
-                        "bias_a_flat_mm": _finite(row.get("bias_a_flat_mm")),
-                        "pf3_peak_kA": _finite(row.get("pf3_peak_kA")),
+                        else _json_number(row.get("e_bar")),
+                        "bias_r0_flat_mm": _json_number(row.get("bias_r0_flat_mm")),
+                        "bias_a_flat_mm": _json_number(row.get("bias_a_flat_mm")),
+                        "pf3_peak_kA": _json_number(row.get("pf3_peak_kA")),
                     }
                     for row in sorted(mine, key=lambda item: int(item["start_ms"]))
                 ],
@@ -496,39 +503,48 @@ def summarize_groups(rows: list[dict]) -> list[dict]:
     return groups
 
 
-def judge(groups: list[dict]) -> str:
-    def alive(iteration: int, scale: float) -> tuple[int, int]:
-        picked = [
-            group for group in groups
-            if group["iteration"] == iteration and group["offset_scale"] == scale
-        ]
-        return sum(group["n_alive"] for group in picked), sum(group["n_total"] for group in picked)
-
-    early_alive, early_total = alive(140, 1.0)
-    late_alive, late_total = alive(320, 1.0)
-    early_dead = early_total - early_alive
-    if early_total != 8 or late_total != 8:
-        return (
-            f"±1.0 条数不完整（第 140 轮 {early_alive}/{early_total}，"
-            f"第 320 轮 {late_alive}/{late_total}），不能判读。"
-        )
-    if early_dead >= 4 and late_alive >= 7:
-        return (
-            f"第 140 轮在 ±1.0 下存活 {early_alive}/{early_total}，"
-            f"第 320 轮存活 {late_alive}/{late_total}。"
-            "外移是为扛大偏移付的代价。"
-        )
-    if early_alive >= 7:
-        return (
-            f"第 140 轮在 ±1.0 下存活 {early_alive}/{early_total}，"
-            f"第 320 轮存活 {late_alive}/{late_total}。"
-            "外移不是存活需要，把上限收到约 0.6 的代价小。"
-        )
+def _alive_at(groups: list[dict], iteration: int, scale: float, sign: int) -> tuple[int, int]:
+    picked = [
+        group for group in groups
+        if group["iteration"] == iteration
+        and group["offset_scale"] == scale
+        and group["offset_sign"] == sign
+    ]
     return (
-        f"第 140 轮在 ±1.0 下存活 {early_alive}/{early_total}，"
-        f"第 320 轮存活 {late_alive}/{late_total}。"
-        "两边都没有落到方案的两种典型情形，不能把外移单独归成扛偏移的代价，也不能说外移对存活没有作用。"
+        sum(int(group["n_alive"]) for group in picked),
+        sum(int(group["n_total"]) for group in picked),
     )
+
+
+def judge(groups: list[dict]) -> str:
+    """Read each sign separately. Deaths on only one sign are not both signs."""
+    plus_early, plus_early_n = _alive_at(groups, 140, 1.0, 1)
+    plus_late, plus_late_n = _alive_at(groups, 320, 1.0, 1)
+    minus_early, minus_early_n = _alive_at(groups, 140, 1.0, -1)
+    minus_late, minus_late_n = _alive_at(groups, 320, 1.0, -1)
+    plus06_early, plus06_early_n = _alive_at(groups, 140, 0.6, 1)
+    plus06_late, plus06_late_n = _alive_at(groups, 320, 0.6, 1)
+    counts = (
+        f"+1.0 第 140 轮 {plus_early}/{plus_early_n}、第 320 轮 {plus_late}/{plus_late_n}；"
+        f"−1.0 第 140 轮 {minus_early}/{minus_early_n}、第 320 轮 {minus_late}/{minus_late_n}。"
+    )
+    if min(plus_early_n, plus_late_n, minus_early_n, minus_late_n) != 4:
+        return counts + "条数不完整，不能判读。"
+    parts = [counts]
+    if plus_early <= 1 and plus_late >= 3:
+        parts.append("正偏移 1.0 下第 140 轮大量死亡、第 320 轮存活，外移是为扛这个方向的大偏移付的代价。")
+    elif plus_early >= 3 and minus_early >= 3:
+        parts.append("第 140 轮在 ±1.0 下也能存活，外移不是存活需要，把上限收到约 0.6 的代价小。")
+    else:
+        parts.append("±1.0 没有同时落到方案的两种典型情形。")
+    if minus_early >= 3:
+        parts.append("负偏移 1.0 下第 140 轮本来就能活，外移不是这个方向的存活需要。")
+    if plus06_early_n == 4 and plus06_late_n == 4 and plus06_early <= 1 and plus06_late >= 3:
+        parts.append(
+            f"正 0.6 同样是第 140 轮 {plus06_early}/{plus06_early_n}、"
+            f"第 320 轮 {plus06_late}/{plus06_late_n}，把上限收到约 0.6 仍挡不住正偏移下的死亡。"
+        )
+    return "".join(parts)
 
 
 def main() -> int:
