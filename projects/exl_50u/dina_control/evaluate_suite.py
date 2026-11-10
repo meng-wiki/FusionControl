@@ -206,10 +206,11 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
             "volt_tv": nan, "obs_delay_steps": 0, "ip_800_900": nan,
             "max_ip_rel_780_840": nan, "cs_v_mean_ramp": nan,
             "bias_ip_flat_kA": nan, "bias_rmin_flat_mm": nan, "bias_rmax_flat_mm": nan,
-            "bias_kappa_flat": nan,
+            "bias_kappa_flat": nan, "bias_r0_flat_mm": nan, "bias_a_flat_mm": nan,
             "bias_rmin_ramp_mm": nan, "bias_rmax_ramp_mm": nan,
             "rmax_err0_mm": nan, "ip_err0_kA": nan, "bias_ip_ramp_kA": nan,
             "mae_rmax_mm_first20": nan, "pf3_ratio_end": nan, "pf3_slope_A_per_ms": nan,
+            "pf3_ttl_ms": nan,
             "z_ip": nan, "z_rmin": nan, "z_rmax": nan, "z_kappa": nan,
             "bias_gate_open_ms": nan, "disrupt_bias_gate": nan, "disrupt_bias_m": "",
             "fail_kind": "", "fail_segment": "",
@@ -274,6 +275,11 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
     else:
         sat = nan
         tv = nan
+    rmin_bias_mm = (shape_ref[0] - shape[0]) * 1000.0
+    rmax_bias_mm = (shape_ref[1] - shape[1]) * 1000.0
+    pf3_ratio = _pf3_ratio_end(
+        rows, survived_to_end=bool(survive_full) and limit >= _PF3_STEP)
+    pf3_slope = _pf3_slope(rows, time_ms)
     out = {
         "steps": steps,
         "max_steps": limit,
@@ -290,18 +296,20 @@ def summarize_episode(rows, max_steps: int = 0, cutoff_ms: float = CUTOFF_MS) ->
         "mae_kappa": _mean(np.abs(shape[2] - shape_ref[2])[alive]),
         "ip_800_900": _mean(ip[plateau]),
         "bias_ip_flat_kA": _mean((ip_ref - ip)[flat]) if flat.any() else nan,
-        "bias_rmin_flat_mm": _mean(((shape_ref[0] - shape[0]) * 1000.0)[flat]) if flat.any() else nan,
-        "bias_rmax_flat_mm": _mean(((shape_ref[1] - shape[1]) * 1000.0)[flat]) if flat.any() else nan,
+        "bias_rmin_flat_mm": _mean(rmin_bias_mm[flat]) if flat.any() else nan,
+        "bias_rmax_flat_mm": _mean(rmax_bias_mm[flat]) if flat.any() else nan,
         "bias_kappa_flat": _mean((shape_ref[2] - shape[2])[flat]) if flat.any() else nan,
-        "bias_rmin_ramp_mm": _mean(((shape_ref[0] - shape[0]) * 1000.0)[ramp]) if ramp.any() else nan,
-        "bias_rmax_ramp_mm": _mean(((shape_ref[1] - shape[1]) * 1000.0)[ramp]) if ramp.any() else nan,
+        "bias_r0_flat_mm": _mean((0.5 * (rmin_bias_mm + rmax_bias_mm))[flat]) if flat.any() else nan,
+        "bias_a_flat_mm": _mean((0.5 * (rmax_bias_mm - rmin_bias_mm))[flat]) if flat.any() else nan,
+        "bias_rmin_ramp_mm": _mean(rmin_bias_mm[ramp]) if ramp.any() else nan,
+        "bias_rmax_ramp_mm": _mean(rmax_bias_mm[ramp]) if ramp.any() else nan,
         "rmax_err0_mm": _signed0(shape_ref[1], shape[1], 1000.0),
         "ip_err0_kA": _signed0(ip_ref, ip, 1.0),
         "bias_ip_ramp_kA": _mean((ip_ref - ip)[ramp]) if ramp.any() else nan,
         "mae_rmax_mm_first20": _first20_rmax_mae(shape[1], shape_ref[1], alive),
-        "pf3_ratio_end": _pf3_ratio_end(
-            rows, survived_to_end=bool(survive_full) and limit >= _PF3_STEP),
-        "pf3_slope_A_per_ms": _pf3_slope(rows, time_ms),
+        "pf3_ratio_end": pf3_ratio,
+        "pf3_slope_A_per_ms": pf3_slope,
+        "pf3_ttl_ms": _pf3_ttl_ms(rows, time_ms, pf3_ratio, pf3_slope),
         "z_ip": _finite(rows[-1].get("z_ip")),
         "z_rmin": _finite(rows[-1].get("z_rmin")),
         "z_rmax": _finite(rows[-1].get("z_rmax")),
@@ -391,6 +399,28 @@ def _pf3_ratio_end(rows, *, survived_to_end: bool = False) -> float:
     except (TypeError, ValueError, IndexError):
         return float("nan")
     return value if value == value else float("nan")
+
+
+def _pf3_ttl_ms(rows, time_ms, ratio: float, slope: float) -> float:
+    """When |I_PF3| would hit 12 kA if the window-end slope held.
+
+    ``window_end + (1 - ratio) * 12 kA / |slope|``. NaN unless the episode
+    reaches the 200-step window, and NaN when the slope is 0 or missing.
+    Diagnostic only: not an E1, E3 or best input.
+    """
+    nan = float("nan")
+    if not rows:
+        return nan
+    failure = [bool(row.get("failure")) for row in rows]
+    index = _PF3_STEP - 1 if len(rows) >= _PF3_STEP else len(rows) - 1
+    if any(failure[:index + 1]):
+        return nan
+    if ratio != ratio or slope != slope or float(slope) == 0.0:
+        return nan
+    end = float(time_ms[index])
+    if end != end:
+        return nan
+    return end + (1.0 - float(ratio)) * _PF3_LIMIT_A / abs(float(slope))
 
 
 def _pf3_slope(rows, time_ms) -> float:
@@ -905,7 +935,8 @@ EPISODE_FIELDS = (
     "bias_ip_flat_kA", "bias_rmin_flat_mm", "bias_rmax_flat_mm", "bias_kappa_flat",
     "bias_rmin_ramp_mm", "bias_rmax_ramp_mm", "mae_rmax_mm_first20",
     "rmax_err0_mm", "ip_err0_kA", "bias_ip_ramp_kA",
-    "pf3_ratio_end", "pf3_slope_A_per_ms",
+    "bias_r0_flat_mm", "bias_a_flat_mm",
+    "pf3_ratio_end", "pf3_slope_A_per_ms", "pf3_ttl_ms",
     "z_ip", "z_rmin", "z_rmax", "z_kappa",
     "bias_gate_open_ms", "disrupt_bias_gate", "disrupt_bias_m",
     "dv_gt1_frac", "dv_mean", "dv_p95", "ipf_peak", "group",

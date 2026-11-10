@@ -64,8 +64,9 @@ def apply_fast_eval(state, *, env_steps, iteration, e4, n_alive, n_total=4,
                     n_disrupt: int = 0, ext=None, **diagnostics):
     """Update E1/E3 from the 200-step fast eval.
 
-    ``ext`` and the ramp / PF3 / start-mismatch diagnostics are not read.
-    They do not move E1, E3, best or STOP.
+    ``ext`` and the ramp / PF3 / start-mismatch / flat-R0 / flat-a diagnostics
+    are not read. They do not move E1, E3, best or STOP, and they are not
+    passed to ``note_fast_eval``.
     """
     del ext, diagnostics
     return note_fast_eval(
@@ -82,9 +83,10 @@ HISTORY_FIELDS = (
     "mae_ip_kA", "mae_rmin_mm", "mae_rmax_mm", "mae_kappa",
     "n_plant_error",
     "bias_ip_flat_kA", "bias_rmin_flat_mm", "bias_rmax_flat_mm", "bias_kappa_flat",
+    "bias_r0_flat_mm", "bias_a_flat_mm",
     "bias_rmin_ramp_mm", "bias_rmax_ramp_mm", "mae_rmax_mm_first20",
     "rmax_err0_mm", "ip_err0_kA", "bias_ip_ramp_kA",
-    "pf3_ratio_end", "pf3_slope_A_per_ms",
+    "pf3_ratio_end", "pf3_slope_A_per_ms", "pf3_ttl_ms",
     "z_ip", "z_rmin", "z_rmax", "z_kappa", "n_z_cap", "bias_gate_open_ms",
     *(f"bias_ip_{start}" for start in STARTS),
     *(f"bias_rmax_{start}" for start in STARTS),
@@ -97,6 +99,9 @@ HISTORY_FIELDS = (
     "n_fail_ramp", "n_fail_flat", "n_fail_down",
     "cs_v_mean_ramp",
     *(f"bias_rmax_flat_{start}" for start in STARTS),
+    *(f"bias_r0_flat_{start}" for start in STARTS),
+    *(f"bias_a_flat_{start}" for start in STARTS),
+    *(f"pf3_ttl_{start}" for start in STARTS),
     *(f"bias_kappa_flat_{start}" for start in STARTS),
     *(f"bias_rmin_ramp_{start}" for start in STARTS),
     *(f"bias_rmax_ramp_{start}" for start in STARTS),
@@ -249,6 +254,8 @@ def _fast_summary(rows: list[dict]) -> dict:
         "bias_rmin_flat_mm": _mean(finished, "bias_rmin_flat_mm"),
         "bias_rmax_flat_mm": _mean(finished, "bias_rmax_flat_mm"),
         "bias_kappa_flat": _mean(finished, "bias_kappa_flat"),
+        "bias_r0_flat_mm": _mean(finished, "bias_r0_flat_mm"),
+        "bias_a_flat_mm": _mean(finished, "bias_a_flat_mm"),
         "bias_rmin_ramp_mm": _mean(rows, "bias_rmin_ramp_mm"),
         "bias_rmax_ramp_mm": _mean(rows, "bias_rmax_ramp_mm"),
         "bias_ip_ramp_kA": _mean(rows, "bias_ip_ramp_kA"),
@@ -257,6 +264,7 @@ def _fast_summary(rows: list[dict]) -> dict:
         "mae_rmax_mm_first20": _mean(rows, "mae_rmax_mm_first20"),
         "pf3_ratio_end": _mean(rows, "pf3_ratio_end"),
         "pf3_slope_A_per_ms": _mean(rows, "pf3_slope_A_per_ms"),
+        "pf3_ttl_ms": _mean(rows, "pf3_ttl_ms"),
         "z_ip": _mean(rows, "z_ip"),
         "z_rmin": _mean(rows, "z_rmin"),
         "z_rmax": _mean(rows, "z_rmax"),
@@ -299,6 +307,9 @@ def _fast_summary(rows: list[dict]) -> dict:
                 started.append(row)
         summary[f"cs_x_{start}"] = _mean_cs(started)
         summary[f"bias_rmax_flat_{start}"] = _mean(mine, "bias_rmax_flat_mm")
+        summary[f"bias_r0_flat_{start}"] = _mean(mine, "bias_r0_flat_mm")
+        summary[f"bias_a_flat_{start}"] = _mean(mine, "bias_a_flat_mm")
+        summary[f"pf3_ttl_{start}"] = _mean(started, "pf3_ttl_ms")
         summary[f"bias_kappa_flat_{start}"] = _mean(mine, "bias_kappa_flat")
         summary[f"bias_rmin_ramp_{start}"] = _mean(started, "bias_rmin_ramp_mm")
         summary[f"bias_rmax_ramp_{start}"] = _mean(started, "bias_rmax_ramp_mm")

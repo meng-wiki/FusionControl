@@ -1,4 +1,4 @@
-"""Chinese diagnostic figures for the 20561 round-15 run.
+"""Chinese diagnostic figures for the 20561 round-16 run.
 
 The axis is environment steps in thousands. A 20-iteration mean is the solid
 line and the raw value is a thin pale line. Vertical dashes mark 200,000
@@ -173,7 +173,7 @@ def plot_zh(run_dir) -> list[str]:
 
 
 def snapshot_zh(run_dir, iteration) -> str:
-    """Copy the current Chinese figures under the round-15 results root."""
+    """Copy the current Chinese figures under the round-16 results root."""
     src = Path(run_dir) / "figures_zh"
     pngs = sorted(path for path in src.glob("*.png") if path.is_file())
     if not pngs or iteration in (None, ""):
@@ -183,7 +183,7 @@ def snapshot_zh(run_dir, iteration) -> str:
     except (TypeError, ValueError):
         return ""
     root = os.environ.get("DINA_RESULTS_DIR", "").strip()
-    base = Path(root) if root else Path("/home/nkuai/data/workarea/dina-20561-r15-results")
+    base = Path(root) if root else Path("/home/nkuai/data/workarea/dina-20561-r16-results")
     dest = base / "figures_zh_snapshots" / f"iter{label}"
     dest.mkdir(parents=True, exist_ok=True)
     for path in pngs:
@@ -204,7 +204,7 @@ def _reward(path, x, rows, decay):
     right.set_ylabel("每步分数")
     _marks(ax, decay)
     ax.set_xlabel("环境步数（千步）")
-    ax.set_title("训练回报与每步奖励（r15 窄 softplus bad = 0.05（同 r13），回报可和 r13 比，不能和 r14 比）")
+    ax.set_title("训练回报与每步奖励（r16 窄 softplus bad = 0.05，偏移尺度 0.25→0.40，回报不能和 r13–r15 比）")
     _legend(ax, loc="upper left", fontsize=8)
     _legend(right, loc="upper right", fontsize=8)
     return _save(fig, path)
@@ -353,7 +353,6 @@ def _val_error(path, rows, decay):
         if np.any(~alive):
             axes[1].plot(x[~alive], np.zeros(np.count_nonzero(~alive)), "x", color="0.4")
         _r13_channels(axes[1])
-        _r14_channels(axes[1])
     axes[0].axhline(0.035, color="0.35", linestyle="--", linewidth=0.8, label="0.035")
     axes[0].set_ylabel("ē4")
     axes[0].set_title("快验（起点起 200 步）")
@@ -511,7 +510,7 @@ def _r14_channels(ax) -> None:
 
 def _flat_bias(path, x, rows, val, control, decay):
     del x, rows
-    fig, axes = plt.subplots(2, 2, figsize=(9.4, 7.4), sharex=True)
+    fig, axes = plt.subplots(3, 2, figsize=(9.4, 10.2), sharex=True)
     panels = (
         (axes[0, 0], "平顶 / 爬升 Ip 偏差 (kA)", "bias_ip_flat_kA",
          tuple(f"bias_ip_{start}" for start in STARTS), "bias_ip_ramp_kA"),
@@ -521,6 +520,10 @@ def _flat_bias(path, x, rows, val, control, decay):
          tuple(f"bias_rmax_flat_{start}" for start in STARTS), "bias_rmax_ramp_mm"),
         (axes[1, 1], "平顶 κ 偏差", "bias_kappa_flat",
          tuple(f"bias_kappa_flat_{start}" for start in STARTS), None),
+        (axes[2, 0], "平顶 R0 偏差 (mm)", "bias_r0_flat_mm",
+         tuple(f"bias_r0_flat_{start}" for start in STARTS), None),
+        (axes[2, 1], "平顶 a 偏差 (mm)", "bias_a_flat_mm",
+         tuple(f"bias_a_flat_{start}" for start in STARTS), None),
     )
     if val:
         vx = _col(val, "env_steps") / 1000.0
@@ -551,7 +554,7 @@ def _flat_bias(path, x, rows, val, control, decay):
             ax.set_title(title)
             ax.axhline(0.0, color="black", linewidth=0.8)
             _marks(ax, decay)
-    for ax in axes[1, :]:
+    for ax in axes[2, :]:
         ax.set_xlabel("环境步数（千步）")
     fig.suptitle("偏差 = 目标 − 实测（负数为实测偏大）")
     return _save(fig, path)
@@ -613,16 +616,20 @@ def _mean_death(ext) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _pf3(path, val, control, ext, decay):
-    """Window-end PF3 ratio and slope. Diagnostic only."""
-    fig, axes = plt.subplots(2, 1, figsize=(8.4, 7.2), sharex=True)
+    """Window-end PF3 ratio, slope, and the extrapolated limit time. Diagnostic only."""
+    fig, axes = plt.subplots(3, 1, figsize=(8.4, 9.6), sharex=True)
     if val:
         x = _col(val, "env_steps") / 1000.0
         axes[0].plot(x, _col(val, "pf3_ratio_end"), "o-", label="14795 窗口末")
         axes[1].plot(x, _col(val, "pf3_slope_A_per_ms"), "o-", label="14795 斜率")
+        axes[2].plot(x, _col(val, "pf3_ttl_ms"), "o-", color="C0", label="四条平均")
+        for start in STARTS:
+            axes[2].plot(x, _col(val, f"pf3_ttl_{start}"), "o-", markersize=3, label=str(start))
     if control:
         cx = _col(control, "env_steps") / 1000.0
         axes[0].plot(cx, _col(control, "pf3_ratio_end"), "s--", color="0.35", label="训练炮窗口末")
         axes[1].plot(cx, _col(control, "pf3_slope_A_per_ms"), "s--", color="0.35", label="训练炮斜率")
+        axes[2].plot(cx, _col(control, "pf3_ttl_ms"), "s--", color="0.35", label="训练炮平均")
     axes[0].axhline(0.90, color="0.35", linestyle="--", linewidth=0.9, label="0.90 罚项起点")
     axes[0].axhline(1.0, color="C3", linestyle="--", linewidth=0.9, label="1.0 限值")
     death_x, death_y = _mean_death(ext)
@@ -636,11 +643,15 @@ def _pf3(path, val, control, ext, decay):
     _legend(axes[0], fontsize=7, ncol=2)
     _marks(axes[0], decay)
     axes[1].set_ylabel("PF3 斜率 (A/ms)")
-    axes[1].set_xlabel("环境步数（千步）")
     axes[1].set_title("最后 50 步 PF3 斜率")
     axes[1].axhline(0.0, color="black", linewidth=0.8)
     _legend(axes[1], fontsize=7)
     _marks(axes[1], decay)
+    axes[2].set_ylabel("外推超限时刻 (ms)")
+    axes[2].set_xlabel("环境步数（千步）")
+    axes[2].set_title("pf3_ttl_ms（660 起点外推偏晚，只作提示）")
+    _legend(axes[2], fontsize=7, ncol=3)
+    _marks(axes[2], decay)
     fig.suptitle("只作诊断，不参与早停")
     return _save(fig, path)
 

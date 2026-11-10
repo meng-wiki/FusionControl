@@ -47,8 +47,10 @@ TRAIN_HORIZON_STEPS = 200
 LEVEL_STARTS = (700,)
 # Linear schedule. Only the offset scale and the terminal penalty move.
 # p = min(env_steps / SCHEDULE_END_STEPS, 1), then both hold.
+# r16 keeps the same endpoint and the same terminal penalty. The offset
+# scale stops at 0.40 instead of 1.0. START_OFFSET_V is unchanged.
 SCHEDULE_END_STEPS = 280_000
-OFFSET_AMP = (0.25, 1.0)
+OFFSET_AMP = (0.25, 0.40)
 TERMINAL = (-600.0, -3000.0)
 # Fixed from iteration 1. These are the round-10 L2 target and physics settings.
 # horizon_end_ms stays on LEVELS only, for old checkpoints. Training length is
@@ -125,7 +127,7 @@ def progress(steps: float) -> float:
 
 
 def offset_amp(p: float) -> float:
-    """Start-voltage offset scale. 0.25 at p=0, 0.625 at p=0.5, 1 at p=1."""
+    """Start-voltage offset scale. 0.25 at p=0, 0.325 at p=0.5, 0.40 at p=1."""
     low, high = (float(OFFSET_AMP[0]), float(OFFSET_AMP[1]))
     clamped = min(max(float(p), 0.0), 1.0)
     return low + (high - low) * clamped

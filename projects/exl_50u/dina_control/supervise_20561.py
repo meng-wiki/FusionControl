@@ -1,4 +1,4 @@
-"""Read-only supervisor for the 20561 round-15 run.
+"""Read-only supervisor for the 20561 round-16 run.
 
 Every 30 minutes it checks that training is alive and that progress is moving,
 then appends one line to ``<root>/monitor.log``. It never restarts training,
@@ -15,12 +15,12 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r15-results")
+ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r16-results")
 NOTIFY_REPO = Path("/home/nkuai/data/workarea/fc-notify-20561")
 NOTIFY_REMOTE = "git@github.com:meng-wiki/FusionControl.git"
-TRAIN_SESSION = "dina-20561-r15-train"
-EVAL_SESSION = "dina-20561-r15-eval"
-RUN_TAG = "p20561r15"
+TRAIN_SESSION = "dina-20561-r16-train"
+EVAL_SESSION = "dina-20561-r16-eval"
+RUN_TAG = "p20561r16"
 # Section 9 of the round-11 plan. These are read-only notes, not stop rules.
 FAIL_JUMP = 0.20
 COIL_LIMIT = 0.10
@@ -45,7 +45,13 @@ ZH_FIGURES = (
 Z_IP_RAIL = 4.99
 # Round-14 watch lines from section 9. Kept for the unit test; the live
 # supervisor uses the round-15 lines below. Neither writes STOP.
-# Round-15 watch lines from section 8. Alerts only; they do not stop training.
+# Round-15 watch lines from section 8. Kept for the unit test. The live
+# supervisor uses the round-16 lines below. Neither writes STOP.
+# Round-16 watch lines from section 9. Alerts only. A 1200 ms PF3 over-limit
+# is recorded and does not stop training. E1 is not relaxed.
+R0_BIAS_FROM = 120_000
+R0_BIAS_LIMIT_MM = 15.0
+R16_BEST_E4 = 0.0347
 BEST_E4_R15 = 0.036
 CS_RAMP_LO = -430.0
 CS_RAMP_HI = -380.0
@@ -171,7 +177,7 @@ def send_mail(kind: str, body: str, state: dict, state_path: Path) -> None:
     note.parent.mkdir(parents=True, exist_ok=True)
     note.write_text(body.rstrip() + "\n", encoding="utf-8")
     subprocess.check_call(["git", "add", "notify/latest.md"], cwd=NOTIFY_REPO)
-    title = f"20561 方案第 15 轮：{kind}"
+    title = f"20561 方案第 16 轮：{kind}"
     first = next((line.strip() for line in body.splitlines() if line.strip()), kind)
     subprocess.check_call(
         ["git", "-c", "user.name=Cursor Agent", "-c", "user.email=cursoragent@cursor.com",
@@ -1100,9 +1106,9 @@ def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks
     watched13 = _round13(snap, run_dir)
     if watched13:
         line += " " + watched13
-    watched15 = _round15(snap, run_dir)
-    if watched15:
-        line += " " + watched15
+    watched16 = _round16(snap, run_dir)
+    if watched16:
+        line += " " + watched16
     line += " " + plateau_status(run_dir, snap.get("diag_rows"))
     if checks and checks % 4 == 0 and run_dir:
         line += " 图：" + _figure_note(run_dir, snap)
@@ -1131,11 +1137,11 @@ def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks
     plateau = plateau_status(run_dir, snap.get("diag_rows"))
     judged = _round12(snap, run_dir)
     watched13 = _round13(snap, run_dir)
-    watched15 = _round15(snap, run_dir)
+    watched16 = _round16(snap, run_dir)
     e3 = _e3_detail(run_dir) if "E3" in extra else ""
     extra = "\n".join(
         part for part in (
-            _best_note(run_dir), watched, watched13, watched15, judged, plateau, e3, extra,
+            _best_note(run_dir), watched, watched13, watched16, judged, plateau, e3, extra,
         ) if part)
     send_mail(kind, _mail_body(kind, snap, run_dir, extra), state, state_path)
     return True
@@ -1339,6 +1345,71 @@ def _latest_ext(run_dir: Path | None) -> list[dict]:
         return []
     stamp = str(rows[-1].get("iteration"))
     return [row for row in rows if str(row.get("iteration")) == stamp]
+
+
+def _round16(snap: dict, run_dir: Path | None) -> str:
+    """Round-16 watch lines from section 9. Alerts only; they do not write STOP.
+
+    A PF3 over-limit on the 1200 ms roll is recorded and does not stop training.
+    """
+    breaches = []
+    records = []
+    try:
+        best = float(snap.get("best_e4"))
+    except (TypeError, ValueError):
+        best = float("nan")
+    if best == best:
+        if best < R16_BEST_E4:
+            records.append(f"best ē4 {best:.4f} < {R16_BEST_E4}，相对 r13/r15 有改进")
+        else:
+            records.append(f"best ē4 {best:.4f}，尚未低于 {R16_BEST_E4}")
+    rows = _fast_rows(run_dir)
+    last = rows[-1] if rows else {}
+    fast_steps = _num(last, "env_steps") if last else float("nan")
+    if fast_steps == fast_steps and fast_steps >= R0_BIAS_FROM:
+        center = _num(last, "bias_r0_flat_mm")
+        if center == center and abs(center) > R0_BIAS_LIMIT_MM:
+            breaches.append(
+                f"平顶 R0 偏差 {center:.1f} mm，绝对值 > {R0_BIAS_LIMIT_MM:.0f}")
+    if fast_steps == fast_steps and fast_steps >= IP_BIAS_FROM:
+        bias = _num(last, "bias_ip_flat_kA")
+        if bias == bias and abs(bias) > IP_BIAS_LIMIT:
+            breaches.append(f"平顶 Ip 偏差 {bias:.1f} kA，绝对值 > {IP_BIAS_LIMIT:.0f}")
+    if last:
+        records.append(f"爬升段 Rmax 偏差 {_fmt(_num(last, 'bias_rmax_ramp_mm'), 3)} mm")
+        records.append(
+            f"平顶 R0 {_fmt(_num(last, 'bias_r0_flat_mm'), 3)} mm，"
+            f"平顶 a {_fmt(_num(last, 'bias_a_flat_mm'), 3)} mm")
+        records.append(
+            "起点失配 Rmax "
+            f"{_fmt(_num(last, 'rmax_err0_mm'), 3)} mm，Ip {_fmt(_num(last, 'ip_err0_kA'), 3)} kA")
+        records.append(
+            f"窗口末 PF3 电流比 {_fmt(_num(last, 'pf3_ratio_end'), 3)}，"
+            f"斜率 {_fmt(_num(last, 'pf3_slope_A_per_ms'), 2)} A/ms，"
+            f"外推 {_fmt(_num(last, 'pf3_ttl_ms'), 0)} ms")
+    latest = _latest_ext(run_dir)
+    if latest:
+        bits = []
+        for row in latest:
+            start = row.get("start_ms", "")
+            try:
+                alive_1200 = int(float(row.get("alive_1200") or 0)) == 1
+            except (TypeError, ValueError):
+                alive_1200 = False
+            if alive_1200:
+                bits.append(f"{start} 活到 1200")
+            else:
+                bits.append(
+                    f"{start} 死于 {row.get('death_ms') or '?'} ms {row.get('fail_kind') or ''}".rstrip())
+        records.append("1200 ms " + "，".join(bits))
+    parts = []
+    if breaches:
+        parts.append("超出：" + "；".join(breaches))
+    if records:
+        parts.append("记录：" + "；".join(records))
+    if not parts:
+        return ""
+    return "第 16 轮监督：" + "；".join(parts)
 
 
 def _round12(snap: dict, run_dir: Path | None) -> str:
