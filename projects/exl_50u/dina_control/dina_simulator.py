@@ -678,8 +678,18 @@ class DinaSimulator(_GymBase):
         """One voltage offset for the whole episode, invisible to the policy.
 
         Drawn on the episode-condition RNG so a replay repeats it. It is not
-        one of the physics terms: L0 still draws it. Evaluation leaves it at 0.
+        one of the physics terms: L0 still draws it. Evaluation leaves it at 0
+        unless ``fixed_start_offset`` is set. That vector is still added in
+        ``_apply_actuator``, after ``_voltage_from_normalized``, the same place
+        as a training offset. It is not applied by rewriting the policy action.
         """
+        fixed = self.config.get("fixed_start_offset", None)
+        if fixed is not None:
+            values = np.asarray(fixed, dtype=float).ravel()
+            if values.size != 6 or not np.all(np.isfinite(values)):
+                raise ValueError(
+                    f"fixed_start_offset 应为 6 个有限伏特，得到 {fixed}")
+            return values.astype(float)
         spec = dict(self.physics_dr or {})
         if self.is_evaluation or not spec.get("enabled", False):
             return np.zeros(6, dtype=float)
