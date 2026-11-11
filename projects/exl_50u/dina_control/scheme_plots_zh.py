@@ -1,8 +1,10 @@
-"""Chinese diagnostic figures for the 20561 round-16 run.
+"""Chinese diagnostic figures for the 20561 round-17 run.
 
 The axis is environment steps in thousands. A 20-iteration mean is the solid
 line and the raw value is a thin pale line. Vertical dashes mark 200,000
 (E1/E3), 280,000 (the schedule reaches its end) and D (learning-rate decay).
+A solid line at 460,800 marks the drop to 3e-5. r16 curves are read-only;
+a missing file draws nothing.
 """
 from __future__ import annotations
 
@@ -31,6 +33,15 @@ R14_VAL_HISTORY = Path(
     "/home/nkuai/data/workarea/dina-20561-r14-results/DINA_RAY/"
     "p20561r14_s0_d37bea12/eval_node/val_history.csv"
 )
+R16_DIAG = Path(
+    "/home/nkuai/data/workarea/dina-20561-r16-results/DINA_RAY/"
+    "p20561r16_s0_f33198d5/diag.csv"
+)
+R16_VAL_HISTORY = Path(
+    "/home/nkuai/data/workarea/dina-20561-r16-results/DINA_RAY/"
+    "p20561r16_s0_f33198d5/eval_node/val_history.csv"
+)
+_DROP_STEP = 460_800
 # Table target minus the 14795 experimental Rmax at the four starts, mm.
 _RMAX_MISMATCH_MM = ((660, -203.0), (700, -143.0), (720, -110.0), (740, -110.0))
 _MARKS = ((200.0, "20 万"), (280.0, "28 万"))
@@ -173,7 +184,7 @@ def plot_zh(run_dir) -> list[str]:
 
 
 def snapshot_zh(run_dir, iteration) -> str:
-    """Copy the current Chinese figures under the round-16 results root."""
+    """Copy the current Chinese figures under the round-17 results root."""
     src = Path(run_dir) / "figures_zh"
     pngs = sorted(path for path in src.glob("*.png") if path.is_file())
     if not pngs or iteration in (None, ""):
@@ -183,7 +194,7 @@ def snapshot_zh(run_dir, iteration) -> str:
     except (TypeError, ValueError):
         return ""
     root = os.environ.get("DINA_RESULTS_DIR", "").strip()
-    base = Path(root) if root else Path("/home/nkuai/data/workarea/dina-20561-r16-results")
+    base = Path(root) if root else Path("/home/nkuai/data/workarea/dina-20561-r17-results")
     dest = base / "figures_zh_snapshots" / f"iter{label}"
     dest.mkdir(parents=True, exist_ok=True)
     for path in pngs:
@@ -204,7 +215,7 @@ def _reward(path, x, rows, decay):
     right.set_ylabel("每步分数")
     _marks(ax, decay)
     ax.set_xlabel("环境步数（千步）")
-    ax.set_title("训练回报与每步奖励（r16 窄 softplus bad = 0.05，偏移尺度 0.25→0.40，回报不能和 r13–r15 比）")
+    ax.set_title("训练回报与每步奖励（r17 = r16 + 第 480 轮起学习率 3e-5）")
     _legend(ax, loc="upper left", fontsize=8)
     _legend(right, loc="upper right", fontsize=8)
     return _save(fig, path)
@@ -242,15 +253,51 @@ def _kl(path, x, rows, decay):
     return _save(fig, path)
 
 
+def _drop_mark(ax) -> None:
+    position = _DROP_STEP / 1000.0
+    ax.axvline(position, color="0.15", linestyle="-", linewidth=0.9)
+    ax.text(position, 0.90, "46.08 万", transform=ax.get_xaxis_transform(),
+            ha="left", va="top", fontsize=7, color="0.15")
+
+
+def _overlay_series(ax, rows, key, label, color="0.55") -> None:
+    if not rows:
+        return
+    x = _col(rows, "env_steps") / 1000.0
+    y = _col(rows, key)
+    mask = np.isfinite(x) & np.isfinite(y)
+    if np.any(mask):
+        ax.plot(x[mask], y[mask], color=color, linewidth=0.8, label=label)
+
+
+def _lr_r16(step: float) -> float:
+    """r16 learning-rate schedule at a fixed D of 260,000. No 460,800 drop."""
+    origin = 260_000.0
+    step = float(step)
+    if step <= origin:
+        return 3.0e-4
+    ramp1_end = origin + 120_000.0
+    budget = 600_000.0
+    if step < ramp1_end:
+        alpha = (step - origin) / 120_000.0
+        return 3.0e-4 + alpha * (1.0e-4 - 3.0e-4)
+    if step >= budget:
+        return 3.0e-5
+    alpha = (step - ramp1_end) / (budget - ramp1_end)
+    return 1.0e-4 + alpha * (3.0e-5 - 1.0e-4)
+
+
 def _value(path, x, rows, decay):
     fig, ax = plt.subplots(figsize=(8.4, 4.2))
     _pair(ax, x, rows, "vf_loss", "价值损失")
+    _overlay_series(ax, _read(R16_DIAG), "vf_loss", "r16 价值损失")
     ax.set_yscale("log")
     ax.set_ylabel("价值损失")
     right = ax.twinx()
     _pair(right, x, rows, "vf_explained_var", "解释方差", "C1")
     right.set_ylabel("解释方差")
     _marks(ax, decay)
+    _drop_mark(ax)
     ax.set_xlabel("环境步数（千步）")
     ax.set_title("价值函数损失与解释方差")
     _legend(ax, loc="upper left", fontsize=8)
@@ -266,6 +313,13 @@ def _disruption(path, x, rows, decay):
             ("plant_error_rate", "plant_error 率"),
             ("fail_rate", "未存活率")):
         _pair(axes[0], x, rows, key, label)
+    r16 = _read(R16_DIAG)
+    for key, label, color in (
+            ("disrupt_rate", "r16 破裂率", "0.72"),
+            ("coil_limit_rate", "r16 线圈超限率", "0.58"),
+            ("plant_error_rate", "r16 plant_error", "0.45"),
+            ("fail_rate", "r16 未存活率", "0.32")):
+        _overlay_series(axes[0], r16, key, label, color)
     axes[0].set_ylabel("比例")
     _legend(axes[0], fontsize=7, ncol=2)
     axes[0].set_title("破裂率与终止原因")
@@ -279,10 +333,13 @@ def _disruption(path, x, rows, decay):
     right.plot(x, fail_660, color="0.15", linewidth=1.6, label="660 失败时刻中位数")
     right.set_ylabel("660 失败时刻中位数 (ms)")
     axes[1].set_ylabel("未存活率")
+    _overlay_series(axes[1], r16, "fail_rate", "r16 未存活率", "0.40")
     _legend(axes[1], fontsize=7, ncol=4)
     _legend(right, fontsize=7, loc="lower right")
     _marks(axes[0], decay)
     _marks(axes[1], decay)
+    _drop_mark(axes[0])
+    _drop_mark(axes[1])
     axes[1].set_xlabel("环境步数（千步），训练回合 200 步")
     return _save(fig, path)
 
@@ -352,7 +409,9 @@ def _val_error(path, rows, decay):
             axes[1].plot(x[alive], y[alive], "o-", label=label)
         if np.any(~alive):
             axes[1].plot(x[~alive], np.zeros(np.count_nonzero(~alive)), "x", color="0.4")
+        _r16_e4(axes[0])
         _r13_channels(axes[1])
+        _r16_channels(axes[1])
     axes[0].axhline(0.035, color="0.35", linestyle="--", linewidth=0.8, label="0.035")
     axes[0].set_ylabel("ē4")
     axes[0].set_title("快验（起点起 200 步）")
@@ -377,9 +436,14 @@ def _schedule(path, x, rows, decay):
     y = _col(rows, "lr")
     third.plot(x, y, color="C2", linewidth=0.7, alpha=0.35)
     third.plot(x, _smooth(y), color="C2", linewidth=1.5, label="学习率")
+    if R16_DIAG.is_file():
+        steps = _col(rows, "env_steps")
+        old = np.array([_lr_r16(float(step)) for step in steps], dtype=float)
+        third.plot(x, old, color="0.45", linewidth=0.8, label="r16 学习率")
     third.set_yscale("log")
     third.set_ylabel("学习率")
     _marks(ax, decay)
+    _drop_mark(ax)
     ax.axvline(280.0, color="0.45", linestyle="--", linewidth=0.8)
     ax.set_xlabel("环境步数（千步）")
     ax.set_title("难度进度与学习率")
@@ -473,6 +537,35 @@ def _aligned(val, other, key) -> np.ndarray:
             continue
         out.append(table.get(step, float("nan")))
     return np.asarray(out, dtype=float)
+
+
+def _r16_e4(ax) -> None:
+    """r16 ē4 on 4/4 fast evals only. A missing file draws nothing."""
+    rows = _read(R16_VAL_HISTORY)
+    if not rows:
+        return
+    x = _col(rows, "env_steps") / 1000.0
+    y = _col(rows, "e4")
+    mask = _alive_mask(rows) & np.isfinite(x) & np.isfinite(y)
+    if np.any(mask):
+        ax.plot(x[mask], y[mask], color="0.45", linewidth=0.9, label="r16 ē4")
+
+
+def _r16_channels(ax) -> None:
+    """r16 four-channel relative errors on 4/4 rows, thin gray. Missing file draws nothing."""
+    rows = _read(R16_VAL_HISTORY)
+    if not rows:
+        return
+    x = _col(rows, "env_steps") / 1000.0
+    alive = _alive_mask(rows)
+    grays = ("0.68", "0.55", "0.42", "0.30")
+    for (key, label), color in zip(
+            (("rel_ip", "r16 Ip"), ("rel_rmin", "r16 Rmin"),
+             ("rel_rmax", "r16 Rmax"), ("rel_kappa", "r16 κ")), grays):
+        y = _col(rows, key)
+        mask = alive & np.isfinite(x) & np.isfinite(y)
+        if np.any(mask):
+            ax.plot(x[mask], y[mask], color=color, linewidth=0.8, label=label)
 
 
 def _r13_channels(ax) -> None:

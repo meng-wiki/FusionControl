@@ -177,10 +177,12 @@ def _start_ms_from_env():
 
 
 # Learning rate stays at 3e-4 until D, then falls to 1e-4 over 120,000 steps
-# and to 3e-5 at 600,000. D is fixed at 260,000 steps. The unfinished rate
-# does not move it. Cap and earliest are equal, so lr_decay_start clamps
-# every known step onto 260,000. RLlib's fixed lr_schedule cannot follow a
-# step that is chosen during training, so the callback writes the optimizer.
+# and toward 3e-5 at 600,000. From step 460,800, once decay has started, the
+# rate is the terminal 3e-5. D stays 260,000. The unfinished rate does not
+# move it. Cap and earliest are equal, so lr_decay_start clamps every known
+# step onto 260,000. RLlib's fixed lr_schedule cannot follow a step that is
+# chosen during training, so the callback writes the optimizer. A manual
+# DINA_LR stays constant and does not use this rule.
 LR_BASE = 3.0e-4
 LR_MID = 1.0e-4
 LR_END = 3.0e-5
@@ -188,6 +190,7 @@ LR_DECAY_CAP = 260_000
 LR_DECAY_EARLIEST = 260_000
 LR_RAMP1_STEPS = 120_000
 LR_END_STEP = 600_000
+LR_DROP_STEP = 460_800
 LR_FAIL_GATE = 0.30
 LR_RULE = {
     "base": LR_BASE,
@@ -198,6 +201,7 @@ LR_RULE = {
     "mid": LR_MID,
     "end_step": LR_END_STEP,
     "end": LR_END,
+    "drop_step": LR_DROP_STEP,
     "fail_gate": LR_FAIL_GATE,
 }
 
@@ -238,10 +242,15 @@ def lr_decay_start(fail_ok_step, cap=LR_DECAY_CAP, earliest=LR_DECAY_EARLIEST):
 
 def lr_for_step(step, d=None, *, base=LR_BASE, mid=LR_MID, end=LR_END,
                 ramp1_steps=LR_RAMP1_STEPS, end_step=LR_END_STEP) -> float:
-    """Learning rate at ``step``. ``d is None`` means decay has not started."""
+    """Learning rate at ``step``. ``d is None`` means decay has not started.
+
+    After decay has started, step 460,800 and later return the terminal rate.
+    """
     if d is None:
         return float(base)
     step = float(step)
+    if step >= float(LR_DROP_STEP):
+        return float(end)
     origin = float(d)
     if not (origin == origin) or step <= origin:
         return float(base)

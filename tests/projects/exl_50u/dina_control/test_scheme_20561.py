@@ -701,7 +701,7 @@ class TestRound7(unittest.TestCase):
         self.assertAlmostEqual(lr_for_step(310_000, 250_000), 2e-4)
         self.assertAlmostEqual(lr_for_step(370_000, 250_000), 1e-4)
         self.assertAlmostEqual(lr_for_step(600_000, 250_000), 3e-5)
-        self.assertAlmostEqual(lr_for_step(600_000, 500_000), 1.333333e-4, places=6)
+        self.assertAlmostEqual(lr_for_step(600_000, 500_000), 3e-5)
 
 
 class TestRound8(unittest.TestCase):
