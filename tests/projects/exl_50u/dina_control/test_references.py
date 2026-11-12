@@ -5,7 +5,8 @@ from pathlib import Path
 import numpy as np
 
 from projects.exl_50u.dina_control.references import (
-    SHOT_14079, ka500_target, ReferenceBook, experiment_csv_path,
+    EVAL_SHOT, SHOT_14079, TEST_SHOT, TRAIN_SHOTS, ka20561_target, ka500_target,
+    ReferenceBook, experiment_csv_path,
 )
 
 
@@ -31,6 +32,33 @@ class TestKa500Table(unittest.TestCase):
         mid = ka500_target(725.0)
         expected = 0.5 * (ka500_target(700.0) + ka500_target(750.0))
         np.testing.assert_allclose(mid, expected)
+
+
+class Test20561Table(unittest.TestCase):
+    def test_anchors_and_linear_fill(self):
+        np.testing.assert_allclose(ka20561_target(500.0), [0.0, 0.0, 0.0, 0.0])
+        np.testing.assert_allclose(ka20561_target(600.0), [300.0, 0.27, 1.03, 1.90])
+        np.testing.assert_allclose(ka20561_target(650.0), [400.0, 0.27, 1.16, 1.90])
+        np.testing.assert_allclose(ka20561_target(680.0), [500.0, 0.31, 1.205, 1.90])
+        np.testing.assert_allclose(ka20561_target(700.0), [500.0, 0.31, 1.25, 1.90])
+        np.testing.assert_allclose(ka20561_target(1100.0), [500.0, 0.31, 1.25, 1.90])
+        np.testing.assert_allclose(ka20561_target(1150.0), [500.0, 0.31, 1.25, 1.90])
+        mid = ka20561_target(625.0)
+        expected = 0.5 * (ka20561_target(600.0) + ka20561_target(650.0))
+        np.testing.assert_allclose(mid, expected)
+        np.testing.assert_allclose(mid, [350.0, 0.27, 1.095, 1.90])
+        ramp = ka20561_target(665.0)
+        np.testing.assert_allclose(ramp, [450.0, 0.29, 1.1825, 1.90])
+        np.testing.assert_allclose(ka20561_target(900.0), [500.0, 0.31, 1.25, 1.90])
+
+    def test_shot_20561_does_not_read_the_500ka_table(self):
+        book = ReferenceBook()
+        own = book.target(TEST_SHOT, 600.0)
+        shared = ka500_target(600.0)
+        np.testing.assert_allclose(own, ka20561_target(600.0))
+        self.assertGreater(abs(own[0] - shared[0]), 20.0)
+        for shot in TRAIN_SHOTS + (EVAL_SHOT,):
+            np.testing.assert_allclose(book.target(shot, 800.0), ka500_target(800.0))
 
 
 class Test14079Refs(unittest.TestCase):

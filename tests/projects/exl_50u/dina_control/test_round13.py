@@ -169,10 +169,10 @@ class TestRound13(unittest.TestCase):
             [(spec["start_ms"], spec["eval_seeds"][0]) for spec in specs],
         )
         held = test_20561_specs()
-        self.assertEqual([spec["start_ms"] for spec in held], [700, 740])
-        self.assertEqual([int(spec["eval_seeds"][0]) for spec in held], [302, 304])
-        self.assertEqual([spec["max_steps"] for spec in held], [440, 400])
-        self.assertTrue(all(spec["cutoff_ms"] == 1140.0 for spec in held))
+        self.assertEqual([spec["start_ms"] for spec in held], [600])
+        self.assertEqual([int(spec["eval_seeds"][0]) for spec in held], [302])
+        self.assertEqual([spec["max_steps"] for spec in held], [500])
+        self.assertTrue(all(spec["cutoff_ms"] == 1100.0 for spec in held))
 
     def test_note_fast_eval_uses_the_200_step_window(self):
         self.assertEqual(_n_alive(DEATHS_220), 4)

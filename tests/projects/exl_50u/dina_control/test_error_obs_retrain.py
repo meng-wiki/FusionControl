@@ -433,11 +433,12 @@ class TestPhaseSplitEval(unittest.TestCase):
                 lo, hi = refs.SHAPE_RANGES[key]
                 self.assertTrue(lo <= value <= hi)
         test = _suite_for("test")
-        self.assertEqual(len(test), 4)
+        self.assertEqual(len(test), 1)
         self.assertTrue(all(spec["shot"] == refs.TEST_SHOT and spec["apply_noise"] for spec in test))
-        self.assertEqual(sorted(spec["max_steps"] for spec in test), [400, 420, 440, 480])
-        self.assertEqual(sorted(spec["start_ms"] for spec in test), [660, 700, 720, 740])
-        self.assertEqual(sorted(spec["eval_seeds"][0] for spec in test), [301, 302, 303, 304])
+        self.assertEqual([spec["max_steps"] for spec in test], [500])
+        self.assertEqual([spec["start_ms"] for spec in test], [600])
+        self.assertEqual([spec["cutoff_ms"] for spec in test], [1100.0])
+        self.assertEqual([spec["eval_seeds"][0] for spec in test], [302])
         fast = _suite_for("fast")
         self.assertEqual([spec["eval_seeds"][0] for spec in fast], [101, 102, 103, 104])
         self.assertTrue(all(spec["apply_noise"] and spec["max_steps"] == 1200 - spec["start_ms"]

@@ -113,7 +113,7 @@ class TestRound12(unittest.TestCase):
         early_by = ebar_by_start(early)
         self.assertAlmostEqual(early_by[660], 0.02762, delta=2e-5)
         self.assertNotIn(660, ebar_by_start(late))
-        self.assertEqual(TEST_20561, ((700, 302, "T3"), (740, 304, "T3")))
+        self.assertEqual(TEST_20561, ((600, 302, "T3"),))
 
     def test_subgroup_is_empty_when_a_start_dies(self):
         rows = [

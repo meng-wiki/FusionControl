@@ -772,10 +772,10 @@ class TestRound8(unittest.TestCase):
         self.assertAlmostEqual(lr_for_step(600_000, origin), 3e-5)
         self.assertAlmostEqual(lr_for_step(400_000, None), 3e-4)
 
-    def test_fast_and_20561_are_start_700(self):
+    def test_fast_starts_and_20561_window(self):
         from projects.exl_50u.dina_control.evaluate_suite import (
-            CONFIRM_RANDOM, CONFIRM_TABLE, FAST_STARTS, TEST_20561, VAL_SUITE,
-            test_20561_specs,
+            CONFIRM_RANDOM, CONFIRM_TABLE, FAST_STARTS, TEST_20561, TEST_20561_SEED,
+            TEST_20561_STEPS, VAL_SUITE, test_20561_specs,
         )
 
         self.assertEqual(FAST_STARTS, ((660, 101), (700, 102), (720, 103), (740, 104)))
@@ -786,15 +786,18 @@ class TestRound8(unittest.TestCase):
         two_phase = [spec for spec in VAL_SUITE if spec["target_mode"] != "table"]
         self.assertTrue(two_phase)
         self.assertTrue(all(spec["start_ms"] == 700 for spec in two_phase))
-        self.assertEqual(TEST_20561, (
-            (700, 302, "T3"), (740, 304, "T3"),
-        ))
+        self.assertEqual(TEST_20561_SEED, 302)
+        self.assertEqual(TEST_20561, ((600, 302, "T3"),))
         specs = test_20561_specs()
-        self.assertEqual(len(specs), 2)
-        self.assertEqual([spec["start_ms"] for spec in specs], [700, 740])
-        self.assertEqual([int(spec["eval_seeds"][0]) for spec in specs], [302, 304])
-        self.assertTrue(all(spec["shot"] == 20561 and spec["cutoff_ms"] == 1140.0 for spec in specs))
-        self.assertEqual([spec["max_steps"] for spec in specs], [440, 400])
+        self.assertEqual(len(specs), 1)
+        self.assertEqual(specs[0]["start_ms"], 600)
+        self.assertEqual(int(specs[0]["eval_seeds"][0]), 302)
+        self.assertEqual(specs[0]["shot"], 20561)
+        self.assertEqual(specs[0]["cutoff_ms"], 1100.0)
+        self.assertEqual(specs[0]["max_steps"], 500)
+        self.assertEqual(TEST_20561_STEPS, 500)
+        self.assertNotIn(700, [spec["start_ms"] for spec in specs])
+        self.assertNotIn(740, [spec["start_ms"] for spec in specs])
 
     def test_failure_segment_columns(self):
         from projects.exl_50u.dina_control.diagnostics import commit_episode, note_step

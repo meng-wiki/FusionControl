@@ -53,10 +53,16 @@ CONFIRM_RANDOM = (
     (400.0, (0.28, 1.22, 1.55), 720, 211),
     (500.0, (0.31, 1.31, 1.85), 700, 212),
 )
-# 20561 has save points at 700 and 740 only. 660 and 720 are not initialized.
+# 20561 test seed sequence is 301, 302, 303, 304. This episode keeps 302,
+# the seed previously paired with 700 ms. Control runs 600–1100 ms (500 steps).
+# Not 700/740, and not through 1140 ms. The plant has no 600 ms checkpoint;
+# this spec does not invent one.
+TEST_20561_SEED = 302
+TEST_20561_START_MS = 600
+TEST_20561_END_MS = 1100.0
+TEST_20561_STEPS = int(round(TEST_20561_END_MS - TEST_20561_START_MS))
 TEST_20561 = (
-    (700, 302, "T3"),
-    (740, 304, "T3"),
+    (TEST_20561_START_MS, TEST_20561_SEED, "T3"),
 )
 
 
@@ -66,7 +72,8 @@ def steps_to_cutoff(start_ms: float) -> int:
 
 
 def _noisy_table(shot: int, start: int, seed: int, group: str = "table") -> dict:
-    end = cutoff_for_shot(shot)
+    # 20561 tests stop at 1100 ms. Other shots still use their discharge cutoff.
+    end = float(TEST_20561_END_MS) if int(shot) == TEST_SHOT else cutoff_for_shot(shot)
     return _windowed_table(shot, start, seed, group, steps=int(round(end - float(start))), cutoff=end)
 
 
@@ -146,9 +153,14 @@ def fast_eval_ext_specs(shot: int = EVAL_SHOT) -> list[dict]:
 
 
 def test_20561_specs() -> list[dict]:
+    """One noisy 20561 table episode, 600 ms to 1100 ms (500 steps), seed 302."""
     rows = []
     for start, seed, label in TEST_20561:
-        spec = _noisy_table(TEST_SHOT, start, seed)
+        steps = int(round(float(TEST_20561_END_MS) - float(start)))
+        spec = _windowed_table(
+            TEST_SHOT, int(start), int(seed), "table",
+            steps=steps, cutoff=float(TEST_20561_END_MS),
+        )
         spec["label"] = label
         rows.append(spec)
     return rows
@@ -548,7 +560,7 @@ def _suite_for(split: str, val_shot: int = EVAL_SHOT):
     if split == "confirm":
         return confirm_specs(val_shot)
     if split == "test":
-        # 20561, 500 kA table, noisy, to 1140 ms. Starts 700 and 740.
+        # 20561, its own table, noisy, 600 ms to 1100 ms. Seed 302.
         return test_20561_specs()
     if split == "table14795":
         return _table_specs(EVAL_SHOT, "table", 700)
