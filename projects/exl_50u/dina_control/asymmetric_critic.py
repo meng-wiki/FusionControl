@@ -27,6 +27,50 @@ SMOOTH_COEFF = 2.0
 SMOOTH_SIGMA = 0.05
 TEMPORAL_COEFF = 1.0
 TEMPORAL_DEADBAND = 0.12
+# v7 policy columns z_Ip, z_Rmin, z_Rmax. From SMOOTH_EXEMPT_FROM_STEP the
+# spatial term still draws noise on the whole block, then multiplies these
+# three columns by zero so the random stream matches the unexempt draw.
+SMOOTH_EXEMPT_COLS = (25, 26, 27)
+
+
+def column_diff_sq(policy_mean, policy_obs, cols, sigma: float = SMOOTH_SIGMA):
+    """Mean over columns of E||μ(s) − μ(s + σ e_j)||².
+
+    One fixed column at a time. This does not draw random numbers and does
+    not build a gradient.
+    """
+    import torch
+
+    cols = tuple(int(col) for col in cols)
+    with torch.no_grad():
+        base = policy_mean(policy_obs)
+        pieces = []
+        for col in cols:
+            shifted = policy_obs.detach().clone()
+            shifted[:, col] = shifted[:, col] + float(sigma)
+            delta = base - policy_mean(shifted)
+            pieces.append(delta.pow(2).sum(dim=-1))
+        return torch.stack(pieces, dim=0).mean()
+
+
+def integral_caps_share(policy_mean, policy_obs, sigma: float = SMOOTH_SIGMA) -> float:
+    """Fraction of the single-column differences that sits on columns 25–27."""
+    import torch
+
+    width = int(policy_obs.shape[-1])
+    with torch.no_grad():
+        base = policy_mean(policy_obs)
+        parts = []
+        for col in range(width):
+            shifted = policy_obs.detach().clone()
+            shifted[:, col] = shifted[:, col] + float(sigma)
+            delta = base - policy_mean(shifted)
+            parts.append(delta.pow(2).sum(dim=-1).mean())
+        total = torch.stack(parts).sum()
+        if float(total) == 0.0:
+            return 0.0
+        picked = torch.stack([parts[int(col)] for col in SMOOTH_EXEMPT_COLS]).sum()
+        return float(picked / total)
 
 
 def smooth_config(coeff: float = SMOOTH_COEFF, sigma: float = SMOOTH_SIGMA,
@@ -72,6 +116,30 @@ def build_model_class():
     from ray.rllib.utils.framework import try_import_torch
 
     torch, nn = try_import_torch()
+
+    class _DropExemptWeightGrad(torch.autograd.Function):
+        """F.linear forward. Backward of weights on columns 25–27 is zero.
+
+        The forward is ``F.linear``, so the penalty value matches a normal
+        policy mean. Only the spatial term uses this path, and only after the
+        exempt switch is on.
+        """
+
+        @staticmethod
+        def forward(ctx, inputs, weight, bias):
+            ctx.save_for_backward(inputs, weight, bias)
+            return torch.nn.functional.linear(inputs, weight, bias)
+
+        @staticmethod
+        def backward(ctx, grad_out):
+            inputs, weight, _bias = ctx.saved_tensors
+            grad_input = grad_out.matmul(weight)
+            grad_weight = grad_out.transpose(0, 1).matmul(inputs)
+            grad_weight = grad_weight.clone()
+            for col in SMOOTH_EXEMPT_COLS:
+                grad_weight[:, int(col)] = 0
+            grad_bias = grad_out.sum(dim=0)
+            return grad_input, grad_weight, grad_bias
 
     class _Model(TorchModelV2, nn.Module):
         def __init__(self, obs_space, action_space, num_outputs, model_config, name, **kwargs):
@@ -124,13 +192,46 @@ def build_model_class():
             self.smooth_sigma = float(smooth.get("sigma", SMOOTH_SIGMA))
             self.temporal_coeff = float(smooth.get("temporal_coeff", 0.0))
             self.temporal_deadband = float(smooth.get("temporal_deadband", 0.0))
+            self._smooth_exempt_active = False
             self._smooth_penalty = None
             self._smooth_temporal_penalty = None
             self._smooth_temporal_raw = None
             self._smooth_temporal_active_frac = None
+            self._caps_z_sq = None
+            self._caps_err_sq = None
+
+        @property
+        def smooth_exempt_active(self) -> bool:
+            return bool(self._smooth_exempt_active)
+
+        @smooth_exempt_active.setter
+        def smooth_exempt_active(self, value) -> None:
+            flag = bool(value)
+            if flag and int(self.policy_dim) < 28:
+                raise RuntimeError(
+                    f"smooth_exempt_active 需要 policy_dim>=28，当前 {int(self.policy_dim)}")
+            self._smooth_exempt_active = flag
 
         def policy_mean(self, policy_obs):
             return self._logits(self._hidden_layers(policy_obs))
+
+        def _policy_mean_for_penalty(self, policy_obs):
+            """Policy mean for the spatial term.
+
+            With the exempt switch on, the first linear still uses F.linear, but
+            its backward ignores columns 25–27. The value matches ``policy_mean``.
+            """
+            if not self.smooth_exempt_active:
+                return self.policy_mean(policy_obs)
+            slim = self._hidden_layers[0]
+            modules = list(slim._model.children())
+            linear = modules[0]
+            out = _DropExemptWeightGrad.apply(policy_obs, linear.weight, linear.bias)
+            for module in modules[1:]:
+                out = module(out)
+            for layer in list(self._hidden_layers.children())[1:]:
+                out = layer(out)
+            return self._logits(out)
 
         def _policy_obs(self, obs):
             flat = obs.float().reshape(obs.shape[0], -1)
@@ -152,11 +253,32 @@ def build_model_class():
 
         def _spatial_penalty(self, loss_inputs):
             policy_obs = self._policy_obs(loss_inputs["obs"])
-            noisy = policy_obs + self.smooth_sigma * torch.randn_like(policy_obs)
-            diff = self.policy_mean(policy_obs) - self.policy_mean(noisy)
+            # Draw the whole block first. Zeroing columns afterwards keeps the
+            # random stream identical to the r17 penalty.
+            eps = self.smooth_sigma * torch.randn_like(policy_obs)
+            if self.smooth_exempt_active:
+                if int(self.policy_dim) < 28 or int(policy_obs.shape[-1]) < 28:
+                    raise RuntimeError(
+                        f"smooth_exempt_active 需要 policy_dim>=28，当前 {int(self.policy_dim)}")
+                eps[:, 25:28] *= 0
+            noisy = policy_obs + eps
+            diff = self._policy_mean_for_penalty(policy_obs) - self._policy_mean_for_penalty(noisy)
             penalty = diff.pow(2).sum(dim=-1).mean()
             self._smooth_penalty = penalty.detach()
+            self._record_caps_columns(policy_obs)
             return penalty
+
+        def _record_caps_columns(self, policy_obs):
+            """σ=0.05 single-column differences. Does not draw random numbers."""
+            width = int(policy_obs.shape[-1])
+            if width < 28:
+                self._caps_z_sq = None
+                self._caps_err_sq = None
+                return
+            self._caps_z_sq = column_diff_sq(
+                self.policy_mean, policy_obs, SMOOTH_EXEMPT_COLS, SMOOTH_SIGMA)
+            self._caps_err_sq = column_diff_sq(
+                self.policy_mean, policy_obs, (0, 1, 2, 3), SMOOTH_SIGMA)
 
         def _temporal_penalty(self, loss_inputs):
             """Deadband hinge on the mean-action step. Episode-ending pairs are left out.
@@ -236,6 +358,11 @@ def build_model_class():
                 out["smooth_temporal_penalty"] = float(self._smooth_temporal_penalty)
                 out["smooth_temporal_raw"] = float(self._smooth_temporal_raw)
                 out["smooth_temporal_active_frac"] = float(self._smooth_temporal_active_frac)
+            if self._caps_z_sq is not None:
+                out["caps_z_sq"] = float(self._caps_z_sq)
+                out["caps_err_sq"] = float(self._caps_err_sq)
+            if out:
+                out["smooth_exempt_active"] = 1.0 if self.smooth_exempt_active else 0.0
             return out
 
         def value_function(self):

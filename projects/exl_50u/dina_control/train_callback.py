@@ -137,6 +137,10 @@ class DinaTrainCallback(RLlibCallback):
         except Exception as exc:
             print(f"learning-rate update failed: {exc}", flush=True)
         try:
+            _apply_smooth_exempt(algorithm, result)
+        except Exception as exc:
+            print(f"smooth exempt update failed: {exc}", flush=True)
+        try:
             reason = _apply_stop(self, algorithm, result, iteration, eval_return)
         except Exception as exc:
             print(f"stop check failed: {exc}", flush=True)
@@ -551,6 +555,28 @@ def _apply_curriculum_lr(algorithm, result: dict, decay_start) -> None:
         changed = True
     if changed:
         print(f"lr={float(lr):.6e} steps={steps} d={decay_start}", flush=True)
+
+
+def _apply_smooth_exempt(algorithm, result: dict) -> None:
+    """Stop perturbing integral columns once the sampled step reaches the drop.
+
+    The print happens only on the transition to on. A later iteration that is
+    already on stays quiet. Failure to reach the model is the caller's problem.
+    """
+    from .default_ray import SMOOTH_EXEMPT_FROM_STEP
+
+    steps = _sampled_steps(result)
+    active = steps is not None and int(steps) >= int(SMOOTH_EXEMPT_FROM_STEP)
+    policy = algorithm.get_policy()
+    if policy is None:
+        return
+    model = getattr(policy, "model", None)
+    if model is None or not hasattr(model, "smooth_exempt_active"):
+        return
+    previous = bool(model.smooth_exempt_active)
+    model.smooth_exempt_active = active
+    if active and not previous:
+        print(f"smooth_exempt=on steps={steps}", flush=True)
 
 
 def _sync_weights(algorithm) -> None:

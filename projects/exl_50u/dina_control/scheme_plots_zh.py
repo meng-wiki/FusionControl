@@ -1,10 +1,13 @@
-"""Chinese diagnostic figures for the 20561 round-17 run.
+"""Chinese diagnostic figures for the 20561 round-19 run.
 
 The axis is environment steps in thousands. A 20-iteration mean is the solid
 line and the raw value is a thin pale line. Vertical dashes mark 200,000
 (E1/E3), 280,000 (the schedule reaches its end) and D (learning-rate decay).
-A solid line at 460,800 marks the drop to 3e-5. r16 curves are read-only;
-a missing file draws nothing.
+A solid line at 460,800 marks the learning-rate drop. On the fast-eval and
+flat-bias figures the same step is labeled "积分列退出 CAPS". r16 and r17
+curves are read-only; a missing file draws nothing. ē4 is only a 4/4 fast
+eval. A 2/4 or 3/4 row is a cross at 0, and the 1200 ms segment errors are
+not ē4.
 """
 from __future__ import annotations
 
@@ -41,7 +44,24 @@ R16_VAL_HISTORY = Path(
     "/home/nkuai/data/workarea/dina-20561-r16-results/DINA_RAY/"
     "p20561r16_s0_f33198d5/eval_node/val_history.csv"
 )
+R17_DIAG = Path(
+    "/home/nkuai/data/workarea/dina-20561-r17-results/DINA_RAY/"
+    "p20561r17_s0_31830909/diag.csv"
+)
+R17_VAL_HISTORY = Path(
+    "/home/nkuai/data/workarea/dina-20561-r17-results/DINA_RAY/"
+    "p20561r17_s0_31830909/eval_node/val_history.csv"
+)
 _DROP_STEP = 460_800
+REWARD_TITLE = "r19 = r17 + 第 481 轮起 CAPS 不扰动积分列"
+E4_LEGEND = "ē4（4/4）"
+FAST_EVAL_FIGURES = (
+    "01_reward.png",
+    "02_entropy.png",
+    "05_disruption.png",
+    "07_rel_error_val.png",
+    "10_flat_bias.png",
+)
 # Table target minus the 14795 experimental Rmax at the four starts, mm.
 _RMAX_MISMATCH_MM = ((660, -203.0), (700, -143.0), (720, -110.0), (740, -110.0))
 _MARKS = ((200.0, "20 万"), (280.0, "28 万"))
@@ -173,6 +193,7 @@ def plot_zh(run_dir) -> list[str]:
         _schedule(out / "08_schedule.png", x, rows, decay),
         _survival(out / "09_survival.png", x, rows, val, control, decay, ext),
         _flat_bias(out / "10_flat_bias.png", x, rows, val, control, decay),
+        _caps_gain(out / "14_caps_gain.png", x, rows, decay),
     ]
     if ext:
         written.append(_ext1200(out / "11_ext1200.png", ext, decay))
@@ -183,8 +204,26 @@ def plot_zh(run_dir) -> list[str]:
     return [str(path) for path in written]
 
 
+def fast_eval_figure_names(iteration, has_ext: bool = False) -> tuple[str, ...]:
+    """Figures to publish after one fast eval.
+
+    01, 02, 05, 07 and 10 every time. 14 once the integral columns have left
+    CAPS (iteration 481 and later). 11 when a 1200 ms roll exists.
+    """
+    names = list(FAST_EVAL_FIGURES)
+    try:
+        step = int(float(iteration))
+    except (TypeError, ValueError):
+        step = 0
+    if step >= 481:
+        names.append("14_caps_gain.png")
+    if has_ext:
+        names.append("11_ext1200.png")
+    return tuple(names)
+
+
 def snapshot_zh(run_dir, iteration) -> str:
-    """Copy the current Chinese figures under the round-17 results root."""
+    """Copy the current Chinese figures under the round-19 results root."""
     src = Path(run_dir) / "figures_zh"
     pngs = sorted(path for path in src.glob("*.png") if path.is_file())
     if not pngs or iteration in (None, ""):
@@ -194,7 +233,7 @@ def snapshot_zh(run_dir, iteration) -> str:
     except (TypeError, ValueError):
         return ""
     root = os.environ.get("DINA_RESULTS_DIR", "").strip()
-    base = Path(root) if root else Path("/home/nkuai/data/workarea/dina-20561-r17-results")
+    base = Path(root) if root else Path("/home/nkuai/data/workarea/dina-20561-r19-results")
     dest = base / "figures_zh_snapshots" / f"iter{label}"
     dest.mkdir(parents=True, exist_ok=True)
     for path in pngs:
@@ -208,6 +247,7 @@ def snapshot_zh(run_dir, iteration) -> str:
 def _reward(path, x, rows, decay):
     fig, ax = plt.subplots(figsize=(8.4, 4.2))
     _pair(ax, x, rows, "return_mean", "回合回报")
+    _overlay_series(ax, _read(R17_DIAG), "return_mean", "r17 回合回报")
     ax.set_ylabel("回合回报")
     right = ax.twinx()
     _pair(right, x, rows, "percent_reward", "每步跟踪分", "C1")
@@ -215,7 +255,7 @@ def _reward(path, x, rows, decay):
     right.set_ylabel("每步分数")
     _marks(ax, decay)
     ax.set_xlabel("环境步数（千步）")
-    ax.set_title("训练回报与每步奖励（r17 = r16 + 第 480 轮起学习率 3e-5）")
+    ax.set_title(REWARD_TITLE)
     _legend(ax, loc="upper left", fontsize=8)
     _legend(right, loc="upper right", fontsize=8)
     return _save(fig, path)
@@ -224,6 +264,7 @@ def _reward(path, x, rows, decay):
 def _entropy(path, x, rows, decay):
     fig, ax = plt.subplots(figsize=(8.4, 4.2))
     _pair(ax, x, rows, "entropy", "熵")
+    _overlay_series(ax, _read(R17_DIAG), "entropy", "r17 熵")
     ax.set_ylabel("熵")
     right = ax.twinx()
     for index, name in enumerate(_PAIRS):
@@ -240,6 +281,7 @@ def _entropy(path, x, rows, decay):
 def _kl(path, x, rows, decay):
     fig, ax = plt.subplots(figsize=(8.4, 4.2))
     _pair(ax, x, rows, "kl", "KL")
+    _overlay_series(ax, _read(R17_DIAG), "kl", "r17 KL")
     ax.axhline(0.01, color="0.35", linestyle="--", linewidth=0.9, label="目标 0.01")
     ax.set_ylabel("KL")
     right = ax.twinx()
@@ -291,6 +333,7 @@ def _value(path, x, rows, decay):
     fig, ax = plt.subplots(figsize=(8.4, 4.2))
     _pair(ax, x, rows, "vf_loss", "价值损失")
     _overlay_series(ax, _read(R16_DIAG), "vf_loss", "r16 价值损失")
+    _overlay_series(ax, _read(R17_DIAG), "vf_loss", "r17 价值损失", "0.35")
     ax.set_yscale("log")
     ax.set_ylabel("价值损失")
     right = ax.twinx()
@@ -334,6 +377,8 @@ def _disruption(path, x, rows, decay):
     right.set_ylabel("660 失败时刻中位数 (ms)")
     axes[1].set_ylabel("未存活率")
     _overlay_series(axes[1], r16, "fail_rate", "r16 未存活率", "0.40")
+    _overlay_series(axes[0], _read(R17_DIAG), "fail_rate", "r17 未存活率", "0.25")
+    _overlay_series(axes[1], _read(R17_DIAG), "fail_rate", "r17 未存活率", "0.25")
     _legend(axes[1], fontsize=7, ncol=4)
     _legend(right, fontsize=7, loc="lower right")
     _marks(axes[0], decay)
@@ -349,6 +394,7 @@ def _train_error(path, x, rows, decay):
     for ax, (key, title) in zip(axes.ravel(), _CHANNELS):
         _pair(ax, x, rows, f"rel_flat_table_{key}", "表任务")
         _pair(ax, x, rows, f"rel_flat_two_phase_{key}", "两段式", "C1")
+        _overlay_series(ax, _read(R17_DIAG), f"rel_flat_table_{key}", "r17 表任务", "0.45")
         ax.axhline(0.035, color="0.35", linestyle="--", linewidth=0.8)
         ax.set_title(title)
         _legend(ax, fontsize=7)
@@ -371,13 +417,23 @@ def _alive_mask(rows) -> np.ndarray:
     return np.asarray(alive, dtype=bool)
 
 
+def _exempt_mark(ax) -> None:
+    """460,800 environment steps: integral columns leave the CAPS spatial term."""
+    position = _DROP_STEP / 1000.0
+    ax.axvline(position, color="0.15", linestyle="-", linewidth=0.9)
+    ax.text(position, 0.90, "积分列退出 CAPS", transform=ax.get_xaxis_transform(),
+            ha="left", va="top", fontsize=7, color="0.15")
+
+
 def _val_error(path, rows, decay):
+    """Fast-eval figure. Written even when no row is a real 4/4."""
     fig, axes = plt.subplots(2, 1, figsize=(8.4, 6.2), sharex=True)
     if rows:
         x = _col(rows, "env_steps") / 1000.0
         alive = _alive_mask(rows)
         e4 = _col(rows, "e4")
-        axes[0].plot(x[alive], e4[alive], "o", label="ē4（4/4）")
+        if np.any(alive):
+            axes[0].plot(x[alive], e4[alive], "o", label=E4_LEGEND)
         if np.any(~alive):
             axes[0].plot(x[~alive], np.zeros(np.count_nonzero(~alive)), "x",
                          color="C3", label="非 4/4")
@@ -406,12 +462,15 @@ def _val_error(path, rows, decay):
         for key, label in (("rel_ip", "Ip"), ("rel_rmin", "Rmin"),
                            ("rel_rmax", "Rmax"), ("rel_kappa", "κ")):
             y = _col(rows, key)
-            axes[1].plot(x[alive], y[alive], "o-", label=label)
+            if np.any(alive):
+                axes[1].plot(x[alive], y[alive], "o-", label=label)
         if np.any(~alive):
             axes[1].plot(x[~alive], np.zeros(np.count_nonzero(~alive)), "x", color="0.4")
         _r16_e4(axes[0])
         _r13_channels(axes[1])
         _r16_channels(axes[1])
+    _r17_e4(axes[0])
+    _r17_channels(axes[1])
     axes[0].axhline(0.035, color="0.35", linestyle="--", linewidth=0.8, label="0.035")
     axes[0].set_ylabel("ē4")
     axes[0].set_title("快验（起点起 200 步）")
@@ -421,6 +480,8 @@ def _val_error(path, rows, decay):
     axes[1].set_xlabel("环境步数（千步）")
     _marks(axes[0], decay)
     _marks(axes[1], decay)
+    _exempt_mark(axes[0])
+    _exempt_mark(axes[1])
     return _save(fig, path)
 
 
@@ -440,6 +501,7 @@ def _schedule(path, x, rows, decay):
         steps = _col(rows, "env_steps")
         old = np.array([_lr_r16(float(step)) for step in steps], dtype=float)
         third.plot(x, old, color="0.45", linewidth=0.8, label="r16 学习率")
+    _overlay_series(third, _read(R17_DIAG), "lr", "r17 学习率", "0.25")
     third.set_yscale("log")
     third.set_ylabel("学习率")
     _marks(ax, decay)
@@ -551,6 +613,35 @@ def _r16_e4(ax) -> None:
         ax.plot(x[mask], y[mask], color="0.45", linewidth=0.9, label="r16 ē4")
 
 
+def _r17_e4(ax) -> None:
+    """r17 ē4 on 4/4 fast evals only, thin gray. A missing file draws nothing."""
+    rows = _read(R17_VAL_HISTORY)
+    if not rows:
+        return
+    x = _col(rows, "env_steps") / 1000.0
+    y = _col(rows, "e4")
+    mask = _alive_mask(rows) & np.isfinite(x) & np.isfinite(y)
+    if np.any(mask):
+        ax.plot(x[mask], y[mask], color="0.55", linewidth=0.9, label="r17 ē4")
+
+
+def _r17_channels(ax) -> None:
+    """r17 four-channel relative errors on 4/4 rows, thin gray."""
+    rows = _read(R17_VAL_HISTORY)
+    if not rows:
+        return
+    x = _col(rows, "env_steps") / 1000.0
+    alive = _alive_mask(rows)
+    grays = ("0.72", "0.60", "0.48", "0.36")
+    for (key, label), color in zip(
+            (("rel_ip", "r17 Ip"), ("rel_rmin", "r17 Rmin"),
+             ("rel_rmax", "r17 Rmax"), ("rel_kappa", "r17 κ")), grays):
+        y = _col(rows, key)
+        mask = alive & np.isfinite(x) & np.isfinite(y)
+        if np.any(mask):
+            ax.plot(x[mask], y[mask], color=color, linewidth=0.8, label=label)
+
+
 def _r16_channels(ax) -> None:
     """r16 four-channel relative errors on 4/4 rows, thin gray. Missing file draws nothing."""
     rows = _read(R16_VAL_HISTORY)
@@ -601,6 +692,50 @@ def _r14_channels(ax) -> None:
                     linewidth=0.9, label=label)
 
 
+def _r17_flat_line(ax, key: str) -> None:
+    """One r17 flat-bias series, thin gray. A missing column draws nothing."""
+    rows = _read(R17_VAL_HISTORY)
+    if not rows or key not in rows[0]:
+        return
+    x = _col(rows, "env_steps") / 1000.0
+    y = _col(rows, key)
+    mask = np.isfinite(x) & np.isfinite(y)
+    if np.any(mask):
+        ax.plot(x[mask], y[mask], color="0.55", linewidth=0.9, label="r17")
+
+
+def _caps_gain(path, x, rows, decay):
+    """CAPS column gains and the two penalties. r17 draws only columns it has."""
+    fig, ax = plt.subplots(figsize=(8.4, 4.4))
+    series = (
+        ("caps_z_sq", "积分列单列差分", "C0"),
+        ("caps_err_sq", "误差列单列差分", "C1"),
+        ("smooth_penalty", "CAPS 空间罚", "C2"),
+        ("smooth_temporal_penalty", "CAPS 时间罚", "C3"),
+    )
+    for key, label, color in series:
+        if any(key in row for row in rows):
+            _pair(ax, x, rows, key, label, color)
+    r17 = _read(R17_DIAG)
+    r17_keys = set(r17[0]) if r17 else set()
+    for key, label, color in (
+        ("caps_z_sq", "r17 积分列单列差分", "0.65"),
+        ("caps_err_sq", "r17 误差列单列差分", "0.50"),
+        ("smooth_penalty", "r17 空间罚", "0.35"),
+        ("smooth_temporal_penalty", "r17 时间罚", "0.22"),
+    ):
+        if key in ("caps_z_sq", "caps_err_sq") and key not in r17_keys:
+            continue
+        _overlay_series(ax, r17, key, label, color)
+    _marks(ax, decay)
+    _exempt_mark(ax)
+    ax.set_xlabel("环境步数（千步）")
+    ax.set_ylabel("差分或罚项")
+    ax.set_title("CAPS 单列差分与平滑罚")
+    _legend(ax, fontsize=7, ncol=2)
+    return _save(fig, path)
+
+
 def _flat_bias(path, x, rows, val, control, decay):
     del x, rows
     fig, axes = plt.subplots(3, 2, figsize=(9.4, 10.2), sharex=True)
@@ -640,13 +775,17 @@ def _flat_bias(path, x, rows, val, control, decay):
                             linestyle="--", linewidth=0.8, label=f"爬升 {start}")
             ax.axhline(0.0, color="black", linewidth=0.8)
             ax.set_title(title)
+            _r17_flat_line(ax, mean_key)
             _legend(ax, fontsize=6, ncol=3)
             _marks(ax, decay)
+            _exempt_mark(ax)
     else:
-        for ax, title, *_rest in panels:
+        for ax, title, mean_key, *_rest in panels:
             ax.set_title(title)
             ax.axhline(0.0, color="black", linewidth=0.8)
+            _r17_flat_line(ax, mean_key)
             _marks(ax, decay)
+            _exempt_mark(ax)
     for ax in axes[2, :]:
         ax.set_xlabel("环境步数（千步）")
     fig.suptitle("偏差 = 目标 − 实测（负数为实测偏大）")
@@ -826,9 +965,9 @@ def _ext1200(path, rows, decay):
             y = [float(np.mean(grouped[step][key])) if grouped[step][key] else float("nan")
                  for step in steps]
             axes[1].plot(x, y, "o-", color=color, label=label)
-    axes[1].set_ylabel("ē")
+    axes[1].set_ylabel("段相对误差")
     axes[1].set_xlabel("环境步数（千步）")
-    axes[1].set_title("三段 ē（只作诊断，不参与早停）")
+    axes[1].set_title("1200 ms 三段相对误差（不是 ē4，只作诊断）")
     _legend(axes[1], fontsize=8)
     _marks(axes[1], decay)
     return _save(fig, path)

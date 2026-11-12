@@ -422,7 +422,8 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
         ALL_STARTS, LEVELS, OFFSET_AMP, SCHEDULE_END_STEPS, START_WEIGHTS, TERMINAL,
         TRAIN_HORIZON_STEPS,
     )
-    from .default_ray import LR_RULE
+    from .asymmetric_critic import SMOOTH_EXEMPT_COLS
+    from .default_ray import LR_RULE, SMOOTH_EXEMPT_FROM_STEP
     from .evaluate_suite import FAST_HORIZON_STEPS
     from .rewards import BIAS_COEFF, BIAS_TAU_MS, SOFTPLUS
     payload["starts"] = [int(value) for value in ALL_STARTS]
@@ -440,6 +441,10 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
     payload["bias_coeff"] = [float(value) for value in BIAS_COEFF]
     payload["softplus_bad"] = float(SOFTPLUS[0]["bad"])
     payload["lr_rule"] = dict(LR_RULE)
+    payload["smooth_exempt"] = {
+        "cols": [int(col) for col in SMOOTH_EXEMPT_COLS],
+        "from_step": int(SMOOTH_EXEMPT_FROM_STEP),
+    }
     payload["curriculum"] = {
         str(spec["name"]): {
             "level": float(spec["level"]),

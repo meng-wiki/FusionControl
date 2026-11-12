@@ -191,6 +191,9 @@ LR_DECAY_EARLIEST = 260_000
 LR_RAMP1_STEPS = 120_000
 LR_END_STEP = 600_000
 LR_DROP_STEP = 460_800
+# Same step as the learning-rate drop. From here the CAPS spatial term stops
+# perturbing policy columns 25–27. The schedule itself is unchanged.
+SMOOTH_EXEMPT_FROM_STEP = LR_DROP_STEP
 LR_FAIL_GATE = 0.30
 LR_RULE = {
     "base": LR_BASE,

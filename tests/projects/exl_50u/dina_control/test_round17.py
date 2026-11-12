@@ -334,6 +334,7 @@ def _canon(payload: dict):
     data.pop("git", None)
     data.pop("run_tag", None)
     data.pop("cfghash", None)
+    data.pop("smooth_exempt", None)
     rule = data.get("lr_rule") or {}
     rule.pop("drop_step", None)
 
@@ -355,6 +356,7 @@ def _canon(payload: dict):
             for old in (
                 "/home/nkuai/data/workarea/fc-20561-r16-impl",
                 "/home/nkuai/data/workarea/fc-20561-r17-impl",
+                "/home/nkuai/data/workarea/fc-20561-r19-impl",
             ):
                 text = text.replace(old, "CODE")
             text = text.replace("p20561r16", "TAG").replace("p20561r17", "TAG")
