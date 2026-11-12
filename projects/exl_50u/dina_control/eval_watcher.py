@@ -1,10 +1,14 @@
 """Fast validation while training, then the confirmation that picks best.
 
 Training saves a checkpoint every 5 iterations. This watcher evaluates the
-latest multiple of 20, four noisy 14795 table episodes in parallel. E1 and E3
-write ``run_dir/STOP``. The training callback already stops when that file
-appears. After ``TRAIN_DONE``, ``--confirm`` runs the 12-episode check and
-copies the selected checkpoint to ``best/``.
+latest multiple of 20, four noisy 14795 table episodes in parallel. From
+iteration 500 the fast eval, the 1200 ms curve and the training-shot control
+score the equal-weight average of the checkpoints at k-15, k-10, k-5 and k.
+Iterations 20-480 still score the raw checkpoint. E1, E3, best and P_ΔV are
+unchanged. ``done``, ``fast_ran`` and ``control_done`` stay keyed by the raw
+checkpoint. E1 and E3 write ``run_dir/STOP``. The training callback already
+stops when that file appears. After ``TRAIN_DONE``, ``--confirm`` runs the
+12-episode check and copies the selected checkpoint to ``best/``.
 """
 from __future__ import annotations
 
@@ -22,6 +26,10 @@ from .curriculum import STARTS
 from .selection import (
     FAST_EVERY, PDV_GATE, choose_best, empty_fast_state, note_fast_eval,
     select_candidates,
+)
+from .swa import (
+    SWA_FROM_ITER, build_swa_checkpoint, swa_confirm_catalog, swa_dir,
+    swa_iteration_from_dir, swa_members,
 )
 
 EXT_FIELDS = (
@@ -96,6 +104,7 @@ HISTORY_FIELDS = (
     *(f"rel_ip_{start}" for start in STARTS),
     *(f"rmax_flat_{start}" for start in STARTS),
     *(f"max_ip_780_{start}" for start in STARTS),
+    "raw_checkpoint", "swa_members",
     "n_fail_ramp", "n_fail_flat", "n_fail_down",
     "cs_v_mean_ramp",
     *(f"bias_rmax_flat_{start}" for start in STARTS),
@@ -338,6 +347,12 @@ def _fast_summary(rows: list[dict]) -> dict:
     return summary
 
 
+def _csv_cell(value):
+    if isinstance(value, (list, tuple)):
+        return ";".join(str(item) for item in value)
+    return value
+
+
 def _mean_cs(rows) -> float:
     """Mean CS-channel step ratio x = |ΔV| / s. Dead episodes still count."""
     values = []
@@ -409,12 +424,50 @@ class Watcher:
             self._save_state()
         return found
 
-    def evaluate(self, checkpoint: Path, meta: dict) -> dict:
+    def _iteration_catalog(self) -> dict:
+        catalog = {}
+        by_name = load_catalog(self.run_dir)
+        for path in find_checkpoints(self.run_dir):
+            item = by_name.get(path.name) or {}
+            if "iteration" in item:
+                catalog[int(item["iteration"])] = str(path)
+        return catalog
+
+    def _policy_checkpoint(self, checkpoint: Path, meta: dict) -> Path | None:
+        """Raw checkpoint before iteration 500, otherwise the four-checkpoint SWA."""
+        iteration = int(meta["iteration"])
+        if iteration < SWA_FROM_ITER:
+            return Path(checkpoint)
+        members = swa_members(iteration, self._iteration_catalog())
+        if members is None:
+            print(f"第 {iteration} 轮 SWA 成员不齐，跳过且不标 done", flush=True)
+            return None
+        return Path(build_swa_checkpoint(members, swa_dir(self.run_dir, iteration)))
+
+    def _candidate_meta(self, checkpoint, by_name: dict, raw_catalog: dict) -> dict:
+        """env_steps and iteration of member k. A SWA directory resolves through that member."""
+        path = Path(str(checkpoint or ""))
+        iteration = swa_iteration_from_dir(path)
+        if iteration is not None:
+            raw = raw_catalog.get(int(iteration))
+            if not raw:
+                return {}
+            return dict(by_name.get(Path(str(raw)).name) or {})
+        return dict(by_name.get(path.name) or {})
+
+    def evaluate(self, checkpoint: Path, meta: dict) -> dict | None:
         from .evaluate_suite import write_episodes
 
         started = time.time()
+        iteration = int(meta["iteration"])
+        policy_path = self._policy_checkpoint(checkpoint, meta)
+        if policy_path is None:
+            return None
+        members = None
+        if iteration >= SWA_FROM_ITER:
+            members = swa_members(iteration, self._iteration_catalog())
         dest = self.out_dir / checkpoint.name
-        rows = self._run_suite(self.cfg, str(checkpoint), split="fast",
+        rows = self._run_suite(self.cfg, str(policy_path), split="fast",
                                ports=self.endpoints or None)
         write_episodes(dest / "val.csv", rows)
         summary = _fast_summary(rows)
@@ -429,7 +482,7 @@ class Watcher:
             iteration=iteration, e4=summary["e4"], n_alive=summary["n_alive"],
             n_total=max(int(summary["n_total"]), 1), n_disrupt=n_disrupt)
         summary.update({
-            "checkpoint": str(checkpoint),
+            "checkpoint": str(policy_path),
             "iteration": iteration,
             "env_steps": env_steps,
             "e1_streak": int(self.fast_state.get("e1_streak") or 0),
@@ -439,23 +492,27 @@ class Watcher:
             "rule": self.fast_state.get("rule") or "",
             "wall_s": round(time.time() - started, 1),
         })
+        if members is not None:
+            summary["raw_checkpoint"] = str(checkpoint)
+            summary["swa_members"] = [str(Path(member)) for member in members]
         (dest / "summary.json").write_text(
             json.dumps(summary, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
         self._append_history(summary)
         self._maybe_stop(summary)
         # Persist the 14795 result before the 1200 ms curve and the control
         # group. Neither of those may rerun this eval or count E1/E3 twice.
+        # The key stays the raw checkpoint even when the policy is the SWA.
         key = str(checkpoint)
         self.state["done"] = list(self.state.get("done") or []) + [key]
         self.state["fast_ran"] = list(self.state.get("fast_ran") or []) + [key]
         self._save_state()
-        self._record_ext(checkpoint, meta)
+        self._record_ext(policy_path, meta)
         self._refresh_figures(iteration)
-        self._try_control(checkpoint, meta)
+        self._try_control(policy_path, meta, identity=checkpoint)
         return summary
 
-    def _try_control(self, checkpoint: Path, meta: dict) -> None:
-        key = str(checkpoint)
+    def _try_control(self, checkpoint: Path, meta: dict, identity: Path | None = None) -> None:
+        key = str(identity if identity is not None else checkpoint)
         if key in set(self.state.get("control_done") or []):
             return
         try:
@@ -475,7 +532,10 @@ class Watcher:
             meta = self._meta(path)
             if meta is None:
                 continue
-            self._try_control(path, meta)
+            policy_path = self._policy_checkpoint(path, meta)
+            if policy_path is None:
+                continue
+            self._try_control(policy_path, meta, identity=path)
 
     def _maybe_stop(self, summary: dict) -> None:
         rule = str(summary.get("rule") or "")
@@ -562,7 +622,9 @@ class Watcher:
             writer = csv.DictWriter(handle, fieldnames=list(HISTORY_FIELDS), extrasaction="ignore")
             if new:
                 writer.writeheader()
-            writer.writerow({key: summary.get(key, "") for key in HISTORY_FIELDS})
+            writer.writerow({
+                key: _csv_cell(summary.get(key, "")) for key in HISTORY_FIELDS
+            })
 
     def _record_train_shot(self, checkpoint: Path, meta: dict) -> None:
         """Training-shot table control. Recorded only. Not an early-stop input."""
@@ -610,6 +672,8 @@ class Watcher:
                 pending = pending[-1:]
             for checkpoint, meta in pending:
                 summary = self.evaluate(checkpoint, meta)
+                if not summary:
+                    continue
                 print(json.dumps({
                     "checkpoint": summary["checkpoint"],
                     "iteration": summary["iteration"],
@@ -640,12 +704,16 @@ class Watcher:
 
         ports = list(endpoints or self.endpoints)
         history = self._read_history()
-        catalog = {}
         by_name = load_catalog(self.run_dir)
-        for path in find_checkpoints(self.run_dir):
-            meta = by_name.get(path.name) or {}
-            if "iteration" in meta:
-                catalog[int(meta["iteration"])] = str(path)
+        raw_catalog = self._iteration_catalog()
+        catalog = swa_confirm_catalog(raw_catalog, self.run_dir)
+        for iteration, path in list(catalog.items()):
+            if int(iteration) < SWA_FROM_ITER:
+                continue
+            members = swa_members(int(iteration), raw_catalog)
+            if members is None:
+                continue
+            build_swa_checkpoint(members, path)
         rows = []
         for item in history:
             checkpoint = str(item.get("checkpoint") or "")
@@ -662,7 +730,7 @@ class Watcher:
             })
         candidates = select_candidates(rows, catalog)
         for candidate in candidates:
-            meta = by_name.get(Path(str(candidate.get("checkpoint") or "")).name) or {}
+            meta = self._candidate_meta(candidate.get("checkpoint"), by_name, raw_catalog)
             if _finite(meta.get("env_steps")):
                 candidate["env_steps"] = float(meta["env_steps"])
             if _finite(meta.get("iteration")):

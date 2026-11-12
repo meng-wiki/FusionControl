@@ -1,4 +1,4 @@
-"""Read-only supervisor for the 20561 round-17 run.
+"""Read-only supervisor for the 20561 round-18 run.
 
 Every 30 minutes it checks that training is alive and that progress is moving,
 then appends one line to ``<root>/monitor.log``. It never restarts training,
@@ -15,12 +15,13 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r17-results")
+ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r18-results")
 NOTIFY_REPO = Path("/home/nkuai/data/workarea/fc-notify-20561")
 NOTIFY_REMOTE = "git@github.com:meng-wiki/FusionControl.git"
-TRAIN_SESSION = "dina-20561-r17-train"
-EVAL_SESSION = "dina-20561-r17-eval"
-RUN_TAG = "p20561r17"
+TRAIN_SESSION = "dina-20561-r18-train"
+EVAL_SESSION = "dina-20561-r18-eval"
+RUN_TAG = "p20561r18"
+MAIL_ROUND = "20561 方案第 18 轮"
 # Section 9 of the round-11 plan. These are read-only notes, not stop rules.
 FAIL_JUMP = 0.20
 COIL_LIMIT = 0.10
@@ -51,11 +52,15 @@ Z_IP_RAIL = 4.99
 # supervisor uses the round-17 lines below. Neither writes STOP.
 # Round-17 watch lines. Alerts only. A 1200 ms death is recorded and does
 # not stop training. E1 is not relaxed. From step 460,800 the learning rate
-# is 3e-5.
+# is 3e-5. Kept for the unit test. The live supervisor uses the round-18
+# lines below. Neither writes STOP.
+# Round-18 watch lines. Training matches r17. From iteration 500 the fast
+# eval is the equal-weight SWA of four checkpoints. Alerts only.
 R0_BIAS_FROM = 120_000
 R0_BIAS_LIMIT_MM = 15.0
 R16_BEST_E4 = 0.0347
 R17_BEST_E4 = 0.025598194714072157
+R17_BEST_E4_FINAL = 0.025442
 LR_DROP_STEP = 460_800
 LR_DROP_VALUE = 3.0e-5
 BEST_E4_R15 = 0.036
@@ -183,7 +188,7 @@ def send_mail(kind: str, body: str, state: dict, state_path: Path) -> None:
     note.parent.mkdir(parents=True, exist_ok=True)
     note.write_text(body.rstrip() + "\n", encoding="utf-8")
     subprocess.check_call(["git", "add", "notify/latest.md"], cwd=NOTIFY_REPO)
-    title = f"20561 方案第 17 轮：{kind}"
+    title = f"{MAIL_ROUND}：{kind}"
     first = next((line.strip() for line in body.splitlines() if line.strip()), kind)
     subprocess.check_call(
         ["git", "-c", "user.name=Cursor Agent", "-c", "user.email=cursoragent@cursor.com",
@@ -935,6 +940,20 @@ def _section6(snap: dict, run_dir: Path | None) -> str:
     return "；".join(notes)
 
 
+def _is_full_fast(snap: dict) -> bool:
+    """True only for a 4/4 fast eval. A 2/4 or 3/4 mean is not ē4."""
+    try:
+        return int(float(snap.get("fast_alive"))) == 4
+    except (TypeError, ValueError):
+        return False
+
+
+def _fast_channels(snap: dict) -> str:
+    if not _is_full_fast(snap):
+        return "非 4/4"
+    return ",".join(str(value) for value in snap.get("fast_rel") or [])
+
+
 def _line(snap: dict, alive: bool, progress_age_s: float | None) -> str:
     std = "/".join(_fmt(value, 3) for value in snap["action_std"])
     return " ".join([
@@ -967,7 +986,7 @@ def _line(snap: dict, alive: bool, progress_age_s: float | None) -> str:
         f"p_coil20={_fmt(snap['p_coil'], 3)}",
         f"max_peak={_fmt(snap['max_peak'], 3)}",
         f"fast_iter={snap['fast_iter']}",
-        f"e4={snap['e4']}",
+        f"e4={snap['e4'] if _is_full_fast(snap) else ''}",
         f"e3={snap.get('e3', '')}",
         f"e2={snap.get('e2', '')}",
         f"fail660_20={_fmt(snap.get('fail_660', float('nan')), 3)}",
@@ -1011,7 +1030,7 @@ def _mail_body(kind: str, snap: dict, run_dir: Path | None, extra: str = "") -> 
         f"时刻：{_now()}",
         f"最后轮次：{snap['iteration']}    步数：{snap['env_steps']}",
         f"历史最好快验：第 {snap['best_iteration']} 轮，ē4={_fmt(snap['best_e4'])}，"
-        f"四路={','.join(str(value) for value in snap['fast_rel'])}，P_ΔV={snap['fast_pdv']}",
+        f"四路={_fast_channels(snap)}，P_ΔV={snap['fast_pdv']}",
         f"快验存活（起点起 200 步）：{snap['fast_alive']}    最好 ē4：{_fmt(snap['best_e4'])}",
         f"快验 z_ip：{snap.get('fast_z_ip') or '空'}，平顶 Ip 偏差：{snap.get('fast_bias_ip') or '空'} kA，"
         f"四起点未存活率之差：{_fmt(snap.get('start_gap', float('nan')), 3)}",
@@ -1112,9 +1131,9 @@ def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks
     watched13 = _round13(snap, run_dir)
     if watched13:
         line += " " + watched13
-    watched17 = _round17(snap, run_dir)
-    if watched17:
-        line += " " + watched17
+    watched18 = _round18(snap, run_dir)
+    if watched18:
+        line += " " + watched18
     line += " " + plateau_status(run_dir, snap.get("diag_rows"))
     if checks and checks % 4 == 0 and run_dir:
         line += " 图：" + _figure_note(run_dir, snap)
@@ -1143,11 +1162,11 @@ def check_once(root: Path, state: dict, state_path: Path, log_path: Path, checks
     plateau = plateau_status(run_dir, snap.get("diag_rows"))
     judged = _round12(snap, run_dir)
     watched13 = _round13(snap, run_dir)
-    watched17 = _round17(snap, run_dir)
+    watched18 = _round18(snap, run_dir)
     e3 = _e3_detail(run_dir) if "E3" in extra else ""
     extra = "\n".join(
         part for part in (
-            _best_note(run_dir), watched, watched13, watched17, judged, plateau, e3, extra,
+            _best_note(run_dir), watched, watched13, watched18, judged, plateau, e3, extra,
         ) if part)
     send_mail(kind, _mail_body(kind, snap, run_dir, extra), state, state_path)
     return True
@@ -1497,6 +1516,86 @@ def _round17(snap: dict, run_dir: Path | None) -> str:
     return "第 17 轮监督：" + "；".join(parts)
 
 
+def _round18(snap: dict, run_dir: Path | None) -> str:
+    """Round-18 watch lines. Alerts only; they do not write STOP.
+
+    Training matches r17, including the 3e-5 learning rate from step 460,800.
+    From iteration 500 the fast eval is the SWA of four checkpoints. A 1200 ms
+    death is recorded and does not stop training. E1 is not relaxed.
+    """
+    breaches = []
+    records = []
+    try:
+        best = float(snap.get("best_e4"))
+    except (TypeError, ValueError):
+        best = float("nan")
+    if best == best:
+        shown = f"{best:.6f}"
+        if best < R17_BEST_E4_FINAL:
+            records.append(f"best ē4 {shown} < 0.025442，相对 r17 最终最好有改进")
+        else:
+            records.append(f"best ē4 {shown}，尚未低于 0.025442")
+    records.append("第 500 轮起快验为 SWA 四检查点等权平均")
+    rows = snap.get("diag_rows") or []
+    last = rows[-1] if rows else {}
+    steps = _num(last, "env_steps") if last else float("nan")
+    if steps == steps and steps >= LR_DROP_STEP:
+        lr = _num(last, "lr")
+        if lr == lr and abs(lr - LR_DROP_VALUE) > 1e-8:
+            breaches.append(f"学习率 {lr:.3e}，{LR_DROP_STEP} 步后应为 3e-5")
+        else:
+            records.append("学习率 3e-5")
+        records.append(
+            f"价值损失 {_fmt(_num(last, 'vf_loss'), 3)}，"
+            f"未存活率 20 轮 {_fmt(_mean(rows[-20:], 'fail_rate'), 3)}")
+    fast = _fast_rows(run_dir)
+    last_fast = fast[-1] if fast else {}
+    fast_steps = _num(last_fast, "env_steps") if last_fast else float("nan")
+    if fast_steps == fast_steps and fast_steps >= R0_BIAS_FROM:
+        center = _num(last_fast, "bias_r0_flat_mm")
+        if center == center and abs(center) > R0_BIAS_LIMIT_MM:
+            breaches.append(
+                f"平顶 R0 偏差 {center:.1f} mm，绝对值 > {R0_BIAS_LIMIT_MM:.0f}")
+    if fast_steps == fast_steps and fast_steps >= IP_BIAS_FROM:
+        bias = _num(last_fast, "bias_ip_flat_kA")
+        if bias == bias and abs(bias) > IP_BIAS_LIMIT:
+            breaches.append(f"平顶 Ip 偏差 {bias:.1f} kA，绝对值 > {IP_BIAS_LIMIT:.0f}")
+    if last_fast:
+        try:
+            alive = int(float(last_fast.get("n_alive") or 0))
+        except (TypeError, ValueError):
+            alive = 0
+        if alive != 4:
+            records.append(f"最新快验 {alive}/4，不称为 ē4")
+        records.append(f"爬升段 Rmax 偏差 {_fmt(_num(last_fast, 'bias_rmax_ramp_mm'), 3)} mm")
+        records.append(
+            f"平顶 R0 {_fmt(_num(last_fast, 'bias_r0_flat_mm'), 3)} mm，"
+            f"平顶 a {_fmt(_num(last_fast, 'bias_a_flat_mm'), 3)} mm")
+    latest = _latest_ext(run_dir)
+    if latest:
+        bits = []
+        for row in latest:
+            start = row.get("start_ms", "")
+            try:
+                alive_1200 = int(float(row.get("alive_1200") or 0)) == 1
+            except (TypeError, ValueError):
+                alive_1200 = False
+            if alive_1200:
+                bits.append(f"{start} 活到 1200")
+            else:
+                bits.append(
+                    f"{start} 死于 {row.get('death_ms') or '?'} ms {row.get('fail_kind') or ''}".rstrip())
+        records.append("1200 ms " + "，".join(bits) + "（只记录，不写 STOP）")
+    parts = []
+    if breaches:
+        parts.append("超出：" + "；".join(breaches))
+    if records:
+        parts.append("记录：" + "；".join(records))
+    if not parts:
+        return ""
+    return "第 18 轮监督：" + "；".join(parts)
+
+
 def _round12(snap: dict, run_dir: Path | None) -> str:
     """Notes for the next round. They do not stop this one and do not write STOP."""
     notes = []
@@ -1518,8 +1617,9 @@ def _figure_note(run_dir: Path, snap: dict) -> str:
         if path.is_file():
             stamp = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).strftime("%H:%M")
             bits.append(f"{name}@{stamp}")
+    trend = f"ē4={snap['e4']}" if _is_full_fast(snap) else "非 4/4"
     bits.append(
-        f"趋势 ē4={snap['e4']} entropy20={_fmt(snap['entropy'], 3)} "
+        f"趋势 {trend} entropy20={_fmt(snap['entropy'], 3)} "
         f"p_dv20={_fmt(snap['p_dv'], 3)} coil20={_fmt(snap['coil'], 3)}"
     )
     return " ".join(bits)

@@ -1,10 +1,11 @@
-"""Chinese diagnostic figures for the 20561 round-17 run.
+"""Chinese diagnostic figures for the 20561 round-18 run.
 
 The axis is environment steps in thousands. A 20-iteration mean is the solid
 line and the raw value is a thin pale line. Vertical dashes mark 200,000
 (E1/E3), 280,000 (the schedule reaches its end) and D (learning-rate decay).
-A solid line at 460,800 marks the drop to 3e-5. r16 curves are read-only;
-a missing file draws nothing.
+A solid line at 460,800 marks the drop to 3e-5. Another solid line at
+480,000 marks iteration 500, where the fast eval becomes the SWA of four
+checkpoints. r16 and r17 curves are read-only; a missing file draws nothing.
 """
 from __future__ import annotations
 
@@ -41,7 +42,21 @@ R16_VAL_HISTORY = Path(
     "/home/nkuai/data/workarea/dina-20561-r16-results/DINA_RAY/"
     "p20561r16_s0_f33198d5/eval_node/val_history.csv"
 )
+R17_VAL_HISTORY = Path(
+    "/home/nkuai/data/workarea/dina-20561-r17-results/DINA_RAY/"
+    "p20561r17_s0_31830909/eval_node/val_history.csv"
+)
 _DROP_STEP = 460_800
+_SWA_STEP = 480_000
+_SWA_FROM_ITER = 500
+E4_LEGEND = "ē4（4/4，第 500 轮起为 SWA 四检查点平均）"
+REWARD_TITLE = "r18 = r17 + 第 500 轮起快验评 SWA（训练与 r17 相同）"
+FAST_EVAL_FIGURES = (
+    "01_reward.png",
+    "02_entropy.png",
+    "05_disruption.png",
+    "07_rel_error_val.png",
+)
 # Table target minus the 14795 experimental Rmax at the four starts, mm.
 _RMAX_MISMATCH_MM = ((660, -203.0), (700, -143.0), (720, -110.0), (740, -110.0))
 _MARKS = ((200.0, "20 万"), (280.0, "28 万"))
@@ -184,7 +199,7 @@ def plot_zh(run_dir) -> list[str]:
 
 
 def snapshot_zh(run_dir, iteration) -> str:
-    """Copy the current Chinese figures under the round-17 results root."""
+    """Copy the current Chinese figures under the round-18 results root."""
     src = Path(run_dir) / "figures_zh"
     pngs = sorted(path for path in src.glob("*.png") if path.is_file())
     if not pngs or iteration in (None, ""):
@@ -194,7 +209,7 @@ def snapshot_zh(run_dir, iteration) -> str:
     except (TypeError, ValueError):
         return ""
     root = os.environ.get("DINA_RESULTS_DIR", "").strip()
-    base = Path(root) if root else Path("/home/nkuai/data/workarea/dina-20561-r17-results")
+    base = Path(root) if root else Path("/home/nkuai/data/workarea/dina-20561-r18-results")
     dest = base / "figures_zh_snapshots" / f"iter{label}"
     dest.mkdir(parents=True, exist_ok=True)
     for path in pngs:
@@ -215,7 +230,7 @@ def _reward(path, x, rows, decay):
     right.set_ylabel("每步分数")
     _marks(ax, decay)
     ax.set_xlabel("环境步数（千步）")
-    ax.set_title("训练回报与每步奖励（r17 = r16 + 第 480 轮起学习率 3e-5）")
+    ax.set_title(REWARD_TITLE)
     _legend(ax, loc="upper left", fontsize=8)
     _legend(right, loc="upper right", fontsize=8)
     return _save(fig, path)
@@ -371,47 +386,98 @@ def _alive_mask(rows) -> np.ndarray:
     return np.asarray(alive, dtype=bool)
 
 
+def _row_iteration(row) -> float:
+    try:
+        return float(row.get("iteration"))
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def _is_swa_row(row) -> bool:
+    iteration = _row_iteration(row)
+    if iteration == iteration:
+        return iteration >= _SWA_FROM_ITER
+    try:
+        return float(row.get("env_steps")) >= _SWA_STEP
+    except (TypeError, ValueError):
+        return False
+
+
+def _swa_mark(ax) -> None:
+    """Iteration 500 is 480,000 environment steps."""
+    position = _SWA_STEP / 1000.0
+    ax.axvline(position, color="0.15", linestyle="-", linewidth=0.9)
+    ax.text(position, 0.90, "第 500 轮", transform=ax.get_xaxis_transform(),
+            ha="left", va="top", fontsize=7, color="0.15")
+
+
+def _plot_split_markers(ax, x, y, swa, mask, label, *, line=False):
+    """Filled circles before iteration 500, hollow circles from then on.
+
+    ``mask`` is the rows that belong on this series. A 2/4 or 3/4 mean is not
+    drawn here. The marker at 0 for those rows is a separate series.
+    """
+    early = mask & ~swa & np.isfinite(x) & np.isfinite(y)
+    late = mask & swa & np.isfinite(x) & np.isfinite(y)
+    style = "o-" if line else "o"
+    if np.any(early):
+        ax.plot(x[early], y[early], style, label=label)
+    if np.any(late):
+        late_style = {"linestyle": "-" if line else "None", "marker": "o",
+                      "markerfacecolor": "none", "markeredgewidth": 1.2}
+        if not np.any(early):
+            late_style["label"] = label
+        ax.plot(x[late], y[late], **late_style)
+
+
+def _draw_fast_eval(axes, rows) -> None:
+    """Draw figure 07. A row that is not 4/4 is a cross at 0, not an ē4 point."""
+    if not rows:
+        return
+    x = _col(rows, "env_steps") / 1000.0
+    alive = _alive_mask(rows)
+    swa = np.array([_is_swa_row(row) for row in rows], dtype=bool)
+    _plot_split_markers(axes[0], x, _col(rows, "e4"), swa, alive, E4_LEGEND)
+    if np.any(~alive):
+        axes[0].plot(x[~alive], np.zeros(int(np.count_nonzero(~alive))), "x",
+                     color="C3", label="非 4/4")
+    for key, label, style in (
+        ("e3_700_720_740", "ē3（700/720/740）", "--"),
+        ("e2_700_740", "ē2（700/740）", "-."),
+    ):
+        y = _col(rows, key)
+        mask = np.isfinite(y)
+        if np.any(mask):
+            axes[0].plot(x[mask], y[mask], "o", linestyle=style, label=label)
+    best_iter = ""
+    best_e = float("nan")
+    for row in rows:
+        try:
+            value = float(row.get("best_e4", "nan"))
+        except (TypeError, ValueError):
+            continue
+        if value == value:
+            best_e = value
+            best_iter = row.get("best_iteration", "")
+    if best_e == best_e:
+        axes[0].axhline(best_e, color="C2", linewidth=0.8, label=f"best 第 {best_iter} 轮")
+        axes[0].axhline(0.98 * best_e, color="C2", linestyle=":", linewidth=0.8,
+                        label="0.98×best")
+    for key, label in (("rel_ip", "Ip"), ("rel_rmin", "Rmin"),
+                       ("rel_rmax", "Rmax"), ("rel_kappa", "κ")):
+        _plot_split_markers(axes[1], x, _col(rows, key), swa, alive, label, line=True)
+    if np.any(~alive):
+        axes[1].plot(x[~alive], np.zeros(int(np.count_nonzero(~alive))), "x", color="0.4")
+    _r16_e4(axes[0])
+    _r17_e4(axes[0])
+    _r13_channels(axes[1])
+    _r16_channels(axes[1])
+    _r17_channels(axes[1])
+
+
 def _val_error(path, rows, decay):
     fig, axes = plt.subplots(2, 1, figsize=(8.4, 6.2), sharex=True)
-    if rows:
-        x = _col(rows, "env_steps") / 1000.0
-        alive = _alive_mask(rows)
-        e4 = _col(rows, "e4")
-        axes[0].plot(x[alive], e4[alive], "o", label="ē4（4/4）")
-        if np.any(~alive):
-            axes[0].plot(x[~alive], np.zeros(np.count_nonzero(~alive)), "x",
-                         color="C3", label="非 4/4")
-        for key, label, style in (
-            ("e3_700_720_740", "ē3（700/720/740）", "--"),
-            ("e2_700_740", "ē2（700/740）", "-."),
-        ):
-            y = _col(rows, key)
-            mask = np.isfinite(y)
-            if np.any(mask):
-                axes[0].plot(x[mask], y[mask], "o", linestyle=style, label=label)
-        best_iter = ""
-        best_e = float("nan")
-        for row in rows:
-            try:
-                value = float(row.get("best_e4", "nan"))
-            except (TypeError, ValueError):
-                continue
-            if value == value:
-                best_e = value
-                best_iter = row.get("best_iteration", "")
-        if best_e == best_e:
-            axes[0].axhline(best_e, color="C2", linewidth=0.8, label=f"best 第 {best_iter} 轮")
-            axes[0].axhline(0.98 * best_e, color="C2", linestyle=":", linewidth=0.8,
-                            label="0.98×best")
-        for key, label in (("rel_ip", "Ip"), ("rel_rmin", "Rmin"),
-                           ("rel_rmax", "Rmax"), ("rel_kappa", "κ")):
-            y = _col(rows, key)
-            axes[1].plot(x[alive], y[alive], "o-", label=label)
-        if np.any(~alive):
-            axes[1].plot(x[~alive], np.zeros(np.count_nonzero(~alive)), "x", color="0.4")
-        _r16_e4(axes[0])
-        _r13_channels(axes[1])
-        _r16_channels(axes[1])
+    _draw_fast_eval(axes, rows)
     axes[0].axhline(0.035, color="0.35", linestyle="--", linewidth=0.8, label="0.035")
     axes[0].set_ylabel("ē4")
     axes[0].set_title("快验（起点起 200 步）")
@@ -421,6 +487,8 @@ def _val_error(path, rows, decay):
     axes[1].set_xlabel("环境步数（千步）")
     _marks(axes[0], decay)
     _marks(axes[1], decay)
+    _swa_mark(axes[0])
+    _swa_mark(axes[1])
     return _save(fig, path)
 
 
@@ -549,6 +617,35 @@ def _r16_e4(ax) -> None:
     mask = _alive_mask(rows) & np.isfinite(x) & np.isfinite(y)
     if np.any(mask):
         ax.plot(x[mask], y[mask], color="0.45", linewidth=0.9, label="r16 ē4")
+
+
+def _r17_e4(ax) -> None:
+    """r17 single-checkpoint ē4, thin gray. A missing file draws nothing."""
+    rows = _read(R17_VAL_HISTORY)
+    if not rows:
+        return
+    x = _col(rows, "env_steps") / 1000.0
+    y = _col(rows, "e4")
+    mask = _alive_mask(rows) & np.isfinite(x) & np.isfinite(y)
+    if np.any(mask):
+        ax.plot(x[mask], y[mask], color="0.62", linewidth=0.7, label="r17 ē4")
+
+
+def _r17_channels(ax) -> None:
+    """r17 four-channel relative errors on 4/4 rows, thin gray. Missing file draws nothing."""
+    rows = _read(R17_VAL_HISTORY)
+    if not rows:
+        return
+    x = _col(rows, "env_steps") / 1000.0
+    alive = _alive_mask(rows)
+    grays = ("0.72", "0.64", "0.56", "0.48")
+    for (key, label), color in zip(
+            (("rel_ip", "r17 Ip"), ("rel_rmin", "r17 Rmin"),
+             ("rel_rmax", "r17 Rmax"), ("rel_kappa", "r17 κ")), grays):
+        y = _col(rows, key)
+        mask = alive & np.isfinite(x) & np.isfinite(y)
+        if np.any(mask):
+            ax.plot(x[mask], y[mask], color=color, linewidth=0.7, label=label)
 
 
 def _r16_channels(ax) -> None:
