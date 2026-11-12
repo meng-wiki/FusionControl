@@ -1,7 +1,12 @@
-# 第 19 轮方案
+提交：0dde6ded4f96de46fe976dc550c86d572f9c6350
+分支：cursor/allstarts-20561-r19-impl
 
-从第 481 轮更新起，CAPS 平滑不再扰动 Ip、Rmin、Rmax 的积分观测。λ 和 σ 不动，快验仍评单个检查点。
+从第 481 轮更新起（环境步 ≥ 460800，常数 LR_DROP_STEP），CAPS 空间项仍对 28 列整块抽 σ=0.05 的噪声，再把策略观测第 25、26、27 列 z_Ip、z_Rmin、z_Rmax 乘 0。其余 25 列照旧，λ=2 不变。随机数消耗与 r17 相同。快验仍评原始检查点，不做 SWA。学习率日程不改。
 
-第 18 轮的平均没有压掉后期偏移，所以这一轮改的是偏移，不是方差。
+开训前预检（只读 r17 的 checkpoint_000095 / checkpoint_000103，第 480 与第 520 轮）：
+第 480 轮三路平顶积分门打开比例 ip=1.0000，rmin=1.0000，rmax=1.0000。不是都 < 0.2，按表开训。
+caps_z_sq、caps_err_sq、积分列份额只记录，不设门槛。
+预检结果：/home/nkuai/data/workarea/dina-20561-r19-results/precheck/caps_precheck.csv
+/home/nkuai/data/workarea/dina-20561-r19-results/precheck/caps_precheck.json
 
-开训前先看第 480 轮检查点上三路平顶积分门。三路打开比例都低于 0.2 就不开训。否则从第 17 轮代码、种子 0 从头训到第 625 轮。
+没有推 main，没有开 PR，没有合并 notify。
