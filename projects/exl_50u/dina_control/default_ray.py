@@ -2,6 +2,7 @@
 """Ray RLlib defaults for EXL-50U DINA plant control."""
 from __future__ import annotations
 
+import json
 import os
 import signal
 import socket
@@ -228,6 +229,50 @@ def drop_step(budget: int | None = None) -> int:
 def schedule_horizon(budget: int | None = None) -> int:
     """Last learning-rate step. It is B itself, not the 280_000 offset schedule."""
     return int(budget_steps() if budget is None else budget)
+
+
+# One training iteration collects this many environment steps. The paper
+# budget is an integer number of these iterations: 60 万 → 625, 120 万 → 1250.
+STEPS_PER_ITER = 960
+
+
+def iters_for_budget(budget: int | None = None) -> int:
+    """Training iterations implied by B. B must divide evenly by 960."""
+    b = schedule_horizon(budget)
+    if b % STEPS_PER_ITER != 0:
+        raise ValueError(
+            f"预算 B={b} 不能被 {STEPS_PER_ITER} 整除，得不到整数训练轮数")
+    return b // STEPS_PER_ITER
+
+
+def require_budget_iters(num_iters: int, budget: int | None = None,
+                         source: str = "训练轮数") -> int:
+    """Raise if ``num_iters`` is not B/960. A mismatch must not be ignored."""
+    expected = iters_for_budget(budget)
+    got = int(num_iters)
+    if got != expected:
+        b = schedule_horizon(budget)
+        raise ValueError(
+            f"{source} {got} 和预算 B={b} 对不上：B/{STEPS_PER_ITER} = {expected}。"
+            "轮数必须由预算推出，不能静默各写各的。")
+    return expected
+
+
+def budget_of_run(run_dir) -> int:
+    """Budget written into a run directory. Never reads ``DINA_BUDGET_STEPS``.
+
+    A run without ``lr_budget`` keeps the default 60 万, which is the r19 budget.
+    """
+    path = None if run_dir is None else Path(run_dir) / "run_meta.json"
+    if path is not None and path.is_file():
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            raw = (payload.get("lr_budget") or {}).get("B")
+            if raw not in (None, ""):
+                return int(raw)
+        except (OSError, ValueError, TypeError):
+            pass
+    return 60 * 10**4
 
 
 def lr_budget_record(budget: int | None = None) -> dict:

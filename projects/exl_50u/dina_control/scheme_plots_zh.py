@@ -11,6 +11,7 @@ errors are not ē4.
 """
 from __future__ import annotations
 
+import contextvars
 import csv
 import json
 import os
@@ -66,6 +67,18 @@ _RMAX_MISMATCH_MM = ((660, -203.0), (700, -143.0), (720, -110.0), (740, -110.0))
 _MARKS = ((200.0, "20 万"), (280.0, "28 万"))
 _CHANNELS = (("ip", "Ip"), ("rmin", "Rmin"), ("rmax", "Rmax"), ("kappa", "κ"))
 _PAIRS = ("CS", "PF1-2", "PF3-4", "PF5-6", "PF7-8", "PF9-10")
+# Set by plot_zh from the run's recorded budget. Unset means the default 60 万,
+# not whatever DINA_BUDGET_STEPS this process happens to have.
+_PLOT_BUDGET: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "dina_plot_budget", default=None)
+
+
+def _mark_budget() -> int:
+    from .default_ray import budget_of_run
+    value = _PLOT_BUDGET.get()
+    if value is None:
+        return budget_of_run(None)
+    return int(value)
 
 
 def _read(path: Path) -> list[dict]:
@@ -174,6 +187,15 @@ def plot_zh(run_dir) -> list[str]:
     rows = _read(run_dir / "diag.csv")
     if not rows:
         return []
+    from .default_ray import budget_of_run
+    token = _PLOT_BUDGET.set(budget_of_run(run_dir))
+    try:
+        return _plot_zh_body(run_dir, rows)
+    finally:
+        _PLOT_BUDGET.reset(token)
+
+
+def _plot_zh_body(run_dir: Path, rows: list[dict]) -> list[str]:
     out = run_dir / "figures_zh"
     _use_font(out)
     x = _steps(rows)
@@ -297,9 +319,10 @@ def _kl(path, x, rows, decay):
 def _drop_mark(ax) -> None:
     from .default_ray import drop_step
 
-    position = drop_step() / 1000.0
+    step = drop_step(_mark_budget())
+    position = step / 1000.0
     ax.axvline(position, color="0.15", linestyle="-", linewidth=0.9)
-    ax.text(position, 0.90, f"{drop_step() / 10_000:.2f} 万", transform=ax.get_xaxis_transform(),
+    ax.text(position, 0.90, f"{step / 10_000:.2f} 万", transform=ax.get_xaxis_transform(),
             ha="left", va="top", fontsize=7, color="0.15")
 
 
@@ -314,16 +337,17 @@ def _overlay_series(ax, rows, key, label, color="0.55") -> None:
 
 
 def _lr_r16(step: float) -> float:
-    """Frozen r16 curve: the same fractions of B, without the later drop."""
-    from .default_ray import decay_start_step, ramp1_steps_for, schedule_horizon
+    """Historical r16 learning-rate curve. Fixed at 26 万 / 12 万 / 60 万.
 
-    origin = float(decay_start_step())
+    It does not follow the current budget. r16 had no later drop to 3e-5.
+    """
+    origin = 260_000.0
     step = float(step)
     if step <= origin:
         return 3.0e-4
-    ramp = float(ramp1_steps_for())
+    ramp = 120_000.0
     ramp1_end = origin + ramp
-    budget = float(schedule_horizon())
+    budget = 600_000.0
     if step < ramp1_end:
         alpha = (step - origin) / ramp
         return 3.0e-4 + alpha * (1.0e-4 - 3.0e-4)
@@ -430,7 +454,7 @@ def _exempt_mark(ax) -> None:
     """Drop step: integral columns leave the CAPS spatial term."""
     from .default_ray import drop_step
 
-    position = drop_step() / 1000.0
+    position = drop_step(_mark_budget()) / 1000.0
     ax.axvline(position, color="0.15", linestyle="-", linewidth=0.9)
     ax.text(position, 0.90, "积分列退出 CAPS", transform=ax.get_xaxis_transform(),
             ha="left", va="top", fontsize=7, color="0.15")

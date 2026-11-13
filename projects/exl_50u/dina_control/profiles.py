@@ -156,9 +156,14 @@ def apply_profile(cfg, profile: str, *, num_plants: int | None = None):
             smooth["temporal_deadband"] = float(TEMPORAL_DEADBAND)
     cfg.trainer.checkpoint.checkpoint_frequency = int(spec["checkpoint_frequency"])
     cfg.trainer.checkpoint.num_to_keep = None
-    if spec["num_iters"]:
-        cfg.trainer.num_iters = int(spec["num_iters"])
-        cfg.trainer.run.stop_iters = int(spec["num_iters"])
+    if str(profile) == "full":
+        from .default_ray import iters_for_budget
+        n_iters = iters_for_budget()
+    else:
+        n_iters = int(spec["num_iters"]) if spec.get("num_iters") else 0
+    if n_iters:
+        cfg.trainer.num_iters = int(n_iters)
+        cfg.trainer.run.stop_iters = int(n_iters)
     cfg.profile_name = profile
     return cfg
 
@@ -521,6 +526,12 @@ def build_config(profile: str = "full", *, seed: int = 0, run_tag: str = "main",
     cli = dict(cli)
     cli["seed"] = int(seed)
     apply_cli(cfg, **{key: value for key, value in cli.items() if value is not None})
+    if str(profile) == "full":
+        from .default_ray import require_budget_iters
+        require_budget_iters(int(cfg.trainer.num_iters), source="训练轮数")
+        raw_iters = os.environ.get("DINA_NUM_ITERS", "").strip()
+        if raw_iters:
+            require_budget_iters(int(raw_iters), source="DINA_NUM_ITERS")
     if record:
         run_dir = assign_run_dir(cfg, int(seed), run_tag)
         write_run_meta(cfg, run_dir, int(seed), run_tag)

@@ -778,9 +778,9 @@ def _lr_notes(diag: list[dict], run_dir: Path | None) -> list[str]:
         lr = _mean(before[-20:], "lr")
         if lr == lr and abs(lr - LR_HOLD) > 1.5e-5:
             notes.append(f"D 之前学习率 {lr:.3e} 不是 3e-4")
-    from .default_ray import LR_MID, ramp1_steps_for
+    from .default_ray import LR_MID, budget_of_run, ramp1_steps_for
 
-    after = [row for row in diag if _num(row, "env_steps") >= origin + ramp1_steps_for()]
+    after = [row for row in diag if _num(row, "env_steps") >= origin + ramp1_steps_for(budget_of_run(run_dir))]
     if after:
         lr = _num(after[0], "lr")
         if lr == lr and abs(lr - LR_MID) > 2.0e-5:
@@ -1051,11 +1051,13 @@ def _classify_stop(root: Path, run_dir: Path | None, progress: Path | None) -> t
     if progress and _read_csv(progress):
         last = _read_csv(progress)[-1]
         iteration = str(last.get("training_iteration") or last.get("iterations_since_restore") or "")
-        if stop and stop.is_file() and iteration != "625":
+        from .default_ray import budget_of_run, iters_for_budget
+        planned = str(iters_for_budget(budget_of_run(run_dir)))
+        if stop and stop.is_file() and iteration != planned:
             rule = stop.read_text(encoding="utf-8").splitlines()[0] if stop.read_text(encoding="utf-8") else "STOP"
             return "早停", f"规则 {rule}，轮次 {iteration}"
-        if iteration == "625" and not (stop and stop.is_file()):
-            return "正常结束", "第 625 轮，没有 STOP"
+        if iteration == planned and not (stop and stop.is_file()):
+            return "正常结束", f"第 {planned} 轮，没有 STOP"
     if stop and stop.is_file():
         rule = stop.read_text(encoding="utf-8").splitlines()[0]
         return "早停", f"规则 {rule}"
@@ -1441,9 +1443,9 @@ def _round17(snap: dict, run_dir: Path | None) -> str:
     rows = snap.get("diag_rows") or []
     last = rows[-1] if rows else {}
     steps = _num(last, "env_steps") if last else float("nan")
-    from .default_ray import drop_step
+    from .default_ray import budget_of_run, drop_step
 
-    landed = drop_step()
+    landed = drop_step(budget_of_run(run_dir))
     if steps == steps and steps >= landed:
         lr = _num(last, "lr")
         if lr == lr and abs(lr - LR_DROP_VALUE) > 1e-8:
@@ -1527,9 +1529,9 @@ def _round19(snap: dict, run_dir: Path | None) -> str:
     rows = snap.get("diag_rows") or []
     last = rows[-1] if rows else {}
     steps = _num(last, "env_steps") if last else float("nan")
-    from .default_ray import drop_step
+    from .default_ray import budget_of_run, drop_step
 
-    landed = drop_step()
+    landed = drop_step(budget_of_run(run_dir))
     if steps == steps and steps >= landed:
         lr = _num(last, "lr")
         if lr == lr and abs(lr - LR_DROP_VALUE) > 1e-8:
@@ -1592,10 +1594,10 @@ def _round12(snap: dict, run_dir: Path | None) -> str:
     ramp = _ramp_deaths(_fast_rows(run_dir))
     if ramp:
         notes.append("起点 660 或 720 死在爬升段：" + "；".join(ramp))
-    from .default_ray import decay_start_step
+    from .default_ray import budget_of_run, decay_start_step
 
     origin = _decay_start(run_dir)
-    expected = decay_start_step()
+    expected = decay_start_step(budget_of_run(run_dir))
     if origin == origin and abs(origin - expected) > 1.0:
         notes.append(f"学习率 D 不是 {expected:.0f}，而是 {origin:.0f}")
     if not notes:

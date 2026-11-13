@@ -1,4 +1,5 @@
 """Learning rate is a proportion of budget B. B = 600_000 matches r19 at every step."""
+import json
 import os
 import tempfile
 import unittest
@@ -6,9 +7,11 @@ from pathlib import Path
 
 from projects.exl_50u.dina_control.curriculum import SCHEDULE_END_STEPS
 from projects.exl_50u.dina_control.default_ray import (
+    budget_of_run,
     budget_steps,
     decay_start_step,
     drop_step,
+    iters_for_budget,
     lr_budget_record,
     lr_for_step,
     ramp1_steps_for,
@@ -117,10 +120,140 @@ class TestBudgetProportions(unittest.TestCase):
     def test_schedule_sources_do_not_keep_absolute_breakpoints(self):
         root = Path(__file__).resolve().parents[4] / "projects" / "exl_50u" / "dina_control"
         for name in ("default_ray.py", "profiles.py", "train_callback.py",
-                     "supervise_20561.py", "scheme_plots_zh.py"):
+                     "supervise_20561.py"):
             text = (root / name).read_text(encoding="utf-8")
             for token in ("460800", "460_800", "600000", "600_000"):
                 self.assertNotIn(token, text, f"{name} still contains {token}")
+
+
+class TestBudgetItersAndReaders(unittest.TestCase):
+    def test_iterations_come_from_the_budget_and_a_mismatch_raises(self):
+        self.assertEqual(iters_for_budget(600_000), 625)
+        self.assertEqual(iters_for_budget(1_200_000), 1250)
+        with self.assertRaises(ValueError):
+            iters_for_budget(600_001)
+        from projects.exl_50u.dina_control.profiles import build_config
+
+        saved = {key: os.environ.get(key) for key in (
+            "DINA_BUDGET_STEPS", "DINA_NUM_ITERS", "DINA_RESULTS_DIR", "DINA_TRAIN_BATCH",
+        )}
+        try:
+            os.environ.pop("DINA_BUDGET_STEPS", None)
+            os.environ.pop("DINA_NUM_ITERS", None)
+            os.environ["DINA_TRAIN_BATCH"] = "960"
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["DINA_RESULTS_DIR"] = tmp
+                cfg = build_config(profile="full", seed=0, run_tag="b600",
+                                   start_plants=False, record=True)
+                self.assertEqual(int(cfg.trainer.num_iters), 625)
+            os.environ["DINA_BUDGET_STEPS"] = "1200000"
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["DINA_RESULTS_DIR"] = tmp
+                cfg = build_config(profile="full", seed=0, run_tag="b1200",
+                                   start_plants=False, record=True)
+                self.assertEqual(int(cfg.trainer.num_iters), 1250)
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["DINA_RESULTS_DIR"] = tmp
+                with self.assertRaises(ValueError):
+                    build_config(profile="full", seed=0, run_tag="mismatch",
+                                 start_plants=False, record=False, num_iters=625)
+            os.environ.pop("DINA_BUDGET_STEPS", None)
+            os.environ["DINA_NUM_ITERS"] = "1250"
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["DINA_RESULTS_DIR"] = tmp
+                with self.assertRaises(ValueError):
+                    build_config(profile="full", seed=0, run_tag="envmismatch",
+                                 start_plants=False, record=False)
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+    def test_supervisor_reads_the_recorded_budget_not_the_environment(self):
+        from projects.exl_50u.dina_control.supervise_20561 import _classify_stop, _round12, _round19
+
+        saved = os.environ.get("DINA_BUDGET_STEPS")
+        os.environ["DINA_BUDGET_STEPS"] = "600000"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                run = Path(tmp)
+                (run / "run_meta.json").write_text(json.dumps({
+                    "lr_budget": {"B": 1_200_000},
+                }), encoding="utf-8")
+                (run / "schedule.json").write_text(
+                    json.dumps({"lr_decay_start": 520_000}), encoding="utf-8")
+                self.assertEqual(budget_of_run(run), 1_200_000)
+                self.assertEqual(drop_step(budget_of_run(run)), 921_600)
+                self.assertNotIn("不是", _round12({}, run))
+                (run / "schedule.json").write_text(
+                    json.dumps({"lr_decay_start": 260_000}), encoding="utf-8")
+                self.assertIn("不是 520000", _round12({}, run))
+                early = _round19({
+                    "diag_rows": [{"env_steps": "500000", "lr": "2.3e-4",
+                                   "vf_loss": "1", "fail_rate": "0.1"}],
+                }, run)
+                self.assertNotIn("应为 3e-5", early)
+                late = _round19({
+                    "diag_rows": [{"env_steps": "921600", "lr": "1e-4",
+                                   "vf_loss": "1", "fail_rate": "0.1"}],
+                }, run)
+                self.assertIn("921600 步后应为 3e-5", late)
+                progress = run / "progress.csv"
+                progress.write_text("training_iteration\n1250\n", encoding="utf-8")
+                kind, detail = _classify_stop(run, run, progress)
+                self.assertEqual(kind, "正常结束")
+                self.assertIn("1250", detail)
+                (run / "run_meta.json").unlink()
+                kind, _detail = _classify_stop(run, run, progress)
+                self.assertEqual(kind, "进程退出")
+                progress.write_text("training_iteration\n625\n", encoding="utf-8")
+                kind, detail = _classify_stop(run, run, progress)
+                self.assertEqual(kind, "正常结束")
+                self.assertIn("625", detail)
+        finally:
+            if saved is None:
+                os.environ.pop("DINA_BUDGET_STEPS", None)
+            else:
+                os.environ["DINA_BUDGET_STEPS"] = saved
+
+    def test_r16_reference_stays_put_when_the_budget_changes(self):
+        from projects.exl_50u.dina_control import scheme_plots_zh as plots
+
+        saved = os.environ.get("DINA_BUDGET_STEPS")
+        os.environ["DINA_BUDGET_STEPS"] = "1200000"
+        try:
+            self.assertAlmostEqual(plots._lr_r16(260_000), 3.0e-4)
+            self.assertAlmostEqual(plots._lr_r16(320_000), 2.0e-4)
+            self.assertAlmostEqual(plots._lr_r16(380_000), 1.0e-4)
+            self.assertAlmostEqual(plots._lr_r16(600_000), 3.0e-5)
+            self.assertNotAlmostEqual(plots._lr_r16(520_000), 3.0e-4, places=4)
+            with tempfile.TemporaryDirectory() as tmp:
+                run = Path(tmp)
+                (run / "run_meta.json").write_text(json.dumps({
+                    "lr_budget": {"B": 1_200_000},
+                }), encoding="utf-8")
+                token = plots._PLOT_BUDGET.set(budget_of_run(run))
+                try:
+                    import matplotlib.pyplot as plt
+                    _fig, ax = plt.subplots()
+                    plots._drop_mark(ax)
+                    labels = [text.get_text() for text in ax.texts]
+                    plt.close(_fig)
+                finally:
+                    plots._PLOT_BUDGET.reset(token)
+                self.assertIn("92.16 万", labels)
+                _fig, ax = plt.subplots()
+                plots._drop_mark(ax)
+                fallback = [text.get_text() for text in ax.texts]
+                plt.close(_fig)
+                self.assertIn("46.08 万", fallback)
+        finally:
+            if saved is None:
+                os.environ.pop("DINA_BUDGET_STEPS", None)
+            else:
+                os.environ["DINA_BUDGET_STEPS"] = saved
 
 
 if __name__ == "__main__":
