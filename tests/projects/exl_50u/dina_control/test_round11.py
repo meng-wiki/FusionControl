@@ -152,13 +152,13 @@ class TestRound11Schedule(unittest.TestCase):
                         os.environ[key] = value
             meta = json.loads((Path(cfg.run_dir) / "run_meta.json").read_text(encoding="utf-8"))
             self.assertEqual(meta["train_shots"], [14488, 14793, 14794])
-            self.assertEqual(meta["starts"], [660, 700, 720, 740])
+            self.assertEqual(meta["starts"], [660, 680, 700, 720, 740])
             self.assertEqual(meta["schedule"]["end_steps"], 280000)
             self.assertEqual(meta["schedule"]["offset_amp"], [0.25, 0.40])
             self.assertEqual(meta["schedule"]["terminal_penalty"], [-600.0, -3000.0])
             self.assertEqual(meta["bias_coeff"], [2.0, 4.0, 4.0])
             self.assertEqual(meta["start_weights"], {
-                "660": 0.25, "700": 0.25, "720": 0.25, "740": 0.25,
+                "660": 0.2, "680": 0.2, "700": 0.2, "720": 0.2, "740": 0.2,
             })
             self.assertEqual(meta["train_horizon_steps"], 200)
             self.assertEqual(meta["fast_horizon_steps"], 200)
@@ -188,7 +188,7 @@ class TestRound11Schedule(unittest.TestCase):
                     "lr_decay_start": "", "bias_m_abs_kappa": 0.4, "bias_m_abs_rmax": 0.5,
                 })
             written = plot_zh(run)
-            self.assertEqual(len(written), 10)
+            self.assertEqual(len(written), 11)
             for path in written:
                 self.assertTrue(Path(path).is_file())
                 self.assertGreater(Path(path).stat().st_size, 1000)

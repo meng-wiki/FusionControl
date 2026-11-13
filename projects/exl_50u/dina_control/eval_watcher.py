@@ -1,9 +1,9 @@
 """Fast validation while training, then the confirmation that picks best.
 
 Training saves a checkpoint every 5 iterations. This watcher evaluates the
-latest multiple of 20, four noisy 14795 table episodes in parallel. E1 and E3
+latest multiple of 20, five noisy 14795 table episodes in parallel. E1 and E3
 write ``run_dir/STOP``. The training callback already stops when that file
-appears. After ``TRAIN_DONE``, ``--confirm`` runs the 12-episode check and
+appears. After ``TRAIN_DONE``, ``--confirm`` runs the 14-episode check and
 copies the selected checkpoint to ``best/``.
 """
 from __future__ import annotations
@@ -60,7 +60,7 @@ def disruption_count(rows) -> int:
     return count
 
 
-def apply_fast_eval(state, *, env_steps, iteration, e4, n_alive, n_total=4,
+def apply_fast_eval(state, *, env_steps, iteration, e4, n_alive, n_total=5,
                     n_disrupt: int = 0, ext=None, **diagnostics):
     """Update E1/E3 from the 200-step fast eval.
 
@@ -76,7 +76,7 @@ def apply_fast_eval(state, *, env_steps, iteration, e4, n_alive, n_total=4,
 HISTORY_FIELDS = (
     "checkpoint", "iteration", "env_steps", "e4",
     "e3_700_720_740", "e2_700_740",
-    "e_bar_660", "e_bar_700", "e_bar_720", "e_bar_740",
+    "e_bar_660", "e_bar_680", "e_bar_700", "e_bar_720", "e_bar_740",
     "rel_ip", "rel_rmin", "rel_rmax", "rel_kappa",
     "n_alive", "n_total", "p_dv", "e1_streak", "e3_streak",
     "best_e4", "best_iteration", "rule",
@@ -657,7 +657,7 @@ class Watcher:
                 "env_steps": float(item["env_steps"]) if _finite(item.get("env_steps")) else 0,
                 "e4": float(item["e4"]) if _finite(item.get("e4")) else float("nan"),
                 "n_alive": int(float(item["n_alive"])) if _finite(item.get("n_alive")) else 0,
-                "n_total": int(float(item["n_total"])) if _finite(item.get("n_total")) else 4,
+                "n_total": int(float(item["n_total"])) if _finite(item.get("n_total")) else 5,
                 "p_dv": float(item["p_dv"]) if _finite(item.get("p_dv")) else float("nan"),
             })
         candidates = select_candidates(rows, catalog)

@@ -172,7 +172,7 @@ def _obs_blocks_from_env():
 
 
 def _start_ms_from_env():
-    raw = os.environ.get("DINA_START_MS", "660,700,720,740").strip()
+    raw = os.environ.get("DINA_START_MS", "660,680,700,720,740").strip()
     return [int(part) for part in raw.split(",") if part.strip()]
 
 

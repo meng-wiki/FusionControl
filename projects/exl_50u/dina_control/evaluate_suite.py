@@ -32,13 +32,14 @@ GRID_SHAPES = ((0.28, 1.22, 1.55), (0.30, 1.27, 1.70), (0.31, 1.31, 1.85))
 NOISY_SEEDS = (1, 2)
 TRANSITION_WINDOW_MS = (780.0, 840.0)
 # Fast eval, confirmation and the 20561 test. Every episode is noisy.
-FAST_STARTS = ((660, 101), (700, 102), (720, 103), (740, 104))
+FAST_STARTS = ((660, 101), (680, 105), (700, 102), (720, 103), (740, 104))
 # Fast eval, the training-shot control and confirmation stop 200 ms after the start.
 FAST_HORIZON_STEPS = 200
 EXT_CUTOFF_MS = 1200.0
 # Training-shot control. Not an E1/E3 input. One row per start, mixed shots.
 TRAIN_CONTROL = (
     (14488, 660, 101),
+    (14793, 680, 105),
     (14793, 700, 102),
     (14794, 720, 103),
     (14488, 740, 104),
@@ -47,6 +48,7 @@ CONFIRM_TABLE = (
     (660, 201), (700, 202), (720, 203), (740, 204),
     (660, 205), (700, 206), (720, 207), (740, 208),
     (700, 209),
+    (680, 213), (680, 214),
 )
 CONFIRM_RANDOM = (
     (450.0, (0.30, 1.27, 1.70), 660, 210),
@@ -127,7 +129,7 @@ def fast_eval_specs(shot: int = EVAL_SHOT) -> list[dict]:
 
 
 def train_control_specs() -> list[dict]:
-    """Four noisy table episodes on the training shots. Not an early-stop input."""
+    """Five noisy table episodes on the training shots. Not an early-stop input."""
     return [_fast_window(shot, start, seed) for shot, start, seed in TRAIN_CONTROL]
 
 
@@ -142,7 +144,7 @@ def confirm_specs(shot: int = EVAL_SHOT) -> list[dict]:
 
 
 def fast_eval_ext_specs(shot: int = EVAL_SHOT) -> list[dict]:
-    """Same four starts and seeds as the fast eval, rolled to 1200 ms. Diagnostic only."""
+    """Same five starts and seeds as the fast eval, rolled to 1200 ms. Diagnostic only."""
     return [
         _windowed_table(
             shot, start, seed, "table",

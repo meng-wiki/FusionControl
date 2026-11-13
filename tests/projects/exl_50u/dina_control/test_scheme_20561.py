@@ -73,15 +73,15 @@ class TestSchemeNumbers(unittest.TestCase):
         self.assertEqual(checkpoint_name(217, 5, True), "checkpoint_000043")
 
     def test_early_stop_rules(self):
-        state = note_fast_eval(None, env_steps=19200, iteration=20, e4=0.02, n_alive=4)
+        state = note_fast_eval(None, env_steps=19200, iteration=20, e4=0.02, n_alive=4, n_total=4)
         self.assertEqual(state["rule"], "")
         self.assertAlmostEqual(state["best_e4"], 0.02)
         for iteration in range(220, 340, 20):
             state = note_fast_eval(
-                state, env_steps=iteration * 960, iteration=iteration, e4=0.02, n_alive=4)
+                state, env_steps=iteration * 960, iteration=iteration, e4=0.02, n_alive=4, n_total=4)
         self.assertEqual(state["rule"], "E1")
-        broken = note_fast_eval(None, env_steps=200000, iteration=220, e4=0.05, n_alive=2)
-        broken = note_fast_eval(broken, env_steps=220000, iteration=240, e4=0.05, n_alive=1)
+        broken = note_fast_eval(None, env_steps=200000, iteration=220, e4=0.05, n_alive=2, n_total=4)
+        broken = note_fast_eval(broken, env_steps=220000, iteration=240, e4=0.05, n_alive=1, n_total=4)
         self.assertEqual(broken["rule"], "E3")
 
     def test_candidate_cap_and_tie(self):
@@ -716,7 +716,7 @@ class TestRound8(unittest.TestCase):
             horizon = horizon_for(level, start_ms=start)
             return max(1, min(horizon, 1200 - start))
 
-        self.assertEqual(STARTS, (660, 700, 720, 740))
+        self.assertEqual(STARTS, (660, 680, 700, 720, 740))
         self.assertEqual(length(0.0), 200)
         self.assertEqual(length(0.5), 500)
         self.assertEqual(length(0.75), 500)
@@ -778,10 +778,10 @@ class TestRound8(unittest.TestCase):
             TEST_20561_STEPS, VAL_SUITE, test_20561_specs,
         )
 
-        self.assertEqual(FAST_STARTS, ((660, 101), (700, 102), (720, 103), (740, 104)))
+        self.assertEqual(FAST_STARTS, ((660, 101), (680, 105), (700, 102), (720, 103), (740, 104)))
         self.assertEqual([start for start, _seed in CONFIRM_TABLE],
-                         [660, 700, 720, 740, 660, 700, 720, 740, 700])
-        self.assertEqual([seed for _start, seed in CONFIRM_TABLE], list(range(201, 210)))
+                         [660, 700, 720, 740, 660, 700, 720, 740, 700, 680, 680])
+        self.assertEqual([seed for _start, seed in CONFIRM_TABLE], list(range(201, 210)) + [213, 214])
         self.assertEqual([item[2] for item in CONFIRM_RANDOM], [660, 720, 700])
         two_phase = [spec for spec in VAL_SUITE if spec["target_mode"] != "table"]
         self.assertTrue(two_phase)

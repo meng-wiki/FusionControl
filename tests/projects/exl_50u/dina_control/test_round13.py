@@ -23,7 +23,7 @@ R12_HISTORY = Path(
     "/home/nkuai/data/workarea/dina-20561-r12-results/DINA_RAY/"
     "p20561r12_s0_df352d4f/eval_node/val_history.csv"
 )
-ENDS = {660: 860, 700: 900, 720: 920, 740: 940}
+ENDS = {660: 860, 680: 880, 700: 900, 720: 920, 740: 940}
 # r12 fast-eval death times. None means that start reached 1200 ms.
 DEATHS_220 = {660: None, 700: 1194.0, 720: None, 740: 1197.0}
 DEATHS_240 = {660: 1155.0, 700: 1172.0, 720: 1180.0, 740: 1179.0}
@@ -62,7 +62,7 @@ def _cfg(**extra):
         "target_mode": "table",
         "curriculum_mode": "linear_steps",
         "curriculum_level": 0.0,
-        "start_ms_choices": [660, 700, 720, 740],
+        "start_ms_choices": [660, 680, 700, 720, 740],
         "physics_dr": {"enabled": False},
         "action_bias": {"enabled": True, "map": "fixed_slope", "missing": "error"},
         "pf34_enabled": True,
@@ -88,7 +88,7 @@ def _alive_at_horizon(death, start: int) -> bool:
 
 
 def _n_alive(deaths: dict) -> int:
-    return sum(1 for start in ENDS if _alive_at_horizon(deaths[start], start))
+    return sum(1 for start, death in deaths.items() if _alive_at_horizon(death, start))
 
 
 def _rows(path: Path) -> list[dict]:
@@ -99,6 +99,8 @@ def _rows(path: Path) -> list[dict]:
 def _recount(row: dict) -> int:
     alive = 0
     for start, end in ENDS.items():
+        if f"n_fail_{start}" not in row and f"fail_ms_{start}" not in row:
+            continue
         try:
             failed = float(row.get(f"n_fail_{start}") or 0)
         except (TypeError, ValueError):
@@ -118,7 +120,7 @@ def _recount(row: dict) -> int:
 class TestRound13(unittest.TestCase):
     def test_training_resets_are_200_steps(self):
         self.assertEqual(TRAIN_HORIZON_STEPS, 200)
-        self.assertEqual(START_WEIGHTS, {660: 0.25, 700: 0.25, 720: 0.25, 740: 0.25})
+        self.assertEqual(START_WEIGHTS, {660: 0.20, 680: 0.20, 700: 0.20, 720: 0.20, 740: 0.20})
         sim = DinaSimulator("draw", _cfg())
         shots, starts = [], []
         for _ in range(20_000):
@@ -151,18 +153,18 @@ class TestRound13(unittest.TestCase):
     def test_fast_and_ext_specs(self):
         self.assertEqual(FAST_HORIZON_STEPS, 200)
         specs = fast_eval_specs()
-        self.assertEqual([spec["max_steps"] for spec in specs], [200, 200, 200, 200])
-        self.assertEqual([spec["cutoff_ms"] for spec in specs], [860.0, 900.0, 920.0, 940.0])
+        self.assertEqual([spec["max_steps"] for spec in specs], [200, 200, 200, 200, 200])
+        self.assertEqual([spec["cutoff_ms"] for spec in specs], [860.0, 880.0, 900.0, 920.0, 940.0])
         control = train_control_specs()
-        self.assertEqual([spec["max_steps"] for spec in control], [200, 200, 200, 200])
-        self.assertEqual([spec["cutoff_ms"] for spec in control], [860.0, 900.0, 920.0, 940.0])
+        self.assertEqual([spec["max_steps"] for spec in control], [200, 200, 200, 200, 200])
+        self.assertEqual([spec["cutoff_ms"] for spec in control], [860.0, 880.0, 900.0, 920.0, 940.0])
         confirmed = confirm_specs()
-        self.assertEqual(len(confirmed), 12)
+        self.assertEqual(len(confirmed), 14)
         self.assertTrue(all(spec["max_steps"] == 200 for spec in confirmed))
         self.assertTrue(all(
             spec["cutoff_ms"] == float(spec["start_ms"]) + 200 for spec in confirmed))
         ext = fast_eval_ext_specs()
-        self.assertEqual([spec["max_steps"] for spec in ext], [540, 500, 480, 460])
+        self.assertEqual([spec["max_steps"] for spec in ext], [540, 520, 500, 480, 460])
         self.assertTrue(all(spec["cutoff_ms"] == 1200.0 for spec in ext))
         self.assertEqual(
             [(spec["start_ms"], spec["eval_seeds"][0]) for spec in ext],
@@ -178,22 +180,22 @@ class TestRound13(unittest.TestCase):
         self.assertEqual(_n_alive(DEATHS_220), 4)
         self.assertEqual(_n_alive(DEATHS_240), 4)
         state = note_fast_eval(
-            None, env_steps=211_200, iteration=220, e4=0.05715, n_alive=4)
+            None, env_steps=211_200, iteration=220, e4=0.05715, n_alive=4, n_total=4)
         state = note_fast_eval(
-            state, env_steps=230_400, iteration=240, e4=0.06, n_alive=4)
+            state, env_steps=230_400, iteration=240, e4=0.06, n_alive=4, n_total=4)
         self.assertEqual(state["e3_streak"], 0)
         self.assertEqual(state["best_e4"], 0.05715)
         untouched = apply_fast_eval(
-            None, env_steps=211_200, iteration=220, e4=0.05715, n_alive=4,
+            None, env_steps=211_200, iteration=220, e4=0.05715, n_alive=4, n_total=4,
             ext={"n_alive": 0, "e4": 0.2, "e3_streak": 9, "rule": "E3"})
         self.assertEqual(untouched["e1_streak"], 0)
         self.assertEqual(untouched["e3_streak"], 0)
         self.assertEqual(untouched["best_e4"], 0.05715)
         again = apply_fast_eval(
-            untouched, env_steps=230_400, iteration=240, e4=0.06, n_alive=4,
+            untouched, env_steps=230_400, iteration=240, e4=0.06, n_alive=4, n_total=4,
             ext={"n_alive": 0, "e4": 0.9})
         direct = note_fast_eval(
-            untouched, env_steps=230_400, iteration=240, e4=0.06, n_alive=4)
+            untouched, env_steps=230_400, iteration=240, e4=0.06, n_alive=4, n_total=4)
         self.assertEqual(again["e1_streak"], direct["e1_streak"])
         self.assertEqual(again["e3_streak"], direct["e3_streak"])
         self.assertEqual(again["best_e4"], direct["best_e4"])

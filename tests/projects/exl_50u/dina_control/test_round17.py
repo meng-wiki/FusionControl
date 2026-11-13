@@ -206,7 +206,18 @@ class TestRound17(unittest.TestCase):
         new_rule = dict(current["lr_rule"])
         self.assertEqual(new_rule.pop("drop_step"), 460800)
         self.assertEqual(new_rule, old_rule)
-        self.assertEqual(_canon(current), _canon(previous))
+        self.assertEqual(current["starts"], [660, 680, 700, 720, 740])
+        self.assertEqual(
+            {int(key): float(value) for key, value in current["start_weights"].items()},
+            {660: 0.2, 680: 0.2, 700: 0.2, 720: 0.2, 740: 0.2},
+        )
+        current_cmp = dict(current)
+        previous_cmp = dict(previous)
+        current_cmp.pop("starts", None)
+        current_cmp.pop("start_weights", None)
+        previous_cmp.pop("starts", None)
+        previous_cmp.pop("start_weights", None)
+        self.assertEqual(_canon(current_cmp), _canon(previous_cmp))
 
     def test_round17_watch_records_lr_and_does_not_stop(self):
         import tempfile

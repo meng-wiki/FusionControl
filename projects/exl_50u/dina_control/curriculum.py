@@ -35,14 +35,14 @@ def horizon_for(level: float, base: int = 200, full: int = 540,
     return int(base) if float(level) < 0.75 else int(full)
 
 
-# Training draws these four starts. The retained level table below still
+# Training draws these five starts. The retained level table below still
 # describes the single 700 ms start used by older checkpoints. Training no
 # longer calls that table.
-ALL_STARTS = (660, 700, 720, 740)
+ALL_STARTS = (660, 680, 700, 720, 740)
 # Equal weight on each start. Fast eval and confirmation stay uniform.
-START_WEIGHTS = {660: 0.25, 700: 0.25, 720: 0.25, 740: 0.25}
-# Every linear-schedule training episode. The four starts therefore end at
-# 860 / 900 / 920 / 940 ms. Evaluation does not use this.
+START_WEIGHTS = {660: 0.20, 680: 0.20, 700: 0.20, 720: 0.20, 740: 0.20}
+# Every linear-schedule training episode. The five starts therefore end at
+# 860 / 880 / 900 / 920 / 940 ms. Evaluation does not use this.
 TRAIN_HORIZON_STEPS = 200
 LEVEL_STARTS = (700,)
 # Linear schedule. Only the offset scale and the terminal penalty move.

@@ -41,7 +41,7 @@ def _cfg(**extra):
         "target_mode": "table",
         "curriculum_mode": "linear_steps",
         "curriculum_level": 0.0,
-        "start_ms_choices": [660, 700, 720, 740],
+        "start_ms_choices": [660, 680, 700, 720, 740],
         "physics_dr": {"enabled": False},
         "action_bias": {"enabled": True, "map": "fixed_slope", "missing": "error"},
         "pf34_enabled": True,
@@ -60,7 +60,7 @@ def _rows(path: Path) -> list[dict]:
 
 class TestRound12(unittest.TestCase):
     def test_training_start_weights(self):
-        self.assertEqual(START_WEIGHTS, {660: 0.25, 700: 0.25, 720: 0.25, 740: 0.25})
+        self.assertEqual(START_WEIGHTS, {660: 0.20, 680: 0.20, 700: 0.20, 720: 0.20, 740: 0.20})
         narrowed = start_weights_for([660, 700])
         self.assertAlmostEqual(float(narrowed[0]), 0.5)
         self.assertAlmostEqual(float(narrowed[1]), 0.5)

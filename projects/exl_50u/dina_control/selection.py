@@ -39,12 +39,13 @@ def _finite(value) -> bool:
 
 
 def note_fast_eval(state: dict | None, *, env_steps: int, iteration: int,
-                   e4, n_alive: int, n_total: int = 4, n_disrupt: int = 0) -> dict:
-    """Update the E1/E3 counters. Only a 4/4 fast eval can lower ``best_e4``.
+                   e4, n_alive: int, n_total: int = 5, n_disrupt: int = 0) -> dict:
+    """Update the E1/E3 counters. Only a complete fast eval can lower ``best_e4``.
 
-    E1 is the 2% rule on a 4/4 ē4. E3 counts episodes that missed the end for
-    a reason other than disruption. A disruption does not add to that count,
-    does not by itself write STOP, and does not stop training.
+    The default width is 5. E1 is the 2% rule on a complete ē4. E3 counts
+    episodes that missed the end for a reason other than disruption. A
+    disruption does not add to that count, does not by itself write STOP,
+    and does not stop training.
     """
     out = dict(state or empty_fast_state())
     for key, value in empty_fast_state().items():
@@ -93,15 +94,16 @@ def _row_pdv(row: dict):
 def select_candidates(rows: list[dict], catalog: dict | None = None) -> list[dict]:
     """Top fast-eval checkpoints plus ±5/±10 iteration neighbors, at most 8.
 
-    A core slot wants 4/4 survival and mean ``P_ΔV`` ≤ 2. If fewer than four
-    checkpoints pass, the rest fill by alive count (more first), then ``P_ΔV``,
-    then ē4. Neighbors are looked up in ``catalog`` (iteration -> checkpoint path).
+    A core slot wants every episode alive and mean ``P_ΔV`` ≤ 2. A missing
+    ``n_total`` counts as 5. If fewer than four checkpoints pass, the rest
+    fill by alive count (more first), then ``P_ΔV``, then ē4. Neighbors are
+    looked up in ``catalog`` (iteration -> checkpoint path).
     """
     catalog = {int(key): value for key, value in dict(catalog or {}).items()}
     usable = [dict(row) for row in rows if row.get("checkpoint")]
     qualified = [
         row for row in usable
-        if int(row.get("n_alive") or 0) == int(row.get("n_total") or 4)
+        if int(row.get("n_alive") or 0) == int(row.get("n_total") or 5)
         and _row_pdv(row) <= PDV_GATE
         and _finite(_row_e4(row))
     ]
@@ -151,7 +153,7 @@ def select_candidates(rows: list[dict], catalog: dict | None = None) -> list[dic
                 "e4": float("nan"),
                 "p_dv": float("nan"),
                 "n_alive": 0,
-                "n_total": 4,
+                "n_total": 5,
                 "env_steps": "",
             }, "neighbor")
     return chosen

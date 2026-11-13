@@ -86,7 +86,7 @@ class TestDinaRayConfig(unittest.TestCase):
         self.assertTrue(cfg.simulator.action_bias["enabled"])
         self.assertEqual(cfg.simulator.eval_mode, "offline")
         env_config = cfg.trainer.evaluation.evaluation_config["env_config"]
-        self.assertEqual(env_config["max_steps"], 500)
+        self.assertEqual(env_config["max_steps"], 200)
         self.assertEqual(env_config["start_ms_override"], 700)
         self.assertEqual(env_config["observation_dim"], OBS_V7_TOTAL)
         self.assertTrue(cfg.simulator.apply_obs_noise)
