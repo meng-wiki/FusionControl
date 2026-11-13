@@ -220,6 +220,11 @@ def run_validation_episode(port: int, action_fn, max_steps: int = 200,
                     z_end = [
                         float(z_state[0]), float(z_state[1]), float(z_state[2]), float("nan"),
                     ]
+            if isinstance(info, dict) and "z_kappa" in info:
+                try:
+                    z_end[3] = float(info["z_kappa"])
+                except (TypeError, ValueError):
+                    pass
             if isinstance(info, dict):
                 try:
                     gate = float(info.get("bias_gate"))

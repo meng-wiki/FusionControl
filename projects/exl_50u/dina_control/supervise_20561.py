@@ -15,12 +15,12 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r19-results")
+ROOT_DEFAULT = Path("/home/nkuai/data/workarea/dina-20561-r20-results")
 NOTIFY_REPO = Path("/home/nkuai/data/workarea/fc-notify-20561")
 NOTIFY_REMOTE = "git@github.com:meng-wiki/FusionControl.git"
-TRAIN_SESSION = "dina-20561-r19-train"
-EVAL_SESSION = "dina-20561-r19-eval"
-RUN_TAG = "p20561r19"
+TRAIN_SESSION = "dina-20561-r20-train"
+EVAL_SESSION = "dina-20561-r20-eval"
+RUN_TAG = "p20561r20"
 # Section 9 of the round-11 plan. These are read-only notes, not stop rules.
 FAIL_JUMP = 0.20
 COIL_LIMIT = 0.10
@@ -184,7 +184,7 @@ def send_mail(kind: str, body: str, state: dict, state_path: Path) -> None:
     note.parent.mkdir(parents=True, exist_ok=True)
     note.write_text(body.rstrip() + "\n", encoding="utf-8")
     subprocess.check_call(["git", "add", "notify/latest.md"], cwd=NOTIFY_REPO)
-    title = f"20561 方案第 19 轮：{kind}"
+    title = f"20561 方案第 20 轮：{kind}"
     first = next((line.strip() for line in body.splitlines() if line.strip()), kind)
     subprocess.check_call(
         ["git", "-c", "user.name=Cursor Agent", "-c", "user.email=cursoragent@cursor.com",
@@ -1499,11 +1499,11 @@ def _round17(snap: dict, run_dir: Path | None) -> str:
 
 
 def _round19(snap: dict, run_dir: Path | None) -> str:
-    """Round-19 watch lines. Alerts only; they do not write STOP.
+    """Round-20 watch lines. Alerts only; they do not write STOP.
 
-    From step 460,800 the learning rate is 3e-5 and the CAPS spatial term
-    stops perturbing the integral columns. A 1200 ms death is recorded and
-    does not stop training. E1 is not relaxed.
+    From step 460,800 the learning rate is 3e-5, the CAPS spatial term
+    stops perturbing the integral columns, and the policy may use z_κ.
+    A 1200 ms death is recorded and does not stop training. E1 is not relaxed.
     """
     breaches = []
     records = []
@@ -1530,6 +1530,7 @@ def _round19(snap: dict, run_dir: Path | None) -> str:
         else:
             records.append("学习率 3e-5")
         records.append("积分列退出 CAPS")
+        records.append("策略接上 z_κ")
         caps = _num(last, "caps_z_sq")
         if caps == caps:
             records.append(f"caps_z_sq {_fmt(caps, 3)}")
@@ -1575,7 +1576,7 @@ def _round19(snap: dict, run_dir: Path | None) -> str:
         parts.append("记录：" + "；".join(records))
     if not parts:
         return ""
-    return "第 19 轮监督：" + "；".join(parts) + "。只记录，不写 STOP"
+    return "第 20 轮监督：" + "；".join(parts) + "。只记录，不写 STOP"
 
 
 def _round12(snap: dict, run_dir: Path | None) -> str:

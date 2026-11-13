@@ -2,10 +2,16 @@
 
     z_Ip, z_Rmin, z_Rmax   indices 25, 26, 27
 
-κ is not integrated. The integral is pure inside an episode (no leak),
-cleared in ``reset``, and held when that channel's target is moving, the
-error is large, any voltage is on the rail, or the coil that channel can
-push is past 0.90. The clip is the spec value (±5).
+z_κ is a fourth conditional integral with the same constants and pause
+gates. It is appended after the whole observation, so columns 0–87 stay
+where r19 put them. The policy reads it through a separate bypass weight.
+The critic does not.
+
+The integral is pure inside an episode (no leak), cleared in ``reset``,
+and held when that channel's target is moving, the error is large, any
+voltage is on the rail, or the coil that channel can push is past 0.90.
+κ uses the shape-coil gate, the same one as Rmin and Rmax. The clip is
+the spec value (±5).
 """
 from __future__ import annotations
 
@@ -21,7 +27,9 @@ OBS_V7_DIM = 28
 BIAS_EMA_DIM = 3
 BIAS_GATE_DIM = 2
 CRITIC_V7_DIM = CRITIC_DIM + BIAS_EMA_DIM + BIAS_GATE_DIM
-OBS_V7_TOTAL = OBS_V7_DIM + CRITIC_V7_DIM + ABS_TARGET_DIM
+# r19 body, then one trailing z_κ. The body width stays 88.
+OBS_V7_BODY = OBS_V7_DIM + CRITIC_V7_DIM + ABS_TARGET_DIM
+OBS_V7_TOTAL = OBS_V7_BODY + 1
 INTEGRAL_CHANNELS = ("ip", "rmin", "rmax")
 # ê and dref are 4-vectors (Ip, Rmin, Rmax, κ). The three integrals take
 # items 0, 1 and 2, in that channel order.
@@ -111,10 +119,14 @@ class ErrorIntegrator:
         self.dt_ms = float(cfg.get("dt_ms", 1.0))
         self.z = np.zeros(3, dtype=float)
         self.gate = np.zeros(3, dtype=float)
+        self.z_kappa = 0.0
+        self.kappa_gate = 0.0
 
     def reset(self) -> None:
         self.z[:] = 0.0
         self.gate[:] = 0.0
+        self.z_kappa = 0.0
+        self.kappa_gate = 0.0
 
     def _gate(self, e_hat: np.ndarray, dref: np.ndarray, prev: np.ndarray,
               coil: np.ndarray) -> np.ndarray:
@@ -146,10 +158,38 @@ class ErrorIntegrator:
         self.gate = self._gate(error, rate, voltage, coils)
         step = self.gate * (self.dt_ms / self.tau_ms) * error
         self.z = np.clip(self.z + step, -self.clip, self.clip)
+        self._advance_kappa(e_hat, dref, voltage, coils)
         return self.value()
+
+    def _advance_kappa(self, e_hat, dref, voltage, coils) -> None:
+        """Same pause rule as Rmin/Rmax: PF1–PF10, not CS."""
+        error = _pad(e_hat, 4)
+        rate = _pad(dref, 4)
+        volt_ok = bool(np.all(np.abs(voltage) < self.pause_volt))
+        shape_coil_ok = bool(np.all(np.abs(coils[1:]) < self.pause_coil))
+        active = (
+            abs(float(rate[3])) <= self.pause_dref
+            and abs(float(error[3])) <= self.pause_err
+            and volt_ok
+            and shape_coil_ok
+        )
+        self.kappa_gate = 1.0 if active else 0.0
+        step = self.kappa_gate * (self.dt_ms / self.tau_ms) * float(error[3])
+        self.z_kappa = float(np.clip(self.z_kappa + step, -self.clip, self.clip))
 
     def value(self) -> np.ndarray:
         return self.z.astype(np.float32).copy()
+
+    def kappa_value(self) -> float:
+        return float(np.float32(self.z_kappa))
+
+
+def kappa_tail(obs, z_kappa, clip: float | None = None) -> np.ndarray:
+    """Append z_κ. The leading columns are copied through unchanged."""
+    body = np.asarray(obs, dtype=np.float32).ravel()
+    limit = float(load_integral()["clip"] if clip is None else clip)
+    value = float(np.clip(float(z_kappa), -limit, limit))
+    return np.concatenate([body, np.array([value], dtype=np.float32)])
 
 
 def compose_v7(err, target_rate_per_ms, prev_action, coil_norm, z,

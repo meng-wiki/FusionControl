@@ -140,9 +140,9 @@ class TestExemptPenalty(unittest.TestCase):
         seen = []
         original = model._policy_mean_for_penalty
 
-        def wrapped(obs):
+        def wrapped(obs, kappa=None):
             seen.append(obs.detach().clone())
-            return original(obs)
+            return original(obs, kappa)
 
         model._policy_mean_for_penalty = wrapped
         model.smooth_exempt_active = True
@@ -417,7 +417,7 @@ class TestCapsPrecheckVerdict(unittest.TestCase):
             names = {Path(path).name for path in plots.plot_zh(run)}
         self.assertIn("07_rel_error_val.png", names)
         self.assertIn("14_caps_gain.png", names)
-        self.assertEqual(plots.REWARD_TITLE, "r19 = r17 + 第 481 轮起 CAPS 不扰动积分列")
+        self.assertEqual(plots.REWARD_TITLE, "r20 = r19 + 第 481 轮起策略使用 z_κ")
         self.assertEqual(plots.fast_eval_figure_names(20), plots.FAST_EVAL_FIGURES)
         self.assertIn("14_caps_gain.png", plots.fast_eval_figure_names(481))
         self.assertIn("11_ext1200.png", plots.fast_eval_figure_names(20, has_ext=True))
@@ -443,7 +443,7 @@ class TestRound19Watch(unittest.TestCase):
                     "fail_rate": "0.08", "caps_z_sq": "0.01",
                 }],
             }, run)
-            self.assertIn("第 19 轮监督", text)
+            self.assertIn("第 20 轮监督", text)
             self.assertIn("积分列退出 CAPS", text)
             self.assertIn("只记录，不写 STOP", text)
             self.assertFalse((run / "STOP").exists())

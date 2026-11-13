@@ -392,6 +392,8 @@ def sync_obs_model(cfg) -> None:
             }
             if version in ("v5", "v6", "v7"):
                 custom_model["zero_policy_input_cols"] = [25, 26, 27]
+            if version == "v7":
+                custom_model["kappa_bypass"] = True
             model.custom_model = CUSTOM_MODEL_NAME
             model.custom_model_config = custom_model
     evaluation = getattr(getattr(cfg, "trainer", None), "evaluation", None)
@@ -1036,6 +1038,8 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
         }
         if obs_version in ("v5", "v6", "v7"):
             custom_model["zero_policy_input_cols"] = [25, 26, 27]
+        if obs_version == "v7":
+            custom_model["kappa_bypass"] = True
         model.custom_model = CUSTOM_MODEL_NAME
         model.custom_model_config = custom_model
 

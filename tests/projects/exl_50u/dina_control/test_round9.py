@@ -148,7 +148,7 @@ class TestRound9(unittest.TestCase):
         quiet, _info0 = observe(np.zeros(6))
         shifted, info1 = observe(np.asarray(START_OFFSET_V, dtype=float))
         self.assertEqual(quiet.shape, (OBS_V7_TOTAL,))
-        self.assertEqual(OBS_V7_TOTAL, 88)
+        self.assertEqual(OBS_V7_TOTAL, 89)
         self.assertEqual(OBS_V7_DIM, 28)
         np.testing.assert_allclose(quiet[:OBS_V7_DIM], shifted[:OBS_V7_DIM])
         self.assertFalse(np.allclose(quiet, shifted))

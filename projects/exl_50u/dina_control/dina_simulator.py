@@ -28,6 +28,7 @@ from .obs_v6 import (
 )
 from .obs_v7 import (
     OBS_V7_TOTAL, ErrorIntegrator as ErrorIntegratorV7, bias_gate_block, compose_v7,
+    kappa_tail,
 )
 from .references import (
     CUTOFF_MS, TEST_SHOT, TRAIN_SHOTS, TWO_PHASE_MODE, ReferenceBook, TargetParams,
@@ -326,7 +327,8 @@ class DinaSimulator(_GymBase):
             # v4 plus Ip/κ/Rmax integrals and a 3-d critic bias mean. Total 86.
             self.observation_dim = OBS_V6_TOTAL
         elif self.obs_version == "v7":
-            # v4 plus Ip/Rmin/Rmax integrals, the bias mean and a 2-d gate. Total 88.
+            # v4 plus Ip/Rmin/Rmax integrals, the bias mean, a 2-d gate,
+            # and a trailing z_κ. The first 88 columns match r19. Total 89.
             self.observation_dim = OBS_V7_TOTAL
         else:
             self.observation_dim = 8
@@ -1021,8 +1023,10 @@ class DinaSimulator(_GymBase):
                     self._bias.gate if self._bias is not None else 0.0,
                     self._bias.flat_ms if self._bias is not None else 0.0,
                 )
-                return np.concatenate(
-                    [policy, critic, bias, gate, absolute_target_block(target)]).astype(self.dtype)
+                body = np.concatenate(
+                    [policy, critic, bias, gate, absolute_target_block(target)])
+                z_kappa = self._integrator.kappa_value() if self._integrator is not None else 0.0
+                return kappa_tail(body, z_kappa, clip=clip).astype(self.dtype)
             if self.obs_version == "v6":
                 clip = self._integrator.clip if self._integrator is not None else None
                 policy = compose_v6(
@@ -1272,6 +1276,11 @@ class DinaSimulator(_GymBase):
             info["int_gate"] = [float(value) for value in self._integrator.gate]
             info["z_channels"] = list(getattr(self._integrator, "channels", ()))
             info["int_clip"] = float(self._integrator.clip)
+            if hasattr(self._integrator, "kappa_value"):
+                info["z_kappa"] = float(self._integrator.kappa_value())
+                info["z_int"].append(info["z_kappa"])
+                info["z_channels"] = list(info["z_channels"]) + ["kappa"]
+                info["int_gate"].append(float(self._integrator.kappa_gate))
         if self._bias is not None:
             info["bias_pen"] = float(self._bias.last_b)
             info["bias_m"] = [float(value) for value in self._bias.m]

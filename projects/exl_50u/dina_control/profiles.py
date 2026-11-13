@@ -445,6 +445,12 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
         "cols": [int(col) for col in SMOOTH_EXEMPT_COLS],
         "from_step": int(SMOOTH_EXEMPT_FROM_STEP),
     }
+    payload["kappa_bypass"] = {
+        "from_step": int(SMOOTH_EXEMPT_FROM_STEP),
+        "tail": True,
+        "critic": False,
+        "caps": "unperturbed",
+    }
     payload["curriculum"] = {
         str(spec["name"]): {
             "level": float(spec["level"]),

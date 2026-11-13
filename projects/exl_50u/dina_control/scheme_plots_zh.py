@@ -1,4 +1,4 @@
-"""Chinese diagnostic figures for the 20561 round-19 run.
+"""Chinese diagnostic figures for the 20561 round-20 run.
 
 The axis is environment steps in thousands. A 20-iteration mean is the solid
 line and the raw value is a thin pale line. Vertical dashes mark 200,000
@@ -53,7 +53,7 @@ R17_VAL_HISTORY = Path(
     "p20561r17_s0_31830909/eval_node/val_history.csv"
 )
 _DROP_STEP = 460_800
-REWARD_TITLE = "r19 = r17 + 第 481 轮起 CAPS 不扰动积分列"
+REWARD_TITLE = "r20 = r19 + 第 481 轮起策略使用 z_κ"
 E4_LEGEND = "ē4（4/4）"
 FAST_EVAL_FIGURES = (
     "01_reward.png",
@@ -233,7 +233,7 @@ def snapshot_zh(run_dir, iteration) -> str:
     except (TypeError, ValueError):
         return ""
     root = os.environ.get("DINA_RESULTS_DIR", "").strip()
-    base = Path(root) if root else Path("/home/nkuai/data/workarea/dina-20561-r19-results")
+    base = Path(root) if root else Path("/home/nkuai/data/workarea/dina-20561-r20-results")
     dest = base / "figures_zh_snapshots" / f"iter{label}"
     dest.mkdir(parents=True, exist_ok=True)
     for path in pngs:
@@ -716,6 +716,19 @@ def _caps_gain(path, x, rows, decay):
     for key, label, color in series:
         if any(key in row for row in rows):
             _pair(ax, x, rows, key, label, color)
+    late_x = []
+    late_rows = []
+    for step, row in zip(x, rows):
+        try:
+            iteration = int(float(row.get("iteration")))
+        except (TypeError, ValueError):
+            continue
+        if iteration >= 481:
+            late_x.append(float(step))
+            late_rows.append(row)
+    if late_rows and any("int_abs_mean_kappa" in row for row in late_rows):
+        _pair(ax, np.asarray(late_x, dtype=float), late_rows,
+              "int_abs_mean_kappa", "z_κ", "C4")
     r17 = _read(R17_DIAG)
     r17_keys = set(r17[0]) if r17 else set()
     for key, label, color in (

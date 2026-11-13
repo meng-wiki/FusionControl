@@ -651,7 +651,7 @@ class TestRound7(unittest.TestCase):
             "v7",
         )
         self.assertEqual(resolved_obs_version({"obs_version": "v7"}), "v4")
-        self.assertEqual(OBS_V7_TOTAL, 88)
+        self.assertEqual(OBS_V7_TOTAL, 89)
 
     def test_bias_gate_opens_only_on_a_real_flat_top(self):
         from projects.exl_50u.dina_control.rewards import BiasTracker, bias_penalty

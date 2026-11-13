@@ -21,7 +21,7 @@ from .voltage_step import PENALTY_CAP
 PHASES = ("ramp", "flat")
 MODES = ("two_phase", "table")
 CHANNELS = ("ip", "rmin", "rmax", "kappa")
-INTEGRAL_CHANNELS = ("ip", "rmin", "rmax")
+INTEGRAL_CHANNELS = ("ip", "rmin", "rmax", "kappa")
 INTEGRAL_CLIP = 5.0
 BIAS_CHANNELS = ("ip", "rmax", "kappa")
 
@@ -130,6 +130,12 @@ def note_step(episode) -> None:
             _add(data, f"diag_int_abs_{index}", abs(float(value)))
             _add(data, f"diag_int_cap_{index}", 1.0 if at_cap else 0.0)
             _add(data, f"diag_int_active_{index}", 1.0 if float(gate[index]) >= 0.5 else 0.0)
+        if (len(z_state) >= 4 and len(gate) >= 4
+                and _ok(z_state[3]) and _ok(gate[3])):
+            at_cap = abs(abs(float(z_state[3])) - clip) <= 1e-4
+            _add(data, "diag_int_abs_3", abs(float(z_state[3])))
+            _add(data, "diag_int_cap_3", 1.0 if at_cap else 0.0)
+            _add(data, "diag_int_active_3", 1.0 if float(gate[3]) >= 0.5 else 0.0)
     if _ok(info.get("bias_pen")):
         _add(data, "diag_bias_pen_sum", info["bias_pen"])
         _add(data, "diag_bias_n", 1.0)

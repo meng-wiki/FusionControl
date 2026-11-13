@@ -53,11 +53,12 @@ class TestDinaRayConfig(unittest.TestCase):
         cfg = self._get_config(start_docker=False)
         self.assertEqual(list(cfg.train_shots), list(self.TRAIN_SHOTS))
         self.assertEqual(cfg.eval_shot, self.EVAL_SHOT)
-        # v7: 28 policy values, 51 critic values, 3 bias means, 2 gate values, 4 targets.
+        # v7: 28 policy values, 51 critic values, 3 bias means, 2 gate values,
+        # 4 targets, then one trailing z_κ.
         from projects.exl_50u.dina_control.obs_v7 import OBS_V7_DIM, OBS_V7_TOTAL
         self.assertEqual(cfg.simulator.obs_version, "v7")
         self.assertEqual(OBS_V7_DIM, 28)
-        self.assertEqual(OBS_V7_TOTAL, 88)
+        self.assertEqual(OBS_V7_TOTAL, 89)
         self.assertEqual(cfg.observation_dim, OBS_V7_TOTAL)
         self.assertEqual(cfg.trainer.training.model.custom_model_config["policy_dim"], 28)
         self.assertEqual(

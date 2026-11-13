@@ -192,6 +192,12 @@ class TestRound17(unittest.TestCase):
         residual = dict(cfg.simulator.residual)
         residual["teacher_path"] = previous["simulator"]["residual"]["teacher_path"]
         cfg.simulator.residual = residual
+        self.assertEqual(int(cfg.observation_dim), 89)
+        self.assertEqual(int(cfg.simulator.critic_obs["total_dim"]), 89)
+        critic = dict(cfg.simulator.critic_obs)
+        critic["total_dim"] = 88
+        cfg.simulator.critic_obs = critic
+        cfg.observation_dim = 88
         self.assertEqual(config_fingerprint(cfg), previous["cfghash"])
         self.assertEqual(current["git"]["head"], _git_head())
         self.assertNotEqual(current["git"]["path"], previous["git"]["path"])
@@ -335,15 +341,18 @@ def _canon(payload: dict):
     data.pop("run_tag", None)
     data.pop("cfghash", None)
     data.pop("smooth_exempt", None)
+    data.pop("kappa_bypass", None)
+    if data.get("observation_dim") == 89:
+        data["observation_dim"] = 88
     rule = data.get("lr_rule") or {}
     rule.pop("drop_step", None)
 
     def walk(value):
         if isinstance(value, dict):
             return {
-                key: walk(item)
+                key: 88 if key in ("observation_dim", "total_dim") and item == 89 else walk(item)
                 for key, item in value.items()
-                if key not in ("endpoints", "evaluation_endpoint")
+                if key not in ("endpoints", "evaluation_endpoint", "kappa_bypass")
             }
         if isinstance(value, list):
             if value and all(isinstance(item, list) and len(item) == 2 for item in value):
@@ -357,6 +366,7 @@ def _canon(payload: dict):
                 "/home/nkuai/data/workarea/fc-20561-r16-impl",
                 "/home/nkuai/data/workarea/fc-20561-r17-impl",
                 "/home/nkuai/data/workarea/fc-20561-r19-impl",
+                "/home/nkuai/data/workarea/fc-20561-r20-impl",
             ):
                 text = text.replace(old, "CODE")
             text = text.replace("p20561r16", "TAG").replace("p20561r17", "TAG")
