@@ -35,9 +35,10 @@ SHAPE_RANGES = {
     "kappa": (1.45, 1.92),
 }
 
-# t_dina [ms] -> Ip [kA], Rmin [m], Rmax [m], kappa
+# t_dina [ms] -> Ip [kA], Rmin [m], Rmax [m], kappa.
+# Linear between anchors. The 1180 ms row is gone; 1200 ms stays on the flat top.
 KA500_ANCHORS_MS = np.array(
-    [500.0, 600.0, 700.0, 750.0, 800.0, 1100.0, 1180.0, 1200.0], dtype=float)
+    [500.0, 600.0, 700.0, 750.0, 800.0, 1100.0, 1200.0], dtype=float)
 KA500_VALUES = np.array([
     [0.0, 0.0, 0.0, 0.0],
     [260.0, 0.27, 1.03, 1.5],
@@ -45,14 +46,14 @@ KA500_VALUES = np.array([
     [450.0, 0.31, 1.205, 1.9],
     [500.0, 0.31, 1.25, 1.9],
     [500.0, 0.31, 1.25, 1.9],
-    [400.0, 0.31, 1.25, 1.9],
-    [375.0, 0.27, 1.25, 1.5],
+    [500.0, 0.31, 1.25, 1.9],
 ], dtype=float)
 
 # 14079 test table. Given in discharge time, stored in DINA time (+500 ms).
 # Rmax at 750 ms is the linear interpolation of 700/800 ms; kappa is 1.5
-# before 750 ms and 1.7 from 750 ms on.
-KA400_14079_ANCHORS_MS = KA500_ANCHORS_MS.copy()
+# before 750 ms and 1.7 from 750 ms on. Anchors stay the old eight times.
+KA400_14079_ANCHORS_MS = np.array(
+    [500.0, 600.0, 700.0, 750.0, 800.0, 1100.0, 1180.0, 1200.0], dtype=float)
 KA400_14079_VALUES = np.array([
     [0.0, 0.0, 0.0, 0.0],
     [160.0, 0.27, 1.03, 1.5],

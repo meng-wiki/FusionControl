@@ -24,9 +24,8 @@ class TestKa500Table(unittest.TestCase):
         np.testing.assert_allclose(t900, [500.0, 0.31, 1.25, 1.9])
 
         t1200 = ka500_target(1200.0)
-        self.assertAlmostEqual(t1200[0], 375.0)
-        self.assertAlmostEqual(t1200[1], 0.27)
-        self.assertAlmostEqual(t1200[3], 1.5)
+        np.testing.assert_allclose(t1200, [500.0, 0.31, 1.25, 1.9])
+        np.testing.assert_allclose(ka500_target(1180.0), [500.0, 0.31, 1.25, 1.9])
 
     def test_linear_between_700_and_750(self):
         mid = ka500_target(725.0)
