@@ -255,6 +255,73 @@ class TestBudgetItersAndReaders(unittest.TestCase):
             else:
                 os.environ["DINA_BUDGET_STEPS"] = saved
 
+    def test_recorded_e1_still_lets_a_later_e3_write_stop(self):
+        from projects.exl_50u.dina_control.eval_watcher import Watcher
+
+        def episode(e_bar, dead: bool) -> dict:
+            if dead:
+                return {"survive_full": 0, "e_bar": "nan", "fail_kind": "", "p_dv_mean": 1.0}
+            return {
+                "survive_full": 1, "e_bar": e_bar, "p_dv_mean": 1.0,
+                "rel_ip": e_bar, "rel_rmin": e_bar, "rel_rmax": e_bar, "rel_kappa": e_bar,
+            }
+
+        def suite_for(dead_count):
+            def fake_suite(_cfg, _checkpoint, split="fast", ports=None):
+                e_bar = 0.02 if dead_count == 0 and split == "fast" else 0.04
+                return [episode(e_bar, index < dead_count) for index in range(5)]
+            return fake_suite
+
+        plan = [(220, 0), (240, 0), (260, 0), (280, 0), (300, 0), (320, 0), (340, 0),
+                (380, 2), (400, 2)]
+
+        def drive(record_only: bool) -> tuple[str, list[str]]:
+            saved = os.environ.get("DINA_E1_RECORD_ONLY")
+            if record_only:
+                os.environ["DINA_E1_RECORD_ONLY"] = "1"
+            else:
+                os.environ.pop("DINA_E1_RECORD_ONLY", None)
+            try:
+                with tempfile.TemporaryDirectory() as tmp:
+                    run = Path(tmp)
+                    rules = []
+                    for index, (iteration, dead) in enumerate(plan):
+                        watcher = Watcher(None, run, [], run_suite=suite_for(dead))
+                        watcher._record_ext = lambda *_a, **_k: None
+                        watcher._refresh_figures = lambda *_a, **_k: None
+                        watcher._try_control = lambda *_a, **_k: None
+                        checkpoint = run / "trial" / f"checkpoint_{index:06d}"
+                        summary = watcher.evaluate(
+                            checkpoint, {"iteration": iteration, "env_steps": iteration * 960})
+                        rules.append(str(summary["rule"]))
+                        stop = run / "STOP"
+                        if not record_only and stop.is_file():
+                            break
+                    text = (run / "STOP").read_text(encoding="utf-8") if (run / "STOP").is_file() else ""
+                    history = (run / "eval_node" / "val_history.csv").read_text(encoding="utf-8")
+                    return text, rules, history
+            finally:
+                if saved is None:
+                    os.environ.pop("DINA_E1_RECORD_ONLY", None)
+                else:
+                    os.environ["DINA_E1_RECORD_ONLY"] = saved
+
+        plain, plain_rules, _plain_history = drive(False)
+        self.assertTrue(plain.startswith("E1"))
+        self.assertEqual(plain_rules[-1], "E1")
+        recorded, recorded_rules, history = drive(True)
+        self.assertTrue(recorded.startswith("E3"))
+        self.assertIn("E1", recorded_rules)
+        self.assertEqual(recorded_rules[-1], "E3")
+        self.assertIn("E1", history)
+
+    def test_e1_switch_is_read_by_the_watcher_not_train(self):
+        root = Path(__file__).resolve().parents[4] / "projects" / "exl_50u" / "dina_control"
+        self.assertNotIn("DINA_E1_RECORD_ONLY", (root / "train.py").read_text(encoding="utf-8"))
+        watcher = (root / "eval_watcher.py").read_text(encoding="utf-8")
+        self.assertIn("DINA_E1_RECORD_ONLY", watcher)
+        self.assertIn("本评估进程", watcher)
+
     def test_e1_switch_records_without_stop_and_e3_still_stops(self):
         from projects.exl_50u.dina_control.eval_watcher import Watcher
 

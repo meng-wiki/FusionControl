@@ -39,13 +39,17 @@ def _finite(value) -> bool:
 
 
 def note_fast_eval(state: dict | None, *, env_steps: int, iteration: int,
-                   e4, n_alive: int, n_total: int = 5, n_disrupt: int = 0) -> dict:
+                   e4, n_alive: int, n_total: int = 5, n_disrupt: int = 0,
+                   allow_e3_after_e1: bool = False) -> dict:
     """Update the E1/E3 counters. Only a complete fast eval can lower ``best_e4``.
 
     The default width is 5. E1 is the 2% rule on a complete ē4. E3 counts
     episodes that missed the end for a reason other than disruption. A
     disruption does not add to that count, does not by itself write STOP,
-    and does not stop training.
+    and does not stop training. Once a rule is set it stays, except when
+    ``allow_e3_after_e1`` is set: a later E3 may replace a recorded E1.
+    That flag is the budget-experiment switch. Formal training leaves it
+    false, so an E1 lock is unchanged.
     """
     out = dict(state or empty_fast_state())
     for key, value in empty_fast_state().items():
@@ -68,12 +72,15 @@ def note_fast_eval(state: dict | None, *, env_steps: int, iteration: int,
         out["best_e4"] = float(e4)
         out["best_iteration"] = int(iteration)
     rule = str(out.get("rule") or "")
+    e3_hit = int(out["e3_streak"]) >= E3_PATIENCE
     if not rule:
-        if int(out["e3_streak"]) >= E3_PATIENCE:
+        if e3_hit:
             rule = "E3"
         elif int(out["e1_streak"]) >= E1_PATIENCE:
             rule = "E1"
         out["rule"] = rule
+    elif rule == "E1" and allow_e3_after_e1 and e3_hit:
+        out["rule"] = "E3"
     return out
 
 

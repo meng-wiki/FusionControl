@@ -74,7 +74,8 @@ def apply_fast_eval(state, *, env_steps, iteration, e4, n_alive, n_total=5,
     del ext, diagnostics
     return note_fast_eval(
         state, env_steps=env_steps, iteration=iteration, e4=e4,
-        n_alive=n_alive, n_total=n_total, n_disrupt=n_disrupt)
+        n_alive=n_alive, n_total=n_total, n_disrupt=n_disrupt,
+        allow_e3_after_e1=e1_records_only())
 
 HISTORY_FIELDS = (
     "checkpoint", "iteration", "env_steps", "e4",
@@ -840,6 +841,11 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     import os
+
+    if e1_records_only():
+        print("DINA_E1_RECORD_ONLY=1：本评估进程里 E1 只记录，E3 仍写 STOP", flush=True)
+    else:
+        print("DINA_E1_RECORD_ONLY 未设置：本评估进程里 E1 和 E3 都写 STOP", flush=True)
 
     from .multinode import endpoints_from_env, parse_endpoints
 
