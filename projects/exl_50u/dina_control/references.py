@@ -1,9 +1,10 @@
 """DINA RL reference trajectories.
 
-Training draws 14488, 14793 and 14794 with equal probability. The 500 kA
-table is read for those three shots and for 14795. 14795 is validation.
-20561 is the test and reads its own table. 14079 keeps its 400 kA table for
-older checks. The experimental Ip and EFIT shape stay available as
+Training draws 14488, 14793 and 14794 with equal probability. Those three
+read the 500 kA table. 14795 is validation and reads KA14795_*, which matches
+the 500 kA anchors through 1100 ms and then holds that flat top through
+1200 ms. 20561 is the test and reads its own table. 14079 keeps its 400 kA
+table for older checks. The experimental Ip and EFIT shape stay available as
 ``own_experiment``.
 
 Training and validation stop at CUTOFF_MS (1200). Shot 20561's discharge
@@ -23,7 +24,7 @@ TRAIN_SHOTS = (14488, 14793, 14794)
 EVAL_SHOT = 14795
 SHOT_14079 = 14079
 TEST_SHOT = 20561
-# 14795 is validation. It stays on the 500 kA table and is not a training shot.
+# 14795 is validation. It is not a training shot. Its target is KA14795_*.
 KA500_SHOTS = TRAIN_SHOTS + (EVAL_SHOT,)
 # 20561 is the test shot. It reads KA20561_* and is not a training shot.
 TABLE_500KA_SHOTS = KA500_SHOTS
@@ -64,8 +65,23 @@ KA400_14079_VALUES = np.array([
     [400.0, 0.27, 1.25, 1.7],
 ], dtype=float)
 
+# 14795 validation table only. t_dina [ms] -> Ip [kA], Rmin [m], Rmax [m], kappa.
+# Linear between anchors. Matches KA500 through 1100 ms. 1100–1200 ms holds
+# the flat top: Ip, Rmin, Rmax and kappa do not ramp down.
+KA14795_ANCHORS_MS = np.array(
+    [500.0, 600.0, 700.0, 750.0, 800.0, 1100.0, 1200.0], dtype=float)
+KA14795_VALUES = np.array([
+    [0.0, 0.0, 0.0, 0.0],
+    [260.0, 0.27, 1.03, 1.50],
+    [400.0, 0.27, 1.16, 1.50],
+    [450.0, 0.31, 1.205, 1.90],
+    [500.0, 0.31, 1.25, 1.90],
+    [500.0, 0.31, 1.25, 1.90],
+    [500.0, 0.31, 1.25, 1.90],
+], dtype=float)
+
 # 20561 test table only. t_dina [ms] -> Ip [kA], Rmin [m], Rmax [m], kappa.
-# Linear between anchors. Training shots and 14795 stay on KA500_*.
+# Linear between anchors. Training shots stay on KA500_*. 14795 reads KA14795_*.
 KA20561_ANCHORS_MS = np.array(
     [500.0, 600.0, 650.0, 680.0, 700.0, 1100.0, 1150.0], dtype=float)
 KA20561_VALUES = np.array([
@@ -123,6 +139,15 @@ def ka500_target(time_ms: float) -> np.ndarray:
     t = float(time_ms)
     return np.array([
         np.interp(t, KA500_ANCHORS_MS, KA500_VALUES[:, i])
+        for i in range(4)
+    ], dtype=np.float64)
+
+
+def ka14795_target(time_ms: float) -> np.ndarray:
+    """Interpolate the 14795 validation table at t_dina [ms]."""
+    t = float(time_ms)
+    return np.array([
+        np.interp(t, KA14795_ANCHORS_MS, KA14795_VALUES[:, i])
         for i in range(4)
     ], dtype=np.float64)
 
@@ -246,7 +271,9 @@ class ShotReferences:
     def target(self, time_ms: float) -> np.ndarray:
         if int(self.shot) == TEST_SHOT:
             return ka20561_target(time_ms)
-        if int(self.shot) in TABLE_500KA_SHOTS:
+        if int(self.shot) == EVAL_SHOT:
+            return ka14795_target(time_ms)
+        if int(self.shot) in TRAIN_SHOTS:
             return ka500_target(time_ms)
         if int(self.shot) == SHOT_14079:
             return ka400_14079_target(time_ms)

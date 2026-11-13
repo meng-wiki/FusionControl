@@ -5,8 +5,8 @@ from pathlib import Path
 import numpy as np
 
 from projects.exl_50u.dina_control.references import (
-    EVAL_SHOT, SHOT_14079, TEST_SHOT, TRAIN_SHOTS, ka20561_target, ka500_target,
-    ReferenceBook, experiment_csv_path,
+    EVAL_SHOT, SHOT_14079, TEST_SHOT, TRAIN_SHOTS, ka14795_target, ka20561_target,
+    ka500_target, ReferenceBook, experiment_csv_path,
 )
 
 
@@ -32,6 +32,34 @@ class TestKa500Table(unittest.TestCase):
         mid = ka500_target(725.0)
         expected = 0.5 * (ka500_target(700.0) + ka500_target(750.0))
         np.testing.assert_allclose(mid, expected)
+
+
+class Test14795Table(unittest.TestCase):
+    def test_anchors_hold_flat_after_1100(self):
+        np.testing.assert_allclose(ka14795_target(500.0), [0.0, 0.0, 0.0, 0.0])
+        np.testing.assert_allclose(ka14795_target(600.0), [260.0, 0.27, 1.03, 1.50])
+        np.testing.assert_allclose(ka14795_target(700.0), [400.0, 0.27, 1.16, 1.50])
+        np.testing.assert_allclose(ka14795_target(750.0), [450.0, 0.31, 1.205, 1.90])
+        np.testing.assert_allclose(ka14795_target(800.0), [500.0, 0.31, 1.25, 1.90])
+        flat = np.array([500.0, 0.31, 1.25, 1.90])
+        for t in (1100.0, 1150.0, 1180.0, 1200.0):
+            np.testing.assert_allclose(ka14795_target(t), flat)
+        mid = ka14795_target(725.0)
+        expected = 0.5 * (ka14795_target(700.0) + ka14795_target(750.0))
+        np.testing.assert_allclose(mid, expected)
+
+    def test_only_14795_leaves_the_training_table(self):
+        book = ReferenceBook()
+        flat = np.array([500.0, 0.31, 1.25, 1.90])
+        np.testing.assert_allclose(book.target(EVAL_SHOT, 1200.0), flat)
+        self.assertGreater(abs(book.target(EVAL_SHOT, 1200.0)[0] - ka500_target(1200.0)[0]), 100.0)
+        for shot in TRAIN_SHOTS:
+            np.testing.assert_allclose(book.target(shot, 1200.0), ka500_target(1200.0))
+            self.assertAlmostEqual(float(book.target(shot, 1200.0)[0]), 375.0)
+        np.testing.assert_allclose(book.target(TEST_SHOT, 1100.0), ka20561_target(1100.0))
+        np.testing.assert_allclose(book.target(TEST_SHOT, 1150.0), ka20561_target(1150.0))
+        for shot in TRAIN_SHOTS + (EVAL_SHOT,):
+            np.testing.assert_allclose(book.target(shot, 800.0), ka500_target(800.0))
 
 
 class Test20561Table(unittest.TestCase):
