@@ -333,7 +333,7 @@ class TestDiagnosticsAndConfig(unittest.TestCase):
                 self.assertTrue(Path(path).is_file())
             finally:
                 plots._save = real_save
-        self.assertIn("非 4/4", labels)
+        self.assertIn("非 5/5", labels)
         self.assertNotIn(plots.E4_LEGEND, labels)
 
     def test_run_meta_records_the_bypass_and_leaves_the_integral_table(self):

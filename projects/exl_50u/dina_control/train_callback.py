@@ -563,10 +563,10 @@ def _apply_smooth_exempt(algorithm, result: dict) -> None:
     The print happens only on the transition to on. A later iteration that is
     already on stays quiet. Failure to reach the model is the caller's problem.
     """
-    from .default_ray import SMOOTH_EXEMPT_FROM_STEP
+    from .default_ray import drop_step
 
     steps = _sampled_steps(result)
-    active = steps is not None and int(steps) >= int(SMOOTH_EXEMPT_FROM_STEP)
+    active = steps is not None and int(steps) >= int(drop_step())
     policy = algorithm.get_policy()
     if policy is None:
         return

@@ -33,8 +33,8 @@ RMAX_BIAS_LIMIT = -15.0
 KAPPA_BIAS_LIMIT = 0.03
 SCHEDULE_END = 280_000
 LR_HOLD = 3.0e-4
-LR_FIXED = 260_000
-FAST_STARTS = (660, 700, 720, 740)
+FAST_STARTS = (660, 680, 700, 720, 740)
+FAST_WIDTH = 5
 ZH_FIGURES = (
     "01_reward.png", "02_entropy.png", "03_kl.png", "04_value_loss.png",
     "05_disruption.png", "06_rel_error_train.png", "07_rel_error_val.png",
@@ -57,7 +57,6 @@ R0_BIAS_LIMIT_MM = 15.0
 R16_BEST_E4 = 0.0347
 R17_BEST_E4 = 0.025598194714072157
 R17_BEST_E4_FINAL = 0.025442
-LR_DROP_STEP = 460_800
 LR_DROP_VALUE = 3.0e-5
 BEST_E4_R15 = 0.036
 CS_RAMP_LO = -430.0
@@ -469,7 +468,7 @@ def _train_shot_alive(run_dir: Path | None, iteration: int | None = None) -> str
                 chosen = row
                 break
     alive = chosen.get("n_alive", "")
-    total = chosen.get("n_total", "") or "4"
+    total = chosen.get("n_total", "") or str(FAST_WIDTH)
     which = chosen.get("iteration", "")
     return f"{which}:{alive}/{total}"
 
@@ -779,7 +778,9 @@ def _lr_notes(diag: list[dict], run_dir: Path | None) -> list[str]:
         lr = _mean(before[-20:], "lr")
         if lr == lr and abs(lr - LR_HOLD) > 1.5e-5:
             notes.append(f"D 之前学习率 {lr:.3e} 不是 3e-4")
-    after = [row for row in diag if _num(row, "env_steps") >= origin + LR_RAMP1]
+    from .default_ray import LR_MID, ramp1_steps_for
+
+    after = [row for row in diag if _num(row, "env_steps") >= origin + ramp1_steps_for()]
     if after:
         lr = _num(after[0], "lr")
         if lr == lr and abs(lr - LR_MID) > 2.0e-5:
@@ -793,10 +794,10 @@ def _first_full(rows: list[dict]) -> dict | None:
             continue
         try:
             alive = int(float(row.get("n_alive") or 0))
-            total = int(float(row.get("n_total") or 4))
+            total = int(float(row.get("n_total") or FAST_WIDTH))
         except (TypeError, ValueError):
             continue
-        if alive == 4 and total == 4:
+        if alive == FAST_WIDTH and total == FAST_WIDTH:
             return row
     return None
 
@@ -903,13 +904,13 @@ def _section6(snap: dict, run_dir: Path | None) -> str:
     first = _first_full(rows)
     if steps == steps and steps >= FIRST_FULL_BY:
         if first is None:
-            notes.append("26 万步后还没有第一次 4/4")
+            notes.append("26 万步后还没有第一次 5/5")
         elif _num(first, "env_steps") > FIRST_FULL_BY:
             notes.append(
-                f"第一次 4/4 在第 {_iter_of(first)} 轮、{_num(first, 'env_steps'):.0f} 步，晚于 26 万步")
+                f"第一次 5/5 在第 {_iter_of(first)} 轮、{_num(first, 'env_steps'):.0f} 步，晚于 26 万步")
     if steps == steps and steps >= BEST_E4_AT:
         if snap["best_e4"] != snap["best_e4"]:
-            notes.append("30 万步后还没有 4/4 的 ē4")
+            notes.append("30 万步后还没有 5/5 的 ē4")
         elif snap["best_e4"] > BEST_E4_LIMIT:
             notes.append(f"30 万步后最好 ē4 {snap['best_e4']:.5f} > {BEST_E4_LIMIT}")
     notes.extend(_bias_after_300(rows))
@@ -1283,11 +1284,11 @@ def _round15(snap: dict, run_dir: Path | None) -> str:
     if fast_steps == fast_steps and fast_steps >= FAST_FULL_FROM:
         try:
             alive = int(float(last.get("n_alive") or 0))
-            total = int(float(last.get("n_total") or 4))
+            total = int(float(last.get("n_total") or FAST_WIDTH))
         except (TypeError, ValueError):
-            alive, total = 0, 4
-        if not (alive == 4 and total == 4):
-            breaches.append(f"快验 {alive}/{total}，不是 4/4")
+            alive, total = 0, FAST_WIDTH
+        if not (alive == FAST_WIDTH and total == FAST_WIDTH):
+            breaches.append(f"快验 {alive}/{total}，不是 5/5")
         cs = _num(last, "cs_v_mean_ramp")
         if cs == cs and not (CS_RAMP_LO <= cs <= CS_RAMP_HI):
             breaches.append(
@@ -1440,10 +1441,13 @@ def _round17(snap: dict, run_dir: Path | None) -> str:
     rows = snap.get("diag_rows") or []
     last = rows[-1] if rows else {}
     steps = _num(last, "env_steps") if last else float("nan")
-    if steps == steps and steps >= LR_DROP_STEP:
+    from .default_ray import drop_step
+
+    landed = drop_step()
+    if steps == steps and steps >= landed:
         lr = _num(last, "lr")
         if lr == lr and abs(lr - LR_DROP_VALUE) > 1e-8:
-            breaches.append(f"学习率 {lr:.3e}，{LR_DROP_STEP} 步后应为 3e-5")
+            breaches.append(f"学习率 {lr:.3e}，{landed} 步后应为 3e-5")
         else:
             records.append("学习率 3e-5")
         records.append(
@@ -1523,10 +1527,13 @@ def _round19(snap: dict, run_dir: Path | None) -> str:
     rows = snap.get("diag_rows") or []
     last = rows[-1] if rows else {}
     steps = _num(last, "env_steps") if last else float("nan")
-    if steps == steps and steps >= LR_DROP_STEP:
+    from .default_ray import drop_step
+
+    landed = drop_step()
+    if steps == steps and steps >= landed:
         lr = _num(last, "lr")
         if lr == lr and abs(lr - LR_DROP_VALUE) > 1e-8:
-            breaches.append(f"学习率 {lr:.3e}，{LR_DROP_STEP} 步后应为 3e-5")
+            breaches.append(f"学习率 {lr:.3e}，{landed} 步后应为 3e-5")
         else:
             records.append("学习率 3e-5")
         records.append("积分列退出 CAPS")
@@ -1585,9 +1592,12 @@ def _round12(snap: dict, run_dir: Path | None) -> str:
     ramp = _ramp_deaths(_fast_rows(run_dir))
     if ramp:
         notes.append("起点 660 或 720 死在爬升段：" + "；".join(ramp))
+    from .default_ray import decay_start_step
+
     origin = _decay_start(run_dir)
-    if origin == origin and abs(origin - LR_FIXED) > 1.0:
-        notes.append(f"学习率 D 不是 {LR_FIXED:.0f}，而是 {origin:.0f}")
+    expected = decay_start_step()
+    if origin == origin and abs(origin - expected) > 1.0:
+        notes.append(f"学习率 D 不是 {expected:.0f}，而是 {origin:.0f}")
     if not notes:
         return ""
     return "判读：" + "；".join(notes)

@@ -215,8 +215,10 @@ class TestRound17(unittest.TestCase):
         previous_cmp = dict(previous)
         current_cmp.pop("starts", None)
         current_cmp.pop("start_weights", None)
+        current_cmp.pop("lr_budget", None)
         previous_cmp.pop("starts", None)
         previous_cmp.pop("start_weights", None)
+        previous_cmp.pop("lr_budget", None)
         self.assertEqual(_canon(current_cmp), _canon(previous_cmp))
 
     def test_round17_watch_records_lr_and_does_not_stop(self):

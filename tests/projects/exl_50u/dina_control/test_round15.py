@@ -176,7 +176,7 @@ class TestRound15(unittest.TestCase):
             for path in written:
                 self.assertGreater(Path(path).stat().st_size, 1000)
             text = _round15({"best_e4": 0.040, "start_gap": 0.04, "diag_rows": []}, run)
-            self.assertIn("不是 4/4", text)
+            self.assertIn("不是 5/5", text)
             self.assertIn("CS", text)
             self.assertIn("best ē4", text)
             self.assertIn("起点失配", text)

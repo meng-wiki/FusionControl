@@ -3,11 +3,11 @@
 The axis is environment steps in thousands. A 20-iteration mean is the solid
 line and the raw value is a thin pale line. Vertical dashes mark 200,000
 (E1/E3), 280,000 (the schedule reaches its end) and D (learning-rate decay).
-A solid line at 460,800 marks the learning-rate drop. On the fast-eval and
-flat-bias figures the same step is labeled "积分列退出 CAPS". r16 and r17
-curves are read-only; a missing file draws nothing. ē4 is only a 4/4 fast
-eval. A 2/4 or 3/4 row is a cross at 0, and the 1200 ms segment errors are
-not ē4.
+A solid line at the learning-rate drop (0.768 of budget B) marks that drop.
+On the fast-eval and flat-bias figures the same step is labeled "积分列退出
+CAPS". r16 and r17 curves are read-only; a missing file draws nothing. ē4 is
+only a 5/5 fast eval. Any other row is a cross at 0, and the 1200 ms segment
+errors are not ē4.
 """
 from __future__ import annotations
 
@@ -52,9 +52,8 @@ R17_VAL_HISTORY = Path(
     "/home/nkuai/data/workarea/dina-20561-r17-results/DINA_RAY/"
     "p20561r17_s0_31830909/eval_node/val_history.csv"
 )
-_DROP_STEP = 460_800
 REWARD_TITLE = "r20 = r19 + 第 481 轮起策略使用 z_κ"
-E4_LEGEND = "ē4（4/4）"
+E4_LEGEND = "ē4（5/5）"
 FAST_EVAL_FIGURES = (
     "01_reward.png",
     "02_entropy.png",
@@ -296,9 +295,11 @@ def _kl(path, x, rows, decay):
 
 
 def _drop_mark(ax) -> None:
-    position = _DROP_STEP / 1000.0
+    from .default_ray import drop_step
+
+    position = drop_step() / 1000.0
     ax.axvline(position, color="0.15", linestyle="-", linewidth=0.9)
-    ax.text(position, 0.90, "46.08 万", transform=ax.get_xaxis_transform(),
+    ax.text(position, 0.90, f"{drop_step() / 10_000:.2f} 万", transform=ax.get_xaxis_transform(),
             ha="left", va="top", fontsize=7, color="0.15")
 
 
@@ -313,15 +314,18 @@ def _overlay_series(ax, rows, key, label, color="0.55") -> None:
 
 
 def _lr_r16(step: float) -> float:
-    """r16 learning-rate schedule at a fixed D of 260,000. No 460,800 drop."""
-    origin = 260_000.0
+    """Frozen r16 curve: the same fractions of B, without the later drop."""
+    from .default_ray import decay_start_step, ramp1_steps_for, schedule_horizon
+
+    origin = float(decay_start_step())
     step = float(step)
     if step <= origin:
         return 3.0e-4
-    ramp1_end = origin + 120_000.0
-    budget = 600_000.0
+    ramp = float(ramp1_steps_for())
+    ramp1_end = origin + ramp
+    budget = float(schedule_horizon())
     if step < ramp1_end:
-        alpha = (step - origin) / 120_000.0
+        alpha = (step - origin) / ramp
         return 3.0e-4 + alpha * (1.0e-4 - 3.0e-4)
     if step >= budget:
         return 3.0e-5
@@ -405,28 +409,35 @@ def _train_error(path, x, rows, decay):
     return _save(fig, path)
 
 
-def _alive_mask(rows) -> np.ndarray:
+def _full_mask(rows, width: int) -> np.ndarray:
     alive = []
     for row in rows:
         try:
             got = int(float(row.get("n_alive") or 0))
-            total = int(float(row.get("n_total") or 0))
+            total = int(float(row.get("n_total") or width))
         except (TypeError, ValueError):
             got, total = 0, 0
-        alive.append(got == 4 and total == 4)
+        alive.append(got == int(width) and total == int(width))
     return np.asarray(alive, dtype=bool)
 
 
+def _alive_mask(rows) -> np.ndarray:
+    """Current fast eval is complete only at 5/5."""
+    return _full_mask(rows, 5)
+
+
 def _exempt_mark(ax) -> None:
-    """460,800 environment steps: integral columns leave the CAPS spatial term."""
-    position = _DROP_STEP / 1000.0
+    """Drop step: integral columns leave the CAPS spatial term."""
+    from .default_ray import drop_step
+
+    position = drop_step() / 1000.0
     ax.axvline(position, color="0.15", linestyle="-", linewidth=0.9)
     ax.text(position, 0.90, "积分列退出 CAPS", transform=ax.get_xaxis_transform(),
             ha="left", va="top", fontsize=7, color="0.15")
 
 
 def _val_error(path, rows, decay):
-    """Fast-eval figure. Written even when no row is a real 4/4."""
+    """Fast-eval figure. Written even when no row is a real 5/5."""
     fig, axes = plt.subplots(2, 1, figsize=(8.4, 6.2), sharex=True)
     if rows:
         x = _col(rows, "env_steps") / 1000.0
@@ -436,7 +447,7 @@ def _val_error(path, rows, decay):
             axes[0].plot(x[alive], e4[alive], "o", label=E4_LEGEND)
         if np.any(~alive):
             axes[0].plot(x[~alive], np.zeros(np.count_nonzero(~alive)), "x",
-                         color="C3", label="非 4/4")
+                         color="C3", label="非 5/5")
         for key, label, style in (
             ("e3_700_720_740", "ē3（700/720/740）", "--"),
             ("e2_700_740", "ē2（700/740）", "-."),
@@ -608,7 +619,7 @@ def _r16_e4(ax) -> None:
         return
     x = _col(rows, "env_steps") / 1000.0
     y = _col(rows, "e4")
-    mask = _alive_mask(rows) & np.isfinite(x) & np.isfinite(y)
+    mask = _full_mask(rows, 4) & np.isfinite(x) & np.isfinite(y)
     if np.any(mask):
         ax.plot(x[mask], y[mask], color="0.45", linewidth=0.9, label="r16 ē4")
 
@@ -620,7 +631,7 @@ def _r17_e4(ax) -> None:
         return
     x = _col(rows, "env_steps") / 1000.0
     y = _col(rows, "e4")
-    mask = _alive_mask(rows) & np.isfinite(x) & np.isfinite(y)
+    mask = _full_mask(rows, 4) & np.isfinite(x) & np.isfinite(y)
     if np.any(mask):
         ax.plot(x[mask], y[mask], color="0.55", linewidth=0.9, label="r17 ē4")
 
@@ -631,7 +642,7 @@ def _r17_channels(ax) -> None:
     if not rows:
         return
     x = _col(rows, "env_steps") / 1000.0
-    alive = _alive_mask(rows)
+    alive = _full_mask(rows, 4)
     grays = ("0.72", "0.60", "0.48", "0.36")
     for (key, label), color in zip(
             (("rel_ip", "r17 Ip"), ("rel_rmin", "r17 Rmin"),
@@ -648,7 +659,7 @@ def _r16_channels(ax) -> None:
     if not rows:
         return
     x = _col(rows, "env_steps") / 1000.0
-    alive = _alive_mask(rows)
+    alive = _full_mask(rows, 4)
     grays = ("0.68", "0.55", "0.42", "0.30")
     for (key, label), color in zip(
             (("rel_ip", "r16 Ip"), ("rel_rmin", "r16 Rmin"),

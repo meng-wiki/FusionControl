@@ -176,28 +176,92 @@ def _start_ms_from_env():
     return [int(part) for part in raw.split(",") if part.strip()]
 
 
-# Learning rate stays at 3e-4 until D, then falls to 1e-4 over 120,000 steps
-# and toward 3e-5 at 600,000. From step 460,800, once decay has started, the
-# rate is the terminal 3e-5. D stays 260,000. The unfinished rate does not
-# move it. Cap and earliest are equal, so lr_decay_start clamps every known
-# step onto 260,000. RLlib's fixed lr_schedule cannot follow a step that is
-# chosen during training, so the callback writes the optimizer. A manual
+# Learning rate stays at 3e-4 until D, then falls to 1e-4 over ramp1 steps
+# and toward 3e-5 at the budget. Once decay has started, the drop and every
+# later step return the terminal 3e-5. D, ramp1, the drop and the end are
+# fractions of budget B. At the default B they are the r19 breakpoints, so
+# lr_for_step matches that schedule at every step. Cap and earliest are both
+# the decay fraction, so lr_decay_start clamps every known step onto D. The
+# unfinished rate does not move D. RLlib's fixed lr_schedule cannot follow a
+# step chosen during training, so the callback writes the optimizer. A manual
 # DINA_LR stays constant and does not use this rule.
+# Default B is 60 万 environment steps. DINA_BUDGET_STEPS overrides it.
+# Fractions: ramp1 1/5 = 0.20B, decay 13/30 ≈ 0.4333B, drop 96/125 = 0.768B,
+# end = B. The CAPS exemption is the drop.
+_FRAC_RAMP1 = (1, 5)
+_FRAC_DECAY = (13, 30)
+_FRAC_DROP = (96, 125)
 LR_BASE = 3.0e-4
 LR_MID = 1.0e-4
 LR_END = 3.0e-5
-LR_DECAY_CAP = 260_000
-LR_DECAY_EARLIEST = 260_000
-LR_RAMP1_STEPS = 120_000
-LR_END_STEP = 600_000
-LR_DROP_STEP = 460_800
+LR_FAIL_GATE = 0.30
+
+
+def budget_steps() -> int:
+    """Budget B. The default is 60 万. ``DINA_BUDGET_STEPS`` overrides it."""
+    raw = os.environ.get("DINA_BUDGET_STEPS", "").strip()
+    if not raw:
+        return 60 * 10**4
+    value = int(raw)
+    if value <= 0:
+        raise ValueError(f"DINA_BUDGET_STEPS 必须是正整数，收到 {raw}")
+    return value
+
+
+def _frac_steps(numer: int, denom: int, budget: int | None = None) -> int:
+    b = int(budget_steps() if budget is None else budget)
+    return (b * int(numer) + int(denom) // 2) // int(denom)
+
+
+def decay_start_step(budget: int | None = None) -> int:
+    return _frac_steps(*_FRAC_DECAY, budget)
+
+
+def ramp1_steps_for(budget: int | None = None) -> int:
+    return _frac_steps(*_FRAC_RAMP1, budget)
+
+
+def drop_step(budget: int | None = None) -> int:
+    return _frac_steps(*_FRAC_DROP, budget)
+
+
+def schedule_horizon(budget: int | None = None) -> int:
+    """Last learning-rate step. It is B itself, not the 280_000 offset schedule."""
+    return int(budget_steps() if budget is None else budget)
+
+
+def lr_budget_record(budget: int | None = None) -> dict:
+    """B and the proportions, plus the steps those proportions resolve to."""
+    b = schedule_horizon(budget)
+    return {
+        "B": b,
+        "frac_ramp1": _FRAC_RAMP1[0] / _FRAC_RAMP1[1],
+        "frac_decay": _FRAC_DECAY[0] / _FRAC_DECAY[1],
+        "frac_drop": _FRAC_DROP[0] / _FRAC_DROP[1],
+        "frac_end": 1.0,
+        "frac_ramp1_exact": f"{_FRAC_RAMP1[0]}/{_FRAC_RAMP1[1]}",
+        "frac_decay_exact": f"{_FRAC_DECAY[0]}/{_FRAC_DECAY[1]}",
+        "frac_drop_exact": f"{_FRAC_DROP[0]}/{_FRAC_DROP[1]}",
+        "ramp1_steps": ramp1_steps_for(b),
+        "decay_start": decay_start_step(b),
+        "drop_step": drop_step(b),
+        "end_step": b,
+        "caps_exempt": drop_step(b),
+    }
+
+
+_DEFAULT_BUDGET = budget_steps()
+LR_DECAY_CAP = decay_start_step(_DEFAULT_BUDGET)
+LR_DECAY_EARLIEST = LR_DECAY_CAP
+LR_RAMP1_STEPS = ramp1_steps_for(_DEFAULT_BUDGET)
+LR_END_STEP = schedule_horizon(_DEFAULT_BUDGET)
+LR_DROP_STEP = drop_step(_DEFAULT_BUDGET)
 # Same step as the learning-rate drop. From here the CAPS spatial term stops
 # perturbing policy columns 25–27. The schedule itself is unchanged.
 SMOOTH_EXEMPT_FROM_STEP = LR_DROP_STEP
-LR_FAIL_GATE = 0.30
 LR_RULE = {
     "base": LR_BASE,
-    "origin": "fixed 260000",
+    "origin": f"fixed {LR_DECAY_CAP}",
     "cap": LR_DECAY_CAP,
     "earliest": LR_DECAY_EARLIEST,
     "ramp1_steps": LR_RAMP1_STEPS,
@@ -221,14 +285,18 @@ def _finite_mark(raw):
     return value
 
 
-def lr_decay_start(fail_ok_step, cap=LR_DECAY_CAP, earliest=LR_DECAY_EARLIEST):
+def lr_decay_start(fail_ok_step, cap=None, earliest=None):
     """D = min(cap, max(fail_ok_step, earliest)). None until a step is known.
 
     ``fail_ok_step`` is the env step at the end of the iteration that locks
-    D. With cap and earliest both 260,000, every finite step becomes
-    260,000. The caller keeps the raw step for the record; this function
-    does not look at the unfinished rate.
+    D. Cap and earliest both default to the decay fraction of B, so every
+    finite step becomes that step. The caller keeps the raw step for the
+    record; this function does not look at the unfinished rate.
     """
+    if cap is None:
+        cap = decay_start_step()
+    if earliest is None:
+        earliest = decay_start_step()
     ok = _finite_mark(fail_ok_step)
     if ok is None:
         return None
@@ -244,31 +312,35 @@ def lr_decay_start(fail_ok_step, cap=LR_DECAY_CAP, earliest=LR_DECAY_EARLIEST):
 
 
 def lr_for_step(step, d=None, *, base=LR_BASE, mid=LR_MID, end=LR_END,
-                ramp1_steps=LR_RAMP1_STEPS, end_step=LR_END_STEP) -> float:
+                ramp1_steps=None, end_step=None, drop_at=None, budget=None) -> float:
     """Learning rate at ``step``. ``d is None`` means decay has not started.
 
-    After decay has started, step 460,800 and later return the terminal rate.
+    After decay has started, the drop (0.768B) and later steps return the
+    terminal rate. ``budget`` selects B; the default is ``budget_steps``.
     """
+    chosen = None if budget is None else int(budget)
+    ramp = float(ramp1_steps_for(chosen) if ramp1_steps is None else ramp1_steps)
+    horizon = float(schedule_horizon(chosen) if end_step is None else end_step)
+    drop = float(drop_step(chosen) if drop_at is None else drop_at)
     if d is None:
         return float(base)
     step = float(step)
-    if step >= float(LR_DROP_STEP):
+    if step >= drop:
         return float(end)
     origin = float(d)
     if not (origin == origin) or step <= origin:
         return float(base)
-    ramp1_end = origin + float(ramp1_steps)
-    budget = float(end_step)
-    if ramp1_end >= budget:
-        capped = min(step, budget)
-        alpha = (capped - origin) / float(ramp1_steps)
+    ramp1_end = origin + ramp
+    if ramp1_end >= horizon:
+        capped = min(step, horizon)
+        alpha = (capped - origin) / ramp
         return float(base + alpha * (float(mid) - float(base)))
     if step < ramp1_end:
-        alpha = (step - origin) / float(ramp1_steps)
+        alpha = (step - origin) / ramp
         return float(base + alpha * (float(mid) - float(base)))
-    if step >= budget:
+    if step >= horizon:
         return float(end)
-    alpha = (step - ramp1_end) / (budget - ramp1_end)
+    alpha = (step - ramp1_end) / (horizon - ramp1_end)
     return float(float(mid) + alpha * (float(end) - float(mid)))
 
 
