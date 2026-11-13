@@ -255,6 +255,75 @@ class TestBudgetItersAndReaders(unittest.TestCase):
             else:
                 os.environ["DINA_BUDGET_STEPS"] = saved
 
+    def test_e1_switch_records_without_stop_and_e3_still_stops(self):
+        from projects.exl_50u.dina_control.eval_watcher import Watcher
+
+        summary = {
+            "rule": "E1", "iteration": 400, "env_steps": 384000, "e4": 0.03,
+            "best_e4": 0.03, "best_iteration": 200, "e1_streak": 6, "e3_streak": 0,
+            "n_alive": 5,
+        }
+        saved = os.environ.get("DINA_E1_RECORD_ONLY")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                run = Path(tmp)
+                watcher = Watcher(None, run, [])
+                os.environ.pop("DINA_E1_RECORD_ONLY", None)
+                watcher._maybe_stop(summary)
+                self.assertTrue((run / "STOP").is_file())
+                self.assertTrue((run / "STOP").read_text(encoding="utf-8").startswith("E1"))
+                (run / "STOP").unlink()
+                os.environ["DINA_E1_RECORD_ONLY"] = "1"
+                watcher._maybe_stop(summary)
+                self.assertFalse((run / "STOP").exists())
+                watcher._maybe_stop(dict(summary, rule="E3", e3_streak=2))
+                text = (run / "STOP").read_text(encoding="utf-8")
+                self.assertTrue(text.startswith("E3"))
+        finally:
+            if saved is None:
+                os.environ.pop("DINA_E1_RECORD_ONLY", None)
+            else:
+                os.environ["DINA_E1_RECORD_ONLY"] = saved
+
+    def test_full_profile_rejects_a_missing_or_wrong_train_batch(self):
+        from projects.exl_50u.dina_control.profiles import build_config
+
+        saved = {key: os.environ.get(key) for key in (
+            "DINA_TRAIN_BATCH", "DINA_BUDGET_STEPS", "DINA_NUM_ITERS", "DINA_RESULTS_DIR",
+        )}
+        try:
+            os.environ.pop("DINA_BUDGET_STEPS", None)
+            os.environ.pop("DINA_NUM_ITERS", None)
+            os.environ.pop("DINA_TRAIN_BATCH", None)
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["DINA_RESULTS_DIR"] = tmp
+                with self.assertRaises(ValueError) as missing:
+                    build_config(profile="full", seed=0, run_tag="nobatch",
+                                 start_plants=False, record=False)
+                self.assertIn("960", str(missing.exception))
+                self.assertIn("6000", str(missing.exception))
+            os.environ["DINA_TRAIN_BATCH"] = "6000"
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["DINA_RESULTS_DIR"] = tmp
+                with self.assertRaises(ValueError) as wrong:
+                    build_config(profile="full", seed=0, run_tag="bigbatch",
+                                 start_plants=False, record=False)
+                self.assertIn("960", str(wrong.exception))
+                self.assertIn("6000", str(wrong.exception))
+            os.environ["DINA_TRAIN_BATCH"] = "960"
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["DINA_RESULTS_DIR"] = tmp
+                cfg = build_config(profile="full", seed=0, run_tag="batch960",
+                                   start_plants=False, record=False)
+                self.assertEqual(int(cfg.trainer.training.train_batch_size), 960)
+                self.assertEqual(int(cfg.trainer.num_iters), 625)
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
 
 if __name__ == "__main__":
     unittest.main()

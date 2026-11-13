@@ -233,7 +233,10 @@ def schedule_horizon(budget: int | None = None) -> int:
 
 # One training iteration collects this many environment steps. The paper
 # budget is an integer number of these iterations: 60 万 → 625, 120 万 → 1250.
+# The full profile must be given this batch explicitly. The 6000 default is
+# not a silent fallback for that profile.
 STEPS_PER_ITER = 960
+PAPER_TRAIN_BATCH = 960
 
 
 def iters_for_budget(budget: int | None = None) -> int:
@@ -243,6 +246,25 @@ def iters_for_budget(budget: int | None = None) -> int:
         raise ValueError(
             f"预算 B={b} 不能被 {STEPS_PER_ITER} 整除，得不到整数训练轮数")
     return b // STEPS_PER_ITER
+
+
+def require_paper_batch(batch: int) -> int:
+    """Full-profile training must sample 960 steps per iteration.
+
+    A missing ``DINA_TRAIN_BATCH`` used to fall through to 6000. That is an
+    error, not a default, because 1250 such iterations would not be budget B.
+    """
+    got = int(batch)
+    if got == PAPER_TRAIN_BATCH:
+        return got
+    raw = os.environ.get("DINA_TRAIN_BATCH", "").strip()
+    if not raw:
+        raise ValueError(
+            "正式训练漏设 DINA_TRAIN_BATCH，不能静默使用默认 "
+            f"{FIXED_TRAIN_BATCH}。请设置 DINA_TRAIN_BATCH={PAPER_TRAIN_BATCH} "
+            "或 --train-batch 960。")
+    raise ValueError(
+        f"正式训练的 train batch 必须是 {PAPER_TRAIN_BATCH}，当前是 {got}。")
 
 
 def require_budget_iters(num_iters: int, budget: int | None = None,

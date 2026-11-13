@@ -2,9 +2,11 @@
 
 Training saves a checkpoint every 5 iterations. This watcher evaluates the
 latest multiple of 20, five noisy 14795 table episodes in parallel. E1 and E3
-write ``run_dir/STOP``. The training callback already stops when that file
-appears. After ``TRAIN_DONE``, ``--confirm`` runs the 14-episode check and
-copies the selected checkpoint to ``best/``.
+write ``run_dir/STOP`` unless ``DINA_E1_RECORD_ONLY`` is set. That switch
+keeps E1 in the fast-eval record and does not write STOP; E3 still writes
+STOP. Unset, E1 writes STOP as before. The training callback already stops
+when that file appears. After ``TRAIN_DONE``, ``--confirm`` runs the
+14-episode check and copies the selected checkpoint to ``best/``.
 """
 from __future__ import annotations
 
@@ -12,6 +14,7 @@ import argparse
 import csv
 import json
 import math
+import os
 import shutil
 import time
 from pathlib import Path
@@ -354,6 +357,15 @@ def _mean_cs(rows) -> float:
     return float(np.mean(values)) if values else float("nan")
 
 
+def e1_records_only() -> bool:
+    """Budget experiments record E1 and leave STOP to E3.
+
+    Unset or any other value keeps the formal-training behavior: E1 writes STOP.
+    """
+    raw = os.environ.get("DINA_E1_RECORD_ONLY", "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
 class Watcher:
     def __init__(self, cfg, run_dir: Path, endpoints, out_dir: Path | None = None,
                  run_suite=None, **_ignored):
@@ -480,6 +492,13 @@ class Watcher:
     def _maybe_stop(self, summary: dict) -> None:
         rule = str(summary.get("rule") or "")
         if rule not in ("E1", "E3"):
+            return
+        if rule == "E1" and e1_records_only():
+            print(
+                "E1 已记入快验记录，DINA_E1_RECORD_ONLY 不写 STOP "
+                f"iteration={summary.get('iteration')}",
+                flush=True,
+            )
             return
         path = self.run_dir / "STOP"
         if path.is_file():

@@ -527,7 +527,8 @@ def build_config(profile: str = "full", *, seed: int = 0, run_tag: str = "main",
     cli["seed"] = int(seed)
     apply_cli(cfg, **{key: value for key, value in cli.items() if value is not None})
     if str(profile) == "full":
-        from .default_ray import require_budget_iters
+        from .default_ray import require_budget_iters, require_paper_batch
+        require_paper_batch(int(cfg.trainer.training.train_batch_size))
         require_budget_iters(int(cfg.trainer.num_iters), source="训练轮数")
         raw_iters = os.environ.get("DINA_NUM_ITERS", "").strip()
         if raw_iters:
