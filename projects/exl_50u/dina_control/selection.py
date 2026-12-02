@@ -6,6 +6,7 @@ reach the end do not enter that mean. ``J`` is not used.
 from __future__ import annotations
 
 import math
+import os
 
 FAST_EVERY = 20
 EARLY_STOP_STEPS = 200_000
@@ -18,6 +19,22 @@ TIE_FACTOR = 1.01
 CORE_COUNT = 4
 NEIGHBOR_DELTAS = (-10, -5, 5, 10)
 MAX_CANDIDATES = 8
+
+
+def e1_count_from_iteration() -> int:
+    """0 keeps the historical gate at ``EARLY_STOP_STEPS``.
+
+    A formal 1.2M-step run sets ``DINA_E1_FROM_ITERATION=980``. Iterations
+    before that may still refresh ``best_e4`` and must not add to the stop
+    streak. E3 keeps using ``EARLY_STOP_STEPS``.
+    """
+    raw = os.environ.get("DINA_E1_FROM_ITERATION", "").strip()
+    if not raw:
+        return 0
+    value = int(raw)
+    if value < 0:
+        raise ValueError(f"DINA_E1_FROM_ITERATION 必须 >= 0，收到 {raw}")
+    return value
 
 
 def empty_fast_state() -> dict:
@@ -59,7 +76,12 @@ def note_fast_eval(state: dict | None, *, env_steps: int, iteration: int,
     total = int(n_total)
     complete = alive == total and _finite(e4)
     previous = out.get("best_e4")
-    if steps >= EARLY_STOP_STEPS and _finite(previous):
+    e1_from = e1_count_from_iteration()
+    if e1_from <= 0:
+        e1_ready = steps >= EARLY_STOP_STEPS
+    else:
+        e1_ready = int(iteration) >= e1_from
+    if e1_ready and _finite(previous):
         improved = complete and float(e4) < E1_FACTOR * float(previous)
         out["e1_streak"] = 0 if improved else int(out.get("e1_streak") or 0) + 1
     disrupt = max(int(n_disrupt), 0)

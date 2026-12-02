@@ -126,10 +126,11 @@ def apply_profile(cfg, profile: str, *, num_plants: int | None = None):
     sim.stop_rules = bool(spec["stop_rules"])
     runners = cfg.trainer.env_runners
     training = cfg.trainer.training
-    from .default_ray import fixed_train_batch
+    from .default_ray import fixed_train_batch, ray_cpu_slots
     from .multinode import fragment_for
     if plants is not None and spec["plant_mode"] != "surrogate" and not runners_fixed():
-        runners.num_env_runners = max(int(plants) - 2, 1)
+        runners.num_env_runners = ray_cpu_slots(plants)
+        runners.num_cpus_per_env_runner = 1
     if spec["rollout_fragment_length"] is not None:
         runners.rollout_fragment_length = int(spec["rollout_fragment_length"])
     elif os.environ.get("DINA_FRAGMENT", "").strip():
@@ -514,7 +515,20 @@ def build_config(profile: str = "full", *, seed: int = 0, run_tag: str = "main",
     if not start_plants and mode in ("native", "docker"):
         mode = "off"
     os.environ["DINA_PLANT_MODE"] = mode
-    plants = _plant_count(spec, num_plants if num_plants is not None else cli.get("num_plants"))
+    explicit = num_plants if num_plants is not None else cli.get("num_plants")
+    if str(profile) == "full":
+        from .default_ray import budget_steps, formal_plant_count
+        from .selection import E1_FACTOR, E1_PATIENCE, e1_count_from_iteration
+        if budget_steps() == 1_200_000:
+            e1_from = e1_count_from_iteration()
+            if e1_from != 980 or E1_FACTOR != 0.98 or E1_PATIENCE != 6:
+                raise ValueError(
+                    "120 万步正式训练要求 DINA_E1_FROM_ITERATION=980，"
+                    "系数为 0.98，耐心为 6。"
+                    f"当前起算轮次 {e1_from}，系数 {E1_FACTOR}，耐心 {E1_PATIENCE}。")
+        plants = formal_plant_count(explicit)
+    else:
+        plants = _plant_count(spec, explicit)
     previous_plants = os.environ.get("DINA_NUM_PLANTS")
     if plants is not None and mode == "native":
         os.environ["DINA_NUM_PLANTS"] = str(plants)
