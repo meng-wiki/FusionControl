@@ -31,7 +31,8 @@ class TestSchemeNumbers(unittest.TestCase):
         only_cs = previous.copy()
         only_cs[0] = ACTION_MAX[0]
         penalty, _ratio = voltage_step_penalty(only_cs, previous, scale)
-        self.assertAlmostEqual(penalty, 13.1, delta=0.05)
+        # 2998 V / 48 V is past the cap, so the penalty is 20.0.
+        self.assertEqual(penalty, 20.0)
         slow = previous.copy()
         slow[0] = previous[0] + 10.0
         small, _ratio = voltage_step_penalty(slow, previous, scale)

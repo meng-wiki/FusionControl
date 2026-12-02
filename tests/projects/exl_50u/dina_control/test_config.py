@@ -98,7 +98,7 @@ class TestDinaRayConfig(unittest.TestCase):
             cfg.trainer.evaluation.evaluation_config["env_config"]["apply_obs_delay"])
         self.assertEqual(len(self.ACTION_MIN), 6)
         self.assertEqual(self.ACTION_MIN[0], -1499)
-        self.assertEqual(self.ACTION_MAX[0], 100)
+        self.assertEqual(self.ACTION_MAX[0], 1499)
         self.assertEqual(self.ACTION_MIN[1], -230)
         self.assertEqual(self.ACTION_MAX[4], 348)
         self.assertEqual(self.TEST_SHOT, 20561)
@@ -130,7 +130,7 @@ class TestDinaRayConfig(unittest.TestCase):
         self.assertEqual(cfg.trainer.checkpoint.checkpoint_frequency, 10)
         self.assertEqual(cfg.trainer.run.extra_stop["dina_stop"], 1)
         self.assertTrue(cfg.simulator.init_policy_mean)
-        self.assertAlmostEqual(cfg.simulator.zero_volt_action[0], 0.8749218261413383, places=4)
+        self.assertEqual(cfg.simulator.zero_volt_action[0], 0.0)
         self.assertEqual(cfg.simulator.zero_volt_action[1], 0.0)
         self.assertEqual(
             cfg.trainer.evaluation.evaluation_config["env_config"]["reward_scale"],

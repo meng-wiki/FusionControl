@@ -31,7 +31,8 @@ class _Episode:
 
 class TestV2Algo(unittest.TestCase):
     def test_cs_bias_matches_minus_300_v(self):
-        self.assertAlmostEqual(volt_to_normalized(-300.0), 0.4997, delta=1e-3)
+        # Symmetric CS box [-1499, 1499]: -300 V is action -0.2001.
+        self.assertAlmostEqual(volt_to_normalized(-300.0), -0.2001, delta=1e-3)
 
     def test_ip_ramp_floor(self):
         params = TargetParams(

@@ -57,7 +57,7 @@ def pf34_res_ohm() -> float:
 
 # CS, PF1-2, PF3-4, PF5-6, PF7-8, PF9-10. Each PF pair shares one action.
 ACTION_MIN = [-1499, -230, -pf34_vlim(), -172, -348, -348]
-ACTION_MAX = [100, 230, pf34_vlim(), 172, 348, 348]
+ACTION_MAX = [1499, 230, pf34_vlim(), 172, 348, 348]
 PF34_PAIR = 2
 PF34_COILS = (3, 4)
 PLANT_ACTION_DIM = 11
@@ -77,8 +77,8 @@ def volt_to_normalized(volt: float, index: int = 0,
 def zero_volt_action(action_min=None, action_max=None) -> list[float]:
     """Normalized action whose voltages are all 0 V.
 
-    Action 0 is the voltage-box midpoint. CS is asymmetric, so 0 V is
-    about 0.875, not 0. Symmetric PF coils stay at 0.
+    Action 0 is the voltage-box midpoint. CS is symmetric, so 0 V is
+    action 0. Symmetric PF coils stay at 0.
     """
     lo = ACTION_MIN if action_min is None else action_min
     hi = ACTION_MAX if action_max is None else action_max

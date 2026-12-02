@@ -350,7 +350,9 @@ class TestStopAndStdPolicy(unittest.TestCase):
 
 class TestVoltOffset(unittest.TestCase):
     def test_offset_moves_cs_and_clips(self):
-        from projects.exl_50u.dina_control.default_ray import zero_volt_action
+        from projects.exl_50u.dina_control.default_ray import (
+            ACTION_MAX, ACTION_MIN, zero_volt_action,
+        )
         from projects.exl_50u.dina_control.dina_simulator import DinaSimulator
         from projects.exl_50u.dina_control.eval_episode import (
             apply_volt_offset, parse_volt_offset,
@@ -360,6 +362,17 @@ class TestVoltOffset(unittest.TestCase):
         same = apply_volt_offset(base, np.zeros(6))
         self.assertTrue(np.allclose(same, base, atol=1e-5))
         shifted = apply_volt_offset(base, parse_volt_offset("CS=-150"))
+        lo = np.asarray(ACTION_MIN, dtype=float)
+        hi = np.asarray(ACTION_MAX, dtype=float)
+        decoded = (np.asarray(shifted, dtype=float) + 1.0) * 0.5 * (hi - lo) + lo
+        self.assertAlmostEqual(float(decoded[0]), -150.0, places=4)
+        self.assertTrue(np.allclose(decoded[1:], 0.0, atol=1e-4))
+        # This list is a self-contained rescale fixture. It is not ACTION_MAX.
+        fixture_lo = np.array([-1499.0, -230.0, -172.0, -172.0, -348.0, -348.0])
+        fixture_hi = np.array([100.0, 230.0, 172.0, 172.0, 348.0, 348.0])
+        wanted = np.zeros(6)
+        wanted[0] = -150.0
+        fixture_action = (wanted - fixture_lo) / (fixture_hi - fixture_lo) * 2.0 - 1.0
         simulator = DinaSimulator(name="offset", config={
             "engine": None,
             "apply_obs_noise": False,
@@ -372,7 +385,7 @@ class TestVoltOffset(unittest.TestCase):
                 },
             }],
         })
-        volts = simulator._process_action(shifted)
+        volts = simulator._process_action(fixture_action)
         self.assertAlmostEqual(volts[0], -150.0, places=4)
         self.assertTrue(np.allclose(volts[1:], 0.0, atol=1e-4))
         clipped = apply_volt_offset(np.ones(6), parse_volt_offset("CS=50"))

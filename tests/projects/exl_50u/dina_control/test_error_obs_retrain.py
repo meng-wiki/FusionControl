@@ -162,9 +162,10 @@ class TestStartBias(unittest.TestCase):
         self.assertAlmostEqual(bias[0], row["V_CS"], places=6)
         self.assertAlmostEqual(bias[1], 0.5 * (row["V_PS1"] + row["V_PS2"]), places=6)
         self.assertEqual(bias[2], 0.0)
-        # 14488 at 740 ms has V_CS = +133 V, above the CS box: clipped inside it.
+        # 14488 at 740 ms has V_CS = +133 V. It is inside the CS box, so it is not clipped.
+        row_740 = raw_row(14488, 740)
         high = start_bias_volts(14488, 740)
-        self.assertLess(high[0], ACTION_MAX[0])
+        self.assertAlmostEqual(high[0], float(row_740["V_CS"]), places=6)
         self.assertTrue(inverted_voltage_path(refs.SHOT_14079).is_file())
 
     @unittest.skipUnless(HAVE_CSV, "DINA inverted_voltage csv 不在本机")
@@ -190,7 +191,7 @@ class TestStartBias(unittest.TestCase):
             self.skipTest("ray 不可用")
         self.assertEqual(mean_init_target({"action_bias": {"enabled": True}, "action_dim": 6}),
                          [0.0] * 6)
-        zero_v = [0.875, 0, 0, 0, 0, 0]
+        zero_v = [0.0, 0, 0, 0, 0, 0]
         self.assertEqual(mean_init_target({"action_bias": {"enabled": False},
                                            "zero_volt_action": zero_v}), zero_v)
 

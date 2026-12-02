@@ -10,15 +10,18 @@ import numpy as np
 
 PENALTY_COEF = 0.2
 PENALTY_CAP = 20.0
-# Huber on |dV| / s, then coef * sum, capped. s is 3% of each voltage box,
-# rounded to 0.1 V: CS 48.0, PF1=2 13.8, PF3=4 10.3, PF5=6 10.3,
-# PF7=8 20.9, PF9=10 20.9.
+# 48.0 V 是 ē4 平滑门的定义值，不随盒宽变化。
+CS_STEP_SCALE_V = 48.0
 
 
 def voltage_step_scale(action_min, action_max) -> np.ndarray:
-    """One-decimal 3% of each pair's voltage-box width."""
+    """PF pairs: one-decimal 3% of the box. CS stays at 48.0 V."""
     width = np.asarray(action_max, dtype=float).ravel() - np.asarray(action_min, dtype=float).ravel()
-    return np.round(0.03 * width, 1)
+    scale = np.round(0.03 * width, 1)
+    if scale.size:
+        scale = np.array(scale, dtype=float, copy=True)
+        scale[0] = CS_STEP_SCALE_V
+    return scale
 
 
 def huber(x) -> np.ndarray:

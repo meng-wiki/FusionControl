@@ -477,6 +477,10 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
     except (FileNotFoundError, KeyError, OSError):
         volts = []
     payload["action_origin"] = {"shot": int(ORIGIN_SHOT), "ms": int(ORIGIN_MS), "volts": volts}
+    box = current_voltage_box()
+    payload["action_min"] = box["action_min"]
+    payload["action_max"] = box["action_max"]
+    payload["voltage_step_scale"] = box["voltage_step_scale"]
     payload["start_offset"] = {
         "amp_v": [float(v) for v in START_OFFSET_V],
         "level_scale": {
@@ -562,13 +566,45 @@ RUN_META_SIM_KEYS = (
 )
 
 
+def current_voltage_box() -> dict:
+    """The voltage box and the P_ΔV scale this code will actually apply."""
+    from .default_ray import ACTION_MAX, ACTION_MIN
+    from .voltage_step import voltage_step_scale
+    return {
+        "action_min": [float(value) for value in ACTION_MIN],
+        "action_max": [float(value) for value in ACTION_MAX],
+        "voltage_step_scale": [float(value) for value in voltage_step_scale(ACTION_MIN, ACTION_MAX)],
+    }
+
+
+def _require_voltage_box(meta: dict) -> None:
+    """Refuse a run recorded without this box, or with a different one.
+
+    Old weights were trained inside the CS box that stopped at +100 V.
+    Evaluating them with the current box would silently change every voltage.
+    """
+    expected = current_voltage_box()
+    for key, want in expected.items():
+        if key not in meta:
+            raise ValueError(
+                f"run_meta.json 缺少 {key}。没有电压盒记录的旧权重不能用当前代码评估。")
+        got = [float(value) for value in meta[key]]
+        if len(got) != len(want) or any(abs(left - right) > 1e-6 for left, right in zip(got, want)):
+            raise ValueError(
+                f"run_meta.json 的 {key} 与当前代码不一致：记录 {got}，当前 {want}。"
+                "作废的旧权重不能按新电压盒静默评估。")
+
+
 def apply_run_meta(cfg, run_dir) -> None:
     """Copy the policy-facing simulator settings of a finished run onto cfg.
 
     Evaluation must see the same observation layout, PF3/PF4 wiring and
     residual base as training did, otherwise a checkpoint is misread.
+    A run without ``action_min``, ``action_max`` and ``voltage_step_scale``,
+    or with values that differ from this code, is refused.
     """
     meta = json.loads((Path(run_dir) / "run_meta.json").read_text(encoding="utf-8"))
+    _require_voltage_box(meta)
     sim_meta = dict(meta.get("simulator") or {})
     for key in RUN_META_SIM_KEYS:
         if key in sim_meta:

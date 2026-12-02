@@ -42,7 +42,7 @@ class TestFixedSlopeMap(unittest.TestCase):
         self.assertAlmostEqual(high[0], HI[0])
         low = fixed_slope_volts(-np.ones(6), bias, LO, HI)
         np.testing.assert_allclose(low, np.maximum(bias - fixed_slope(LO, HI), LO))
-        self.assertAlmostEqual(low[0], 68.0 - 799.5)
+        self.assertAlmostEqual(low[0], 68.0 - 1499.0)
 
     def test_inverse_inside_reachable_range(self):
         bias = np.array([-225.8, 21.7, 0.0, -6.4, -142.0, -102.6])
@@ -67,7 +67,7 @@ class TestSimulatorMapChoice(unittest.TestCase):
         sim.reset()
         bias = start_bias_volts(ORIGIN_SHOT, ORIGIN_MS)
         sim.step(np.array([-0.1, 0.0, 0.0, 0.0, 0.0, 0.0]))
-        self.assertAlmostEqual(plant.last_action[0], bias[0] - 0.1 * 799.5)
+        self.assertAlmostEqual(plant.last_action[0], bias[0] - 0.1 * 1499.0)
         np.testing.assert_allclose(sim.zero_volt_policy_action()[[0, 1, 3, 4, 5]],
                                    np.clip(-bias / fixed_slope(LO, HI), -1, 1)[[0, 1, 3, 4, 5]],
                                    atol=1e-6)
@@ -95,13 +95,19 @@ class TestConfigCarriesMap(unittest.TestCase):
         self.assertNotEqual(before, config_fingerprint(cfg))
 
     def test_old_run_meta_without_map_stays_piecewise(self):
-        from projects.exl_50u.dina_control.default_ray import get_config
-        from projects.exl_50u.dina_control.profiles import apply_run_meta
+        from projects.exl_50u.dina_control.default_ray import ACTION_MAX, ACTION_MIN, get_config
+        from projects.exl_50u.dina_control.profiles import apply_run_meta, current_voltage_box
 
         cfg = get_config(start_docker=False)
+        box = current_voltage_box()
         with tempfile.TemporaryDirectory() as tmp:
-            meta = {"simulator": {"obs_version": "v3", "pf34_enabled": True,
-                                  "action_bias": {"enabled": True, "missing": "error"}}}
+            meta = {
+                "simulator": {"obs_version": "v3", "pf34_enabled": True,
+                              "action_bias": {"enabled": True, "missing": "error"}},
+                "action_min": [float(value) for value in ACTION_MIN],
+                "action_max": [float(value) for value in ACTION_MAX],
+                "voltage_step_scale": box["voltage_step_scale"],
+            }
             Path(tmp, "run_meta.json").write_text(json.dumps(meta), encoding="utf-8")
             apply_run_meta(cfg, tmp)
         bias_cfg = dict(cfg.simulator.action_bias)
