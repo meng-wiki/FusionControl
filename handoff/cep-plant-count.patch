@@ -1,0 +1,327 @@
+diff --git a/projects/exl_50u/dina_control/default_ray.py b/projects/exl_50u/dina_control/default_ray.py
+index ae2c599..671ac16 100644
+--- a/projects/exl_50u/dina_control/default_ray.py
++++ b/projects/exl_50u/dina_control/default_ray.py
+@@ -86,7 +86,7 @@ def zero_volt_action(action_min=None, action_max=None) -> list[float]:
+         (0.0 - float(low)) / (float(high) - float(low)) * 2.0 - 1.0
+         for low, high in zip(lo, hi)
+     ]
+-# 30 rollout + 1 spare (driver reset) + 1 evaluation.
++# Default when DINA_NUM_PLANTS is unset: 30 rollout + 1 spare + 1 evaluation.
+ NATIVE_PLANT_COUNT = 32
+ # Native runs keep this batch so 48 plants do not change the PPO update.
+ FIXED_TRAIN_BATCH = 6000
+@@ -747,6 +747,33 @@ def resolved_plant_count(default: int = NATIVE_PLANT_COUNT) -> int:
+     return max(int(raw), 2)
+ 
+ 
++def formal_plant_count(explicit: int | None = None) -> int:
++    """Plant count for a full run. ``DINA_NUM_PLANTS`` wins over ``explicit``.
++
++    Unset keeps 32. Any integer of 2 or more is accepted, so one job can
++    start as many plants as it has cores instead of leaving those cores idle.
++    """
++    raw = os.environ.get("DINA_NUM_PLANTS", "").strip()
++    if raw:
++        value = int(raw)
++    elif explicit is not None:
++        value = int(explicit)
++    else:
++        value = int(NATIVE_PLANT_COUNT)
++    if value < 2:
++        raise ValueError(f"植物数至少为 2，收到 {value}")
++    return value
++
++
++def ray_cpu_slots(num_plants: int) -> int:
++    """Ray CPU slots for a native plant set.
++
++    One slot per rollout runner. One plant stays spare for the driver reset
++    and one serves evaluation, so the slot count is ``num_plants - 2``.
++    """
++    return max(int(num_plants) - 2, 1)
++
++
+ def fixed_train_batch() -> int:
+     """DINA_TRAIN_BATCH overrides the fixed 6000-step batch (plan 7.2, option two)."""
+     raw = os.environ.get("DINA_TRAIN_BATCH", "").strip()
+@@ -1087,7 +1114,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
+     api_stack.enable_env_runner_and_connector_v2 = False
+ 
+     env_runners = trainer.env_runners = ml_collections.ConfigDict()
+-    env_runners.num_env_runners = max(num_containers - 2, 1)
++    env_runners.num_env_runners = ray_cpu_slots(num_containers)
+     runners_env = os.environ.get("DINA_NUM_ENV_RUNNERS", "").strip()
+     if runners_env:
+         env_runners.num_env_runners = max(int(runners_env), 1)
+diff --git a/projects/exl_50u/dina_control/profiles.py b/projects/exl_50u/dina_control/profiles.py
+index c45af41..0862170 100644
+--- a/projects/exl_50u/dina_control/profiles.py
++++ b/projects/exl_50u/dina_control/profiles.py
+@@ -126,10 +126,11 @@ def apply_profile(cfg, profile: str, *, num_plants: int | None = None):
+     sim.stop_rules = bool(spec["stop_rules"])
+     runners = cfg.trainer.env_runners
+     training = cfg.trainer.training
+-    from .default_ray import fixed_train_batch
++    from .default_ray import fixed_train_batch, ray_cpu_slots
+     from .multinode import fragment_for
+     if plants is not None and spec["plant_mode"] != "surrogate" and not runners_fixed():
+-        runners.num_env_runners = max(int(plants) - 2, 1)
++        runners.num_env_runners = ray_cpu_slots(plants)
++        runners.num_cpus_per_env_runner = 1
+     if spec["rollout_fragment_length"] is not None:
+         runners.rollout_fragment_length = int(spec["rollout_fragment_length"])
+     elif os.environ.get("DINA_FRAGMENT", "").strip():
+@@ -514,7 +515,20 @@ def build_config(profile: str = "full", *, seed: int = 0, run_tag: str = "main",
+     if not start_plants and mode in ("native", "docker"):
+         mode = "off"
+     os.environ["DINA_PLANT_MODE"] = mode
+-    plants = _plant_count(spec, num_plants if num_plants is not None else cli.get("num_plants"))
++    explicit = num_plants if num_plants is not None else cli.get("num_plants")
++    if str(profile) == "full":
++        from .default_ray import budget_steps, formal_plant_count
++        from .selection import E1_FACTOR, E1_PATIENCE, e1_count_from_iteration
++        if budget_steps() == 1_200_000:
++            e1_from = e1_count_from_iteration()
++            if e1_from != 980 or E1_FACTOR != 0.98 or E1_PATIENCE != 6:
++                raise ValueError(
++                    "120 万步正式训练要求 DINA_E1_FROM_ITERATION=980，"
++                    "系数为 0.98，耐心为 6。"
++                    f"当前起算轮次 {e1_from}，系数 {E1_FACTOR}，耐心 {E1_PATIENCE}。")
++        plants = formal_plant_count(explicit)
++    else:
++        plants = _plant_count(spec, explicit)
+     previous_plants = os.environ.get("DINA_NUM_PLANTS")
+     if plants is not None and mode == "native":
+         os.environ["DINA_NUM_PLANTS"] = str(plants)
+diff --git a/projects/exl_50u/dina_control/selection.py b/projects/exl_50u/dina_control/selection.py
+index 1d940e5..7242028 100644
+--- a/projects/exl_50u/dina_control/selection.py
++++ b/projects/exl_50u/dina_control/selection.py
+@@ -6,6 +6,7 @@ reach the end do not enter that mean. ``J`` is not used.
+ from __future__ import annotations
+ 
+ import math
++import os
+ 
+ FAST_EVERY = 20
+ EARLY_STOP_STEPS = 200_000
+@@ -20,6 +21,22 @@ NEIGHBOR_DELTAS = (-10, -5, 5, 10)
+ MAX_CANDIDATES = 8
+ 
+ 
++def e1_count_from_iteration() -> int:
++    """0 keeps the historical gate at ``EARLY_STOP_STEPS``.
++
++    A formal 1.2M-step run sets ``DINA_E1_FROM_ITERATION=980``. Iterations
++    before that may still refresh ``best_e4`` and must not add to the stop
++    streak. E3 keeps using ``EARLY_STOP_STEPS``.
++    """
++    raw = os.environ.get("DINA_E1_FROM_ITERATION", "").strip()
++    if not raw:
++        return 0
++    value = int(raw)
++    if value < 0:
++        raise ValueError(f"DINA_E1_FROM_ITERATION 必须 >= 0，收到 {raw}")
++    return value
++
++
+ def empty_fast_state() -> dict:
+     return {
+         "best_e4": None,
+@@ -59,7 +76,12 @@ def note_fast_eval(state: dict | None, *, env_steps: int, iteration: int,
+     total = int(n_total)
+     complete = alive == total and _finite(e4)
+     previous = out.get("best_e4")
+-    if steps >= EARLY_STOP_STEPS and _finite(previous):
++    e1_from = e1_count_from_iteration()
++    if e1_from <= 0:
++        e1_ready = steps >= EARLY_STOP_STEPS
++    else:
++        e1_ready = int(iteration) >= e1_from
++    if e1_ready and _finite(previous):
+         improved = complete and float(e4) < E1_FACTOR * float(previous)
+         out["e1_streak"] = 0 if improved else int(out.get("e1_streak") or 0) + 1
+     disrupt = max(int(n_disrupt), 0)
+diff --git a/tests/projects/exl_50u/dina_control/test_paper_lr_budget.py b/tests/projects/exl_50u/dina_control/test_paper_lr_budget.py
+index 014cfb3..0f7384b 100644
+--- a/tests/projects/exl_50u/dina_control/test_paper_lr_budget.py
++++ b/tests/projects/exl_50u/dina_control/test_paper_lr_budget.py
+@@ -136,10 +136,12 @@ class TestBudgetItersAndReaders(unittest.TestCase):
+ 
+         saved = {key: os.environ.get(key) for key in (
+             "DINA_BUDGET_STEPS", "DINA_NUM_ITERS", "DINA_RESULTS_DIR", "DINA_TRAIN_BATCH",
++            "DINA_E1_FROM_ITERATION",
+         )}
+         try:
+             os.environ.pop("DINA_BUDGET_STEPS", None)
+             os.environ.pop("DINA_NUM_ITERS", None)
++            os.environ.pop("DINA_E1_FROM_ITERATION", None)
+             os.environ["DINA_TRAIN_BATCH"] = "960"
+             with tempfile.TemporaryDirectory() as tmp:
+                 os.environ["DINA_RESULTS_DIR"] = tmp
+@@ -147,6 +149,7 @@ class TestBudgetItersAndReaders(unittest.TestCase):
+                                    start_plants=False, record=True)
+                 self.assertEqual(int(cfg.trainer.num_iters), 625)
+             os.environ["DINA_BUDGET_STEPS"] = "1200000"
++            os.environ["DINA_E1_FROM_ITERATION"] = "980"
+             with tempfile.TemporaryDirectory() as tmp:
+                 os.environ["DINA_RESULTS_DIR"] = tmp
+                 cfg = build_config(profile="full", seed=0, run_tag="b1200",
+@@ -392,5 +395,156 @@ class TestBudgetItersAndReaders(unittest.TestCase):
+                     os.environ[key] = value
+ 
+ 
++class TestFormalPlantsAndE1Gate(unittest.TestCase):
++    def _saved(self):
++        keys = (
++            "DINA_NUM_PLANTS", "DINA_TRAIN_BATCH", "DINA_BUDGET_STEPS",
++            "DINA_NUM_ITERS", "DINA_RESULTS_DIR", "DINA_E1_FROM_ITERATION",
++            "DINA_NUM_ENV_RUNNERS", "DINA_PLANT_ENDPOINTS",
++        )
++        return {key: os.environ.get(key) for key in keys}
++
++    def _restore(self, saved):
++        for key, value in saved.items():
++            if value is None:
++                os.environ.pop(key, None)
++            else:
++                os.environ[key] = value
++
++    def test_full_profile_defaults_to_32_plants_and_30_ray_slots(self):
++        from projects.exl_50u.dina_control.default_ray import (
++            formal_plant_count, ray_cpu_slots,
++        )
++        from projects.exl_50u.dina_control.profiles import build_config
++
++        saved = self._saved()
++        try:
++            os.environ.pop("DINA_NUM_PLANTS", None)
++            os.environ.pop("DINA_BUDGET_STEPS", None)
++            os.environ.pop("DINA_NUM_ITERS", None)
++            os.environ.pop("DINA_NUM_ENV_RUNNERS", None)
++            os.environ.pop("DINA_PLANT_ENDPOINTS", None)
++            os.environ["DINA_TRAIN_BATCH"] = "960"
++            self.assertEqual(formal_plant_count(), 32)
++            self.assertEqual(ray_cpu_slots(32), 30)
++            with tempfile.TemporaryDirectory() as tmp:
++                os.environ["DINA_RESULTS_DIR"] = tmp
++                cfg = build_config(profile="full", seed=0, run_tag="plants32",
++                                   start_plants=False, record=False)
++            runners = cfg.trainer.env_runners
++            self.assertEqual(int(runners.num_env_runners), 30)
++            self.assertEqual(int(runners.num_cpus_per_env_runner), 1)
++            self.assertEqual(
++                int(runners.num_env_runners) * int(runners.num_cpus_per_env_runner),
++                ray_cpu_slots(32))
++        finally:
++            self._restore(saved)
++
++    def test_dina_num_plants_fills_128_cores_and_overrides_explicit_32(self):
++        from projects.exl_50u.dina_control.default_ray import ray_cpu_slots
++        from projects.exl_50u.dina_control.profiles import build_config
++
++        saved = self._saved()
++        try:
++            os.environ.pop("DINA_BUDGET_STEPS", None)
++            os.environ.pop("DINA_NUM_ITERS", None)
++            os.environ.pop("DINA_NUM_ENV_RUNNERS", None)
++            os.environ.pop("DINA_PLANT_ENDPOINTS", None)
++            os.environ["DINA_TRAIN_BATCH"] = "960"
++            os.environ["DINA_NUM_PLANTS"] = "128"
++            self.assertEqual(ray_cpu_slots(128), 126)
++            with tempfile.TemporaryDirectory() as tmp:
++                os.environ["DINA_RESULTS_DIR"] = tmp
++                cfg = build_config(profile="full", seed=0, run_tag="plants128",
++                                   start_plants=False, record=False, num_plants=32)
++            runners = cfg.trainer.env_runners
++            self.assertEqual(int(runners.num_env_runners), 126)
++            self.assertEqual(int(runners.num_cpus_per_env_runner), 1)
++            self.assertEqual(
++                int(runners.num_env_runners) * int(runners.num_cpus_per_env_runner),
++                126)
++            os.environ["DINA_NUM_PLANTS"] = "1"
++            with tempfile.TemporaryDirectory() as tmp:
++                os.environ["DINA_RESULTS_DIR"] = tmp
++                with self.assertRaises(ValueError) as caught:
++                    build_config(profile="full", seed=0, run_tag="plants1",
++                                 start_plants=False, record=False)
++            self.assertIn("至少为 2", str(caught.exception))
++        finally:
++            self._restore(saved)
++
++    def test_budget_1200k_requires_e1_from_iteration_980(self):
++        from projects.exl_50u.dina_control.profiles import build_config
++        from projects.exl_50u.dina_control.selection import note_fast_eval
++
++        saved = self._saved()
++        try:
++            os.environ.pop("DINA_NUM_ITERS", None)
++            os.environ["DINA_TRAIN_BATCH"] = "960"
++            os.environ["DINA_BUDGET_STEPS"] = "1200000"
++            os.environ.pop("DINA_E1_FROM_ITERATION", None)
++            with tempfile.TemporaryDirectory() as tmp:
++                os.environ["DINA_RESULTS_DIR"] = tmp
++                with self.assertRaises(ValueError) as missing:
++                    build_config(profile="full", seed=0, run_tag="noe1",
++                                 start_plants=False, record=False)
++            self.assertIn("980", str(missing.exception))
++            os.environ["DINA_E1_FROM_ITERATION"] = "960"
++            with tempfile.TemporaryDirectory() as tmp:
++                os.environ["DINA_RESULTS_DIR"] = tmp
++                with self.assertRaises(ValueError):
++                    build_config(profile="full", seed=0, run_tag="earlye1",
++                                 start_plants=False, record=False)
++            os.environ["DINA_E1_FROM_ITERATION"] = "980"
++            with tempfile.TemporaryDirectory() as tmp:
++                os.environ["DINA_RESULTS_DIR"] = tmp
++                cfg = build_config(profile="full", seed=0, run_tag="e1980",
++                                   start_plants=False, record=False)
++            self.assertEqual(int(cfg.trainer.num_iters), 1250)
++
++            state = note_fast_eval(
++                None, env_steps=20 * 960, iteration=20, e4=0.05,
++                n_alive=5, n_total=5)
++            self.assertEqual(state["best_e4"], 0.05)
++            self.assertEqual(state["e1_streak"], 0)
++            for iteration in range(40, 961, 20):
++                state = note_fast_eval(
++                    state, env_steps=iteration * 960, iteration=iteration,
++                    e4=0.04 if iteration == 960 else 0.05,
++                    n_alive=5, n_total=5)
++                self.assertEqual(state["e1_streak"], 0, iteration)
++                self.assertNotEqual(state["rule"], "E1")
++            self.assertEqual(state["best_e4"], 0.04)
++            self.assertEqual(state["best_iteration"], 960)
++            state = note_fast_eval(
++                state, env_steps=980 * 960, iteration=980, e4=0.04,
++                n_alive=5, n_total=5)
++            self.assertEqual(state["e1_streak"], 1)
++            self.assertEqual(state["best_e4"], 0.04)
++        finally:
++            self._restore(saved)
++
++    def test_unset_e1_from_iteration_keeps_the_200k_step_gate(self):
++        from projects.exl_50u.dina_control.selection import note_fast_eval
++
++        saved = os.environ.get("DINA_E1_FROM_ITERATION")
++        os.environ.pop("DINA_E1_FROM_ITERATION", None)
++        try:
++            state = note_fast_eval(
++                None, env_steps=1_000, iteration=20, e4=0.05,
++                n_alive=5, n_total=5)
++            self.assertEqual(state["e1_streak"], 0)
++            state = note_fast_eval(
++                state, env_steps=200_000, iteration=220, e4=0.05,
++                n_alive=5, n_total=5)
++            self.assertEqual(state["e1_streak"], 1)
++            self.assertEqual(EARLY_STOP_STEPS, 200_000)
++        finally:
++            if saved is None:
++                os.environ.pop("DINA_E1_FROM_ITERATION", None)
++            else:
++                os.environ["DINA_E1_FROM_ITERATION"] = saved
++
++
+ if __name__ == "__main__":
+     unittest.main()
