@@ -44,6 +44,11 @@
 
 两炮都记上 ē4：延迟 8 ms 4/4；噪声 0 倍、延迟 0 3/4（缺种子 3）；噪声 2 倍、植物 1.5 倍 0/4。
 
+## 20561 噪声 1.5 倍（2026-12-04 补齐）
+种子 0：9/9，平均 P_ΔV 1.6438，ē4 0.0274。
+种子 1：9/9，平均 P_ΔV 1.5847，ē4 0.0284。
+种子 2：6/9，平均 P_ΔV 1.7369。3 条一上来就破裂，没有 P_ΔV。不记 ē4。
+
 ## 数据位置（nkuai）
 - 名义汇总：/home/nkuai/data/workarea/p0-reach-reselect/full_reeval_summary.csv
 - 鲁棒性：各节点 outrobust/episodes（电光云 /data/home/dg006703/runs/p0-full/outrobust，nkuai /home/nkuai/data/workarea/p0-reach-reselect/outrobust，电信 /root/mengwq/runs/p0-reach/outrobust）
