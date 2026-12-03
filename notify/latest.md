@@ -1,9 +1,5 @@
-# 可发表性与线圈可达电压：需要你决定下一步
+# dina-train 数据已迁到 nkuai
 
-现在还不够投 CEP：两炮都有 ē4 的只有种子 0（1/5）。
+DINA RL 数据 9749 个文件、13.90 GiB 已迁到 nkuai 的 /home/nkuai/data/workarea/from-dina-train/，核对一致，源上已删。清单 MANIFEST.md 在同一目录。
 
-CS 到不了 -1000 V 是代码映射造成的：原点 -35.83 V、斜率 799.5 V/单位，评估时 CS 最低 -835.3 V。PF7-8 正向只到 +169.9 V，PF9-10 只到 +126 V；只有 PF3-4 用满。
-
-建议先做两步不训练的：统计各线圈贴边步数；按 14795 整窗在已有检查点里重挑权重。不够再改分段映射重训五种子。
-
-报告：docs/publishability-and-voltage-reach-zh.md
+源上还有约 4.8 GB 反射计数据（DPR_v1、DPR_migration_20261201 及 tar.gz）未迁，租赁到期会丢。要不要也迁？
