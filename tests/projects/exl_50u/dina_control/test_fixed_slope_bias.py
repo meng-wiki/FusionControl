@@ -21,6 +21,17 @@ LO = np.asarray(ACTION_MIN, dtype=float)
 HI = np.asarray(ACTION_MAX, dtype=float)
 
 
+class TestPiecewiseEdges(unittest.TestCase):
+    def test_action_edges_fill_the_nominal_box(self):
+        bias = np.array([-35.83, 16.67, 0.0, 4.74, -178.12, -221.99])
+        low = biased_volts(-np.ones(6), bias, LO, HI)
+        high = biased_volts(np.ones(6), bias, LO, HI)
+        np.testing.assert_allclose(low, LO)
+        np.testing.assert_allclose(high, HI)
+        self.assertAlmostEqual(float(low[0]), -1499.0)
+        self.assertAlmostEqual(float(high[0]), 100.0)
+
+
 class TestFixedSlopeMap(unittest.TestCase):
     def test_zero_action_is_bias(self):
         bias = np.array([-373.0, -16.5, 0.0, -2.7, -150.0, -78.1])
@@ -84,14 +95,14 @@ class TestSimulatorMapChoice(unittest.TestCase):
 
 
 class TestConfigCarriesMap(unittest.TestCase):
-    def test_new_config_uses_fixed_slope_and_fingerprint_sees_it(self):
+    def test_new_config_uses_piecewise_and_fingerprint_sees_it(self):
         from projects.exl_50u.dina_control.default_ray import get_config
         from projects.exl_50u.dina_control.profiles import config_fingerprint
 
         cfg = get_config(start_docker=False)
-        self.assertEqual(cfg.simulator.action_bias["map"], FIXED_SLOPE_MAP)
+        self.assertEqual(cfg.simulator.action_bias["map"], PIECEWISE_MAP)
         before = config_fingerprint(cfg)
-        cfg.simulator.action_bias = {"enabled": True, "missing": "error", "map": PIECEWISE_MAP}
+        cfg.simulator.action_bias = {"enabled": True, "missing": "error", "map": FIXED_SLOPE_MAP}
         self.assertNotEqual(before, config_fingerprint(cfg))
 
     def test_old_run_meta_without_map_stays_piecewise(self):

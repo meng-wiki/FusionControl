@@ -545,9 +545,9 @@ def sync_obs_model(cfg) -> None:
 
 
 def action_bias_config(enabled: bool) -> dict:
-    """Bias stays the start-row inverted voltage; only the action-to-volt slope is fixed."""
-    from .start_bias import FIXED_SLOPE_MAP
-    return {"enabled": bool(enabled), "missing": "error", "map": FIXED_SLOPE_MAP}
+    """Bias stays the 14488/700 ms row. Each side of that origin spans its half of the box."""
+    from .start_bias import PIECEWISE_MAP
+    return {"enabled": bool(enabled), "missing": "error", "map": PIECEWISE_MAP}
 
 
 def eval_mode() -> str:
