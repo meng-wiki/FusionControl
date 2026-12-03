@@ -42,7 +42,8 @@ class TestSchemeNumbers(unittest.TestCase):
     def test_coil_penalty_and_name(self):
         amps = np.zeros(11)
         amps[0] = 0.95 * 30000.0
-        self.assertAlmostEqual(coil_penalty(amps), 2.5, places=6)
+        # r=0.95, onset 0.80, width 0.20: 10 * (0.15/0.20)^2 = 5.625
+        self.assertAlmostEqual(coil_penalty(amps), 5.625, places=6)
         amps[0] = 30000.0
         self.assertEqual(coil_limit_name(amps), "CS")
         self.assertAlmostEqual(coil_penalty(amps), 10.0, places=6)

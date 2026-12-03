@@ -17,8 +17,8 @@ COIL_LIMIT_A = np.array(
     dtype=float,
 ) * 1000.0
 COIL_PENALTY_CAP = 30.0
-_ONSET = 0.90
-_WIDTH = 0.10
+_ONSET = 0.80
+_WIDTH = 0.20
 
 
 def _amps(ipf) -> np.ndarray:
@@ -36,7 +36,7 @@ def coil_ratios(ipf) -> np.ndarray:
 def coil_penalty(ipf) -> float:
     """Percent-scale penalty, capped at 30.
 
-    Each coil contributes ``10 * max(0, (r - 0.90) / 0.10) ** 2``.
+    Each coil contributes ``10 * max(0, (r - 0.80) / 0.20) ** 2``.
     """
     ratio = coil_ratios(ipf)
     raw = 10.0 * float(np.sum(np.maximum(0.0, (ratio - _ONSET) / _WIDTH) ** 2))
