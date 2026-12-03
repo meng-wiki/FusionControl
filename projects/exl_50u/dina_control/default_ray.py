@@ -86,7 +86,7 @@ def zero_volt_action(action_min=None, action_max=None) -> list[float]:
         (0.0 - float(low)) / (float(high) - float(low)) * 2.0 - 1.0
         for low, high in zip(lo, hi)
     ]
-# 30 rollout + 1 spare (driver reset) + 1 evaluation.
+# Default when DINA_NUM_PLANTS is unset: 30 rollout + 1 spare + 1 evaluation.
 NATIVE_PLANT_COUNT = 32
 # Native runs keep this batch so 48 plants do not change the PPO update.
 FIXED_TRAIN_BATCH = 6000
@@ -747,6 +747,33 @@ def resolved_plant_count(default: int = NATIVE_PLANT_COUNT) -> int:
     return max(int(raw), 2)
 
 
+def formal_plant_count(explicit: int | None = None) -> int:
+    """Plant count for a full run. ``DINA_NUM_PLANTS`` wins over ``explicit``.
+
+    Unset keeps 32. Any integer of 2 or more is accepted, so one job can
+    start as many plants as it has cores instead of leaving those cores idle.
+    """
+    raw = os.environ.get("DINA_NUM_PLANTS", "").strip()
+    if raw:
+        value = int(raw)
+    elif explicit is not None:
+        value = int(explicit)
+    else:
+        value = int(NATIVE_PLANT_COUNT)
+    if value < 2:
+        raise ValueError(f"植物数至少为 2，收到 {value}")
+    return value
+
+
+def ray_cpu_slots(num_plants: int) -> int:
+    """Ray CPU slots for a native plant set.
+
+    One slot per rollout runner. One plant stays spare for the driver reset
+    and one serves evaluation, so the slot count is ``num_plants - 2``.
+    """
+    return max(int(num_plants) - 2, 1)
+
+
 def fixed_train_batch() -> int:
     """DINA_TRAIN_BATCH overrides the fixed 6000-step batch (plan 7.2, option two)."""
     raw = os.environ.get("DINA_TRAIN_BATCH", "").strip()
@@ -1087,7 +1114,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
     api_stack.enable_env_runner_and_connector_v2 = False
 
     env_runners = trainer.env_runners = ml_collections.ConfigDict()
-    env_runners.num_env_runners = max(num_containers - 2, 1)
+    env_runners.num_env_runners = ray_cpu_slots(num_containers)
     runners_env = os.environ.get("DINA_NUM_ENV_RUNNERS", "").strip()
     if runners_env:
         env_runners.num_env_runners = max(int(runners_env), 1)

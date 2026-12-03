@@ -136,10 +136,12 @@ class TestBudgetItersAndReaders(unittest.TestCase):
 
         saved = {key: os.environ.get(key) for key in (
             "DINA_BUDGET_STEPS", "DINA_NUM_ITERS", "DINA_RESULTS_DIR", "DINA_TRAIN_BATCH",
+            "DINA_E1_FROM_ITERATION",
         )}
         try:
             os.environ.pop("DINA_BUDGET_STEPS", None)
             os.environ.pop("DINA_NUM_ITERS", None)
+            os.environ.pop("DINA_E1_FROM_ITERATION", None)
             os.environ["DINA_TRAIN_BATCH"] = "960"
             with tempfile.TemporaryDirectory() as tmp:
                 os.environ["DINA_RESULTS_DIR"] = tmp
@@ -147,6 +149,7 @@ class TestBudgetItersAndReaders(unittest.TestCase):
                                    start_plants=False, record=True)
                 self.assertEqual(int(cfg.trainer.num_iters), 625)
             os.environ["DINA_BUDGET_STEPS"] = "1200000"
+            os.environ["DINA_E1_FROM_ITERATION"] = "980"
             with tempfile.TemporaryDirectory() as tmp:
                 os.environ["DINA_RESULTS_DIR"] = tmp
                 cfg = build_config(profile="full", seed=0, run_tag="b1200",
@@ -390,6 +393,190 @@ class TestBudgetItersAndReaders(unittest.TestCase):
                     os.environ.pop(key, None)
                 else:
                     os.environ[key] = value
+
+
+class TestFormalPlantsAndE1Gate(unittest.TestCase):
+    def _saved(self):
+        keys = (
+            "DINA_NUM_PLANTS", "DINA_TRAIN_BATCH", "DINA_BUDGET_STEPS",
+            "DINA_NUM_ITERS", "DINA_RESULTS_DIR", "DINA_E1_FROM_ITERATION",
+            "DINA_NUM_ENV_RUNNERS", "DINA_PLANT_ENDPOINTS",
+            "DINA_CHECKPOINT_FREQUENCY",
+        )
+        return {key: os.environ.get(key) for key in keys}
+
+    def _restore(self, saved):
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def test_full_profile_defaults_to_32_plants_and_30_ray_slots(self):
+        from projects.exl_50u.dina_control.default_ray import (
+            formal_plant_count, ray_cpu_slots,
+        )
+        from projects.exl_50u.dina_control.profiles import build_config
+
+        saved = self._saved()
+        try:
+            os.environ.pop("DINA_NUM_PLANTS", None)
+            os.environ.pop("DINA_BUDGET_STEPS", None)
+            os.environ.pop("DINA_NUM_ITERS", None)
+            os.environ.pop("DINA_NUM_ENV_RUNNERS", None)
+            os.environ.pop("DINA_PLANT_ENDPOINTS", None)
+            os.environ["DINA_TRAIN_BATCH"] = "960"
+            self.assertEqual(formal_plant_count(), 32)
+            self.assertEqual(ray_cpu_slots(32), 30)
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["DINA_RESULTS_DIR"] = tmp
+                cfg = build_config(profile="full", seed=0, run_tag="plants32",
+                                   start_plants=False, record=False)
+            runners = cfg.trainer.env_runners
+            self.assertEqual(int(runners.num_env_runners), 30)
+            self.assertEqual(int(runners.num_cpus_per_env_runner), 1)
+            self.assertEqual(
+                int(runners.num_env_runners) * int(runners.num_cpus_per_env_runner),
+                ray_cpu_slots(32))
+        finally:
+            self._restore(saved)
+
+    def test_dina_num_plants_fills_128_cores_and_overrides_explicit_32(self):
+        from projects.exl_50u.dina_control.default_ray import ray_cpu_slots
+        from projects.exl_50u.dina_control.profiles import build_config
+
+        saved = self._saved()
+        try:
+            os.environ.pop("DINA_BUDGET_STEPS", None)
+            os.environ.pop("DINA_NUM_ITERS", None)
+            os.environ.pop("DINA_NUM_ENV_RUNNERS", None)
+            os.environ.pop("DINA_PLANT_ENDPOINTS", None)
+            os.environ["DINA_TRAIN_BATCH"] = "960"
+            os.environ["DINA_NUM_PLANTS"] = "128"
+            self.assertEqual(ray_cpu_slots(128), 126)
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["DINA_RESULTS_DIR"] = tmp
+                cfg = build_config(profile="full", seed=0, run_tag="plants128",
+                                   start_plants=False, record=False, num_plants=32)
+            runners = cfg.trainer.env_runners
+            self.assertEqual(int(runners.num_env_runners), 126)
+            self.assertEqual(int(runners.num_cpus_per_env_runner), 1)
+            self.assertEqual(
+                int(runners.num_env_runners) * int(runners.num_cpus_per_env_runner),
+                126)
+            os.environ["DINA_NUM_PLANTS"] = "1"
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["DINA_RESULTS_DIR"] = tmp
+                with self.assertRaises(ValueError) as caught:
+                    build_config(profile="full", seed=0, run_tag="plants1",
+                                 start_plants=False, record=False)
+            self.assertIn("至少为 2", str(caught.exception))
+        finally:
+            self._restore(saved)
+
+    def test_budget_1200k_requires_e1_from_iteration_980(self):
+        from projects.exl_50u.dina_control.profiles import build_config
+        from projects.exl_50u.dina_control.selection import note_fast_eval
+
+        saved = self._saved()
+        try:
+            os.environ.pop("DINA_NUM_ITERS", None)
+            os.environ["DINA_TRAIN_BATCH"] = "960"
+            os.environ["DINA_BUDGET_STEPS"] = "1200000"
+            os.environ.pop("DINA_E1_FROM_ITERATION", None)
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["DINA_RESULTS_DIR"] = tmp
+                with self.assertRaises(ValueError) as missing:
+                    build_config(profile="full", seed=0, run_tag="noe1",
+                                 start_plants=False, record=False)
+            self.assertIn("980", str(missing.exception))
+            os.environ["DINA_E1_FROM_ITERATION"] = "960"
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["DINA_RESULTS_DIR"] = tmp
+                with self.assertRaises(ValueError):
+                    build_config(profile="full", seed=0, run_tag="earlye1",
+                                 start_plants=False, record=False)
+            os.environ["DINA_E1_FROM_ITERATION"] = "980"
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["DINA_RESULTS_DIR"] = tmp
+                cfg = build_config(profile="full", seed=0, run_tag="e1980",
+                                   start_plants=False, record=False)
+            self.assertEqual(int(cfg.trainer.num_iters), 1250)
+
+            state = note_fast_eval(
+                None, env_steps=20 * 960, iteration=20, e4=0.05,
+                n_alive=5, n_total=5)
+            self.assertEqual(state["best_e4"], 0.05)
+            self.assertEqual(state["e1_streak"], 0)
+            for iteration in range(40, 961, 20):
+                state = note_fast_eval(
+                    state, env_steps=iteration * 960, iteration=iteration,
+                    e4=0.04 if iteration == 960 else 0.05,
+                    n_alive=5, n_total=5)
+                self.assertEqual(state["e1_streak"], 0, iteration)
+                self.assertNotEqual(state["rule"], "E1")
+            self.assertEqual(state["best_e4"], 0.04)
+            self.assertEqual(state["best_iteration"], 960)
+            state = note_fast_eval(
+                state, env_steps=980 * 960, iteration=980, e4=0.04,
+                n_alive=5, n_total=5)
+            self.assertEqual(state["e1_streak"], 1)
+            self.assertEqual(state["best_e4"], 0.04)
+        finally:
+            self._restore(saved)
+
+    def test_unset_e1_from_iteration_keeps_the_200k_step_gate(self):
+        from projects.exl_50u.dina_control.selection import note_fast_eval
+
+        saved = os.environ.get("DINA_E1_FROM_ITERATION")
+        os.environ.pop("DINA_E1_FROM_ITERATION", None)
+        try:
+            state = note_fast_eval(
+                None, env_steps=1_000, iteration=20, e4=0.05,
+                n_alive=5, n_total=5)
+            self.assertEqual(state["e1_streak"], 0)
+            state = note_fast_eval(
+                state, env_steps=200_000, iteration=220, e4=0.05,
+                n_alive=5, n_total=5)
+            self.assertEqual(state["e1_streak"], 1)
+            self.assertEqual(EARLY_STOP_STEPS, 200_000)
+        finally:
+            if saved is None:
+                os.environ.pop("DINA_E1_FROM_ITERATION", None)
+            else:
+                os.environ["DINA_E1_FROM_ITERATION"] = saved
+
+    def test_checkpoint_every_100_keeps_the_final_copy(self):
+        from projects.exl_50u.dina_control.profiles import build_config
+
+        saved = self._saved()
+        try:
+            os.environ.pop("DINA_BUDGET_STEPS", None)
+            os.environ.pop("DINA_NUM_ITERS", None)
+            os.environ.pop("DINA_E1_FROM_ITERATION", None)
+            os.environ.pop("DINA_CHECKPOINT_FREQUENCY", None)
+            os.environ["DINA_TRAIN_BATCH"] = "960"
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["DINA_RESULTS_DIR"] = tmp
+                cfg = build_config(profile="full", seed=0, run_tag="ckpt5",
+                                   start_plants=False, record=False)
+            self.assertEqual(int(cfg.trainer.checkpoint.checkpoint_frequency), 5)
+            os.environ["DINA_CHECKPOINT_FREQUENCY"] = "100"
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["DINA_RESULTS_DIR"] = tmp
+                cfg = build_config(profile="full", seed=0, run_tag="ckpt100",
+                                   start_plants=False, record=False)
+            self.assertEqual(int(cfg.trainer.checkpoint.checkpoint_frequency), 100)
+            self.assertIsNone(cfg.trainer.checkpoint.num_to_keep)
+            self.assertTrue(bool(cfg.trainer.checkpoint.checkpoint_at_end))
+            os.environ["DINA_CHECKPOINT_FREQUENCY"] = "0"
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["DINA_RESULTS_DIR"] = tmp
+                with self.assertRaises(ValueError):
+                    build_config(profile="full", seed=0, run_tag="ckpt0",
+                                 start_plants=False, record=False)
+        finally:
+            self._restore(saved)
 
 
 if __name__ == "__main__":
