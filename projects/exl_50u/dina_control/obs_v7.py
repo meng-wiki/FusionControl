@@ -16,6 +16,7 @@ the spec value (±5).
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +32,43 @@ CRITIC_V7_DIM = CRITIC_DIM + BIAS_EMA_DIM + BIAS_GATE_DIM
 OBS_V7_BODY = OBS_V7_DIM + CRITIC_V7_DIM + ABS_TARGET_DIM
 OBS_V7_TOTAL = OBS_V7_BODY + 1
 INTEGRAL_CHANNELS = ("ip", "rmin", "rmax")
+_TRUE = ("1", "true", "yes", "on")
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return bool(default)
+    return raw in _TRUE
+
+
+def integral_enabled(spec: dict | None = None) -> bool:
+    """Default on. ``DINA_INTEGRAL=off`` holds z and z_κ at 0."""
+    if spec is not None and "enabled" in spec and spec["enabled"] is not None:
+        if not os.environ.get("DINA_INTEGRAL", "").strip():
+            return bool(spec["enabled"])
+    return _env_flag("DINA_INTEGRAL", True)
+
+
+def derivative_enabled(spec: dict | None = None) -> bool:
+    """Default off. ``DINA_DERIVATIVE_OBS=on`` replaces the integral columns."""
+    if spec is not None and "enabled" in spec and spec["enabled"] is not None:
+        if not os.environ.get("DINA_DERIVATIVE_OBS", "").strip():
+            return bool(spec["enabled"])
+    return _env_flag("DINA_DERIVATIVE_OBS", False)
+
+
+def bias_rmin_enabled() -> bool:
+    """Default off. ``DINA_BIAS_RMIN=on`` adds Rmin to the flat-top bias term."""
+    return _env_flag("DINA_BIAS_RMIN", False)
+
+
+def active_v7_dims() -> dict:
+    """Widths actually used. With every switch off these match the constants."""
+    bias = 4 if bias_rmin_enabled() else BIAS_EMA_DIM
+    critic = CRITIC_DIM + bias + BIAS_GATE_DIM
+    body = OBS_V7_DIM + critic + ABS_TARGET_DIM
+    return {"bias": int(bias), "body": int(body), "total": int(body + 1)}
 # ê and dref are 4-vectors (Ip, Rmin, Rmax, κ). The three integrals take
 # items 0, 1 and 2, in that channel order.
 _SOURCE_INDEX = (0, 1, 2)
@@ -68,6 +106,7 @@ def load_integral(path: Path | None = None) -> dict:
     out["pause_volt"] = float(out["pause_volt"])
     out["pause_coil"] = float(out["pause_coil"])
     out["dt_ms"] = float(out.get("dt_ms", 1.0))
+    out["enabled"] = bool(integral_enabled(out if "enabled" in out else None))
     return out
 
 
@@ -83,6 +122,7 @@ def integral_meta(spec: dict | None = None) -> dict:
         "pause_err": float(cfg["pause_err"]),
         "pause_volt": float(cfg["pause_volt"]),
         "pause_coil": float(cfg["pause_coil"]),
+        "enabled": bool(integral_enabled(cfg)),
     }
 
 
@@ -121,6 +161,7 @@ class ErrorIntegrator:
         self.gate = np.zeros(3, dtype=float)
         self.z_kappa = 0.0
         self.kappa_gate = 0.0
+        self.enabled = bool(integral_enabled(spec))
 
     def reset(self) -> None:
         self.z[:] = 0.0
@@ -151,6 +192,12 @@ class ErrorIntegrator:
 
         A closed gate holds z; it does not decay.
         """
+        if not self.enabled:
+            self.z[:] = 0.0
+            self.gate[:] = 0.0
+            self.z_kappa = 0.0
+            self.kappa_gate = 0.0
+            return self.value()
         error = _pick(e_hat)
         rate = _pick(dref)
         voltage = _pad(prev, 6)
@@ -184,6 +231,74 @@ class ErrorIntegrator:
         return float(np.float32(self.z_kappa))
 
 
+DERIVATIVE_SPEC = {
+    "tau_ms": 10.0,
+    "window_ms": 10.0,
+    "gain": 5.0,
+    "clip": 5.0,
+    "dt_ms": 1.0,
+}
+
+
+def derivative_meta(spec: dict | None = None) -> dict:
+    cfg = dict(DERIVATIVE_SPEC)
+    if spec:
+        cfg.update({key: spec[key] for key in DERIVATIVE_SPEC if key in spec})
+    cfg["enabled"] = bool(derivative_enabled(spec))
+    return {
+        "enabled": bool(cfg["enabled"]),
+        "tau_ms": float(cfg["tau_ms"]),
+        "window_ms": float(cfg["window_ms"]),
+        "gain": float(cfg["gain"]),
+        "clip": float(cfg["clip"]),
+        "dt_ms": float(cfg["dt_ms"]),
+    }
+
+
+class ErrorDerivative:
+    """Filtered error slope. A 10 ms EMA, then a 10 ms difference, gain 5.
+
+    The buffer starts full of the first sample, so the first slope is 0.
+    The memory is one window, not a running sum.
+    """
+
+    def __init__(self, spec: dict | None = None):
+        cfg = derivative_meta(spec)
+        self.tau_ms = float(cfg["tau_ms"])
+        self.window_ms = float(cfg["window_ms"])
+        self.gain = float(cfg["gain"])
+        self.clip = float(cfg["clip"])
+        self.dt_ms = float(cfg["dt_ms"])
+        self.hold = max(int(round(self.window_ms / self.dt_ms)), 1)
+        self.d = np.zeros(4, dtype=float)
+        self._ema = None
+        self._hist: list[np.ndarray] = []
+
+    def reset(self) -> None:
+        self.d[:] = 0.0
+        self._ema = None
+        self._hist = []
+
+    def update(self, e_hat4) -> np.ndarray:
+        error = _pad(e_hat4, 4)
+        if self._ema is None:
+            self._ema = error.copy()
+            self._hist = [error.copy() for _ in range(self.hold + 1)]
+            self.d[:] = 0.0
+            return self.value()
+        alpha = self.dt_ms / self.tau_ms
+        self._ema = self._ema + alpha * (error - self._ema)
+        self._hist.append(self._ema.copy())
+        if len(self._hist) > self.hold + 1:
+            self._hist.pop(0)
+        delta = self._ema - self._hist[0]
+        self.d = np.clip(self.gain * delta, -self.clip, self.clip)
+        return self.value()
+
+    def value(self) -> np.ndarray:
+        return self.d.astype(np.float32).copy()
+
+
 def kappa_tail(obs, z_kappa, clip: float | None = None) -> np.ndarray:
     """Append z_κ. The leading columns are copied through unchanged."""
     body = np.asarray(obs, dtype=np.float32).ravel()
@@ -201,9 +316,12 @@ def compose_v7(err, target_rate_per_ms, prev_action, coil_norm, z,
     return np.concatenate([base, extra]).astype(np.float32)
 
 
-def bias_obs_block(values, clip: float = 5.0) -> np.ndarray:
-    """Critic-only m_Ip, m_Rmax, m_κ. Scale is 1; values sit on ±clip."""
-    data = _pad(values, BIAS_EMA_DIM)
+def bias_obs_block(values, clip: float = 5.0, width: int | None = None) -> np.ndarray:
+    """Critic-only bias means. Scale is 1; values sit on ±clip.
+
+    The default width is 3 (Ip, Rmax, κ). Variant N passes 4 and includes Rmin.
+    """
+    data = _pad(values, BIAS_EMA_DIM if width is None else int(width))
     return np.clip(data, -float(clip), float(clip)).astype(np.float32)
 
 

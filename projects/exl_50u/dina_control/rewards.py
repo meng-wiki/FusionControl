@@ -8,6 +8,7 @@ score is 100 when all four channels match.
 from __future__ import annotations
 
 import math
+import os
 from typing import Mapping, Sequence
 
 import numpy as np
@@ -159,6 +160,10 @@ def compute_tracking_reward(measurement, target) -> float:
     return float(_smooth_max(parts, REWARD_WEIGHTS, alpha=-1.0) * REWARD_SCALE)
 
 
+def _bias_rmin_on() -> bool:
+    return os.environ.get("DINA_BIAS_RMIN", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _bias_coeff(index: int) -> float:
     coeffs = BIAS_COEFF
     if isinstance(coeffs, (int, float)):
@@ -178,6 +183,14 @@ def bias_penalty(means, gate=1.0) -> float:
         return 0.0
     total = 0.0
     values = list(means)
+    if len(values) >= 4:
+        # Ip, Rmin, Rmax, κ. Each |m| is capped at 2, so the four-channel cap is 28.
+        for index, coeff in enumerate((2.0, 4.0, 4.0, 4.0)):
+            value = float(values[index]) if index < len(values) else 0.0
+            if not math.isfinite(value):
+                value = 0.0
+            total += float(coeff) * min(abs(value), BIAS_CAP)
+        return float(total)
     for index in range(3):
         value = float(values[index]) if index < len(values) else 0.0
         if not math.isfinite(value):
@@ -204,7 +217,7 @@ class BiasTracker:
         self.scale = np.maximum(np.abs(scale[:4]), 1e-9)
         self.tau_ms = float(tau_ms)
         self.dt_ms = float(dt_ms)
-        self.m = np.zeros(3, dtype=float)
+        self.m = np.zeros(4 if _bias_rmin_on() else 3, dtype=float)
         self.gate = 0.0
         self.flat_ms = 0.0
         self.elapsed_ms = 0.0
@@ -231,6 +244,33 @@ class BiasTracker:
             rate = np.pad(rate, (0, 4 - rate.size))
         epsilon = np.array(
             [float(error[index]) / float(self.scale[index]) for index in BIAS_SOURCE_INDEX],
+            dtype=float,
+        )
+        if self.m.size == 4:
+            return self._update_four(error, rate)
+        self.elapsed_ms += self.dt_ms
+        if self._flat(rate):
+            self.flat_ms += self.dt_ms
+        else:
+            self.flat_ms = 0.0
+        opened = (
+            self.flat_ms >= BIAS_FLAT_HOLD_MS
+            and self.elapsed_ms >= BIAS_MIN_ELAPSED_MS
+        )
+        self.gate = 1.0 if opened else 0.0
+        if not opened:
+            self.m[:] = 0.0
+        else:
+            alpha = self.dt_ms / self.tau_ms
+            self.m = self.m + alpha * (epsilon - self.m)
+        self.last_b = bias_penalty(self.m, self.gate)
+        return self.m.copy(), float(self.last_b)
+
+    def _update_four(self, error: np.ndarray, rate: np.ndarray):
+        """Ip, Rmin, Rmax, κ. Same gate as the three-channel tracker."""
+        index = (0, 1, 2, 3)
+        epsilon = np.array(
+            [float(error[i]) / float(self.scale[i]) for i in index],
             dtype=float,
         )
         self.elapsed_ms += self.dt_ms

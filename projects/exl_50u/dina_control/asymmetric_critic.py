@@ -150,6 +150,11 @@ def build_model_class():
             custom = dict(model_config.get("custom_model_config") or {})
             self.policy_dim = int(custom.get("policy_dim", POLICY_DIM))
             self.kappa_bypass = bool(custom.get("kappa_bypass", False))
+            self.kappa_bypass_from_start = bool(custom.get("kappa_bypass_from_start", False))
+            if "smooth_exempt_cols" in custom:
+                self._smooth_exempt_cols = tuple(int(col) for col in custom.get("smooth_exempt_cols") or [])
+            else:
+                self._smooth_exempt_cols = tuple(SMOOTH_EXEMPT_COLS)
             vf_hiddens = list(custom.get("vf_hiddens") or VF_HIDDENS)
             hiddens = list(model_config.get("fcnet_hiddens") or [64, 64])
             activation = model_config.get("fcnet_activation") or "tanh"
@@ -201,6 +206,8 @@ def build_model_class():
                 out_features = int(first_linear(self._hidden_layers[0]).weight.shape[0])
                 self._kappa_w = nn.Parameter(torch.zeros(out_features))
                 self.register_buffer("_kappa_live", torch.zeros((), dtype=torch.float32))
+                if self.kappa_bypass_from_start:
+                    self._kappa_live.fill_(1.0)
             else:
                 self._kappa_w = None
             self._last_flat_in = None
@@ -264,7 +271,7 @@ def build_model_class():
             slim = self._hidden_layers[0]
             modules = list(slim._model.children())
             linear = modules[0]
-            if penalty and self.smooth_exempt_active:
+            if penalty and self.smooth_exempt_active and self._smooth_exempt_cols:
                 pre = _DropExemptWeightGrad.apply(policy_obs, linear.weight, linear.bias)
             else:
                 pre = torch.nn.functional.linear(policy_obs, linear.weight, linear.bias)

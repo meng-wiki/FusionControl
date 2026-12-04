@@ -578,7 +578,11 @@ def _apply_smooth_exempt(algorithm, result: dict) -> None:
     if hasattr(model, "kappa_bypass_active"):
         # Same step as the CAPS exemption. Before it, _kappa_w stays out of
         # the graph. The print stays the one r19 already emits.
-        model.kappa_bypass_active = bool(active) and bool(getattr(model, "kappa_bypass", False))
+        # Variant N opens the κ bypass at step 0; the callback must not close it.
+        if bool(getattr(model, "kappa_bypass_from_start", False)):
+            model.kappa_bypass_active = True
+        else:
+            model.kappa_bypass_active = bool(active) and bool(getattr(model, "kappa_bypass", False))
     if active and not previous:
         print(f"smooth_exempt=on steps={steps}", flush=True)
 

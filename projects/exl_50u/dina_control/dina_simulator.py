@@ -27,8 +27,9 @@ from .obs_v6 import (
     OBS_V6_TOTAL, ErrorIntegrator as ErrorIntegratorV6, bias_obs_block, compose_v6,
 )
 from .obs_v7 import (
-    OBS_V7_TOTAL, ErrorIntegrator as ErrorIntegratorV7, bias_gate_block, compose_v7,
-    kappa_tail,
+    OBS_V7_TOTAL, ErrorDerivative, ErrorIntegrator as ErrorIntegratorV7,
+    active_v7_dims, bias_gate_block, bias_obs_block as bias_obs_block_v7,
+    bias_rmin_enabled, compose_v7, derivative_enabled, integral_enabled, kappa_tail,
 )
 from .references import (
     CUTOFF_MS, TEST_SHOT, TRAIN_SHOTS, TWO_PHASE_MODE, ReferenceBook, TargetParams,
@@ -289,6 +290,13 @@ class DinaSimulator(_GymBase):
         self.name = name
         cfg = _as_dict(config)
         self.config = cfg
+        # Workers read the same switches the driver put on the config.
+        if cfg.get("bias_rmin") is True and not os.environ.get("DINA_BIAS_RMIN", "").strip():
+            os.environ["DINA_BIAS_RMIN"] = "on"
+        if cfg.get("derivative_enabled") is True and not os.environ.get("DINA_DERIVATIVE_OBS", "").strip():
+            os.environ["DINA_DERIVATIVE_OBS"] = "on"
+        if cfg.get("integral_enabled") is False and not os.environ.get("DINA_INTEGRAL", "").strip():
+            os.environ["DINA_INTEGRAL"] = "off"
         self.dtype = np.float32
         self.engine = cfg.get("engine") or cfg.get("model")
         self.train_shots = tuple(cfg.get("train_shots", TRAIN_SHOTS))
@@ -329,7 +337,8 @@ class DinaSimulator(_GymBase):
         elif self.obs_version == "v7":
             # v4 plus Ip/Rmin/Rmax integrals, the bias mean, a 2-d gate,
             # and a trailing z_κ. The first 88 columns match r19. Total 89.
-            self.observation_dim = OBS_V7_TOTAL
+            # DINA_BIAS_RMIN widens the bias block by one and the total by one.
+            self.observation_dim = active_v7_dims()["total"] if bias_rmin_enabled() else OBS_V7_TOTAL
         else:
             self.observation_dim = 8
         self._err_obs = ErrorObservation(load_v3_scales()) if self.obs_version == "v3" else None
@@ -341,7 +350,17 @@ class DinaSimulator(_GymBase):
             self._integrator = ErrorIntegratorV6(cfg.get("integral"))
             self._bias = BiasTracker(load_v3_scales()["err_scale"])
         elif self.obs_version == "v7":
-            self._integrator = ErrorIntegratorV7(cfg.get("integral"))
+            integral_spec = dict(cfg.get("integral") or {})
+            if "enabled" not in integral_spec:
+                integral_spec["enabled"] = integral_enabled(cfg.get("integral") if isinstance(cfg.get("integral"), dict) else None)
+            if cfg.get("integral_enabled") is not None and not os.environ.get("DINA_INTEGRAL", "").strip():
+                integral_spec["enabled"] = bool(cfg.get("integral_enabled"))
+            self._integrator = ErrorIntegratorV7(integral_spec)
+            want_derivative = derivative_enabled(
+                cfg.get("derivative") if isinstance(cfg.get("derivative"), dict) else None)
+            if cfg.get("derivative_enabled") is True:
+                want_derivative = True
+            self._derivative = ErrorDerivative(cfg.get("derivative")) if want_derivative else None
             self._bias = BiasTracker(load_v3_scales()["err_scale"])
         self.coil_obs_noise = float(cfg.get(
             "coil_obs_noise", 0.01 if self.obs_version in ("v4", "v5", "v6", "v7") else 0.0))
@@ -983,6 +1002,8 @@ class DinaSimulator(_GymBase):
                     self._err_obs.reset(err)
                 if self._integrator is not None:
                     self._integrator.reset()
+                if getattr(self, "_derivative", None) is not None:
+                    self._derivative.reset()
                 if self._bias is not None:
                     self._bias.reset()
                 self._ipf0 = np.array(coils, copy=True)
@@ -1012,20 +1033,30 @@ class DinaSimulator(_GymBase):
                     self._integrator.update(policy[0:4], policy[4:8], policy[8:14], policy[14:25])
                 else:
                     self._integrator.update(policy[0:3], policy[4:7], policy[8:14], policy[14:25])
+            if getattr(self, "_derivative", None) is not None and not fresh:
+                self._derivative.update(policy[0:4])
             if self.obs_version == "v7":
                 clip = self._integrator.clip if self._integrator is not None else None
-                policy = compose_v7(
-                    err, rate, prev, coil_obs,
-                    self._integrator.value() if self._integrator is not None else np.zeros(3),
-                    clip=clip)
-                bias = bias_obs_block(self._bias.m if self._bias is not None else np.zeros(3))
+                if getattr(self, "_derivative", None) is not None:
+                    slope = self._derivative.value()
+                    z_cols = slope[:3]
+                    z_tail = float(slope[3])
+                    clip = float(self._derivative.clip)
+                else:
+                    z_cols = self._integrator.value() if self._integrator is not None else np.zeros(3)
+                    z_tail = self._integrator.kappa_value() if self._integrator is not None else 0.0
+                policy = compose_v7(err, rate, prev, coil_obs, z_cols, clip=clip)
+                if self._bias is not None and int(self._bias.m.size) == 4:
+                    bias = bias_obs_block_v7(self._bias.m, width=4)
+                else:
+                    bias = bias_obs_block(self._bias.m if self._bias is not None else np.zeros(3))
                 gate = bias_gate_block(
                     self._bias.gate if self._bias is not None else 0.0,
                     self._bias.flat_ms if self._bias is not None else 0.0,
                 )
                 body = np.concatenate(
                     [policy, critic, bias, gate, absolute_target_block(target)])
-                z_kappa = self._integrator.kappa_value() if self._integrator is not None else 0.0
+                z_kappa = z_tail
                 return kappa_tail(body, z_kappa, clip=clip).astype(self.dtype)
             if self.obs_version == "v6":
                 clip = self._integrator.clip if self._integrator is not None else None
@@ -1271,7 +1302,9 @@ class DinaSimulator(_GymBase):
         scores = getattr(self, "_last_channel_scores", None) or []
         info["channel_score"] = [float(value) for value in list(scores)[:4]]
         info["percent_reward"] = float(getattr(self, "_last_percent", float("nan")))
-        if self._integrator is not None:
+        if getattr(self, "_derivative", None) is not None:
+            info["d_obs"] = [float(value) for value in self._derivative.value()]
+        elif self._integrator is not None:
             info["z_int"] = [float(value) for value in self._integrator.value()]
             info["int_gate"] = [float(value) for value in self._integrator.gate]
             info["z_channels"] = list(getattr(self._integrator, "channels", ()))

@@ -451,6 +451,10 @@ def sync_obs_model(cfg) -> None:
     pf34 = bool(getattr(cfg, "pf34_enabled", getattr(cfg.simulator, "pf34_enabled", True)))
     blocks = list(getattr(cfg.simulator, "obs_blocks", []) or [])
     dim = observation_dim_for(version, blocks, pf34)
+    if version == "v7":
+        from .obs_v7 import active_v7_dims, bias_rmin_enabled
+        if bias_rmin_enabled():
+            dim = active_v7_dims()["total"]
     cfg.observation_dim = dim
     cfg.simulator.observation_dim = dim
     if getattr(cfg, "predictor", None) is not None:
@@ -480,9 +484,9 @@ def sync_obs_model(cfg) -> None:
         from .critic_obs import POLICY_DIM, VF_HIDDENS, critic_obs_spec
         spec = critic_obs_spec()
         if version == "v7":
-            from .obs_v7 import OBS_V7_DIM, OBS_V7_TOTAL
+            from .obs_v7 import OBS_V7_DIM, OBS_V7_TOTAL, active_v7_dims, bias_rmin_enabled
             policy_dim = OBS_V7_DIM
-            total_dim = OBS_V7_TOTAL
+            total_dim = active_v7_dims()["total"] if bias_rmin_enabled() else OBS_V7_TOTAL
         elif version == "v6":
             from .obs_v6 import OBS_V6_DIM, OBS_V6_TOTAL
             policy_dim = OBS_V6_DIM
@@ -511,7 +515,8 @@ def sync_obs_model(cfg) -> None:
             spec["blocks"] = list(spec["blocks"]) + extra
             spec["dims"] = dict(spec["dims"])
             if version in ("v6", "v7"):
-                spec["dims"]["bias_ema"] = 3
+                from .obs_v7 import active_v7_dims, bias_rmin_enabled
+                spec["dims"]["bias_ema"] = active_v7_dims()["bias"] if version == "v7" and bias_rmin_enabled() else 3
             if version == "v7":
                 spec["dims"]["bias_gate"] = 2
             spec["dims"]["target_abs"] = 4
@@ -532,7 +537,16 @@ def sync_obs_model(cfg) -> None:
             if version in ("v5", "v6", "v7"):
                 custom_model["zero_policy_input_cols"] = [25, 26, 27]
             if version == "v7":
+                from .obs_v7 import derivative_enabled, derivative_meta, integral_enabled, integral_meta
                 custom_model["kappa_bypass"] = True
+                if derivative_enabled():
+                    custom_model["smooth_exempt_cols"] = []
+                    custom_model["kappa_bypass_from_start"] = True
+                cfg.simulator.integral = integral_meta()
+                cfg.simulator.derivative = derivative_meta()
+                cfg.simulator.integral_enabled = bool(integral_enabled())
+                cfg.simulator.derivative_enabled = bool(derivative_enabled())
+                cfg.simulator.bias_rmin = bool(bias_rmin_enabled())
             model.custom_model = CUSTOM_MODEL_NAME
             model.custom_model_config = custom_model
     evaluation = getattr(getattr(cfg, "trainer", None), "evaluation", None)
@@ -542,6 +556,10 @@ def sync_obs_model(cfg) -> None:
     if isinstance(env_config, dict):
         env_config["obs_version"] = version
         env_config["observation_dim"] = int(dim)
+        if version == "v7":
+            env_config["integral_enabled"] = bool(getattr(cfg.simulator, "integral_enabled", True))
+            env_config["derivative_enabled"] = bool(getattr(cfg.simulator, "derivative_enabled", False))
+            env_config["bias_rmin"] = bool(getattr(cfg.simulator, "bias_rmin", False))
 
 
 def action_bias_config(enabled: bool) -> dict:

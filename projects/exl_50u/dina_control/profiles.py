@@ -456,12 +456,18 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
     payload["softplus_bad"] = float(SOFTPLUS[0]["bad"])
     payload["lr_rule"] = dict(LR_RULE)
     payload["lr_budget"] = lr_budget_record()
+    custom = ((trainer.get("training") or {}).get("model") or {}).get("custom_model_config") or {}
+    if "smooth_exempt_cols" in custom:
+        exempt_cols = tuple(int(col) for col in (custom.get("smooth_exempt_cols") or []))
+    else:
+        exempt_cols = tuple(SMOOTH_EXEMPT_COLS)
+    kappa_from = 0 if custom.get("kappa_bypass_from_start") else int(SMOOTH_EXEMPT_FROM_STEP)
     payload["smooth_exempt"] = {
-        "cols": [int(col) for col in SMOOTH_EXEMPT_COLS],
+        "cols": [int(col) for col in exempt_cols],
         "from_step": int(SMOOTH_EXEMPT_FROM_STEP),
     }
     payload["kappa_bypass"] = {
-        "from_step": int(SMOOTH_EXEMPT_FROM_STEP),
+        "from_step": int(kappa_from),
         "tail": True,
         "critic": False,
         "caps": "unperturbed",
