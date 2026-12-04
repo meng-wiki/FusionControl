@@ -452,7 +452,10 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
         "offset_amp": [float(value) for value in OFFSET_AMP],
         "terminal_penalty": [float(value) for value in TERMINAL],
     }
-    payload["bias_coeff"] = [float(value) for value in BIAS_COEFF]
+    if sim.get("bias_rmin"):
+        payload["bias_coeff"] = [2.0, 4.0, 4.0, 4.0]
+    else:
+        payload["bias_coeff"] = [float(value) for value in BIAS_COEFF]
     payload["softplus_bad"] = float(SOFTPLUS[0]["bad"])
     payload["lr_rule"] = dict(LR_RULE)
     payload["lr_budget"] = lr_budget_record()
