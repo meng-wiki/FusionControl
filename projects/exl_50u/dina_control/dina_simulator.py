@@ -1251,6 +1251,10 @@ class DinaSimulator(_GymBase):
         time_ms = info.get("time_ms")
         if time_ms is not None:
             info["phase"] = phase_of(float(time_ms))
+            phase_ms = os.environ.get("DINA_PHASE_SPLIT_MS", "").strip().lower()
+            if phase_ms not in ("", "0", "off", "none", "false"):
+                # Same gate as the policy: time_norm = (t-700)/500, flat at >= 0.199.
+                info["policy_phase"] = "flat" if float(time_ms) >= 799.5 else "ramp"
         info["action_bias_v"] = [float(v) for v in self.bias_volts]
         offset = np.asarray(self._physics.get("start_offset", np.zeros(6)), dtype=float).ravel()
         info["start_offset"] = [float(v) for v in offset[:6]]

@@ -533,7 +533,7 @@ def sync_obs_model(cfg) -> None:
                 custom_model["zero_policy_input_cols"] = [25, 26, 27]
             if version == "v7":
                 custom_model["kappa_bypass"] = True
-            model.custom_model = CUSTOM_MODEL_NAME
+            model.custom_model = phase_model_name(custom_model)
             model.custom_model_config = custom_model
     evaluation = getattr(getattr(cfg, "trainer", None), "evaluation", None)
     env_config = None
@@ -548,6 +548,31 @@ def action_bias_config(enabled: bool) -> dict:
     """Bias stays the start-row inverted voltage; only the action-to-volt slope is fixed."""
     from .start_bias import FIXED_SLOPE_MAP
     return {"enabled": bool(enabled), "missing": "error", "map": FIXED_SLOPE_MAP}
+
+
+def phase_split_ms() -> int | None:
+    """Plant-time switch for the two-branch policy. Unset leaves the single policy."""
+    raw = os.environ.get("DINA_PHASE_SPLIT_MS", "").strip().lower()
+    if raw in ("", "0", "off", "none", "false"):
+        return None
+    value = int(float(raw))
+    if value <= 0:
+        return None
+    return value
+
+
+def phase_model_name(custom_model: dict) -> str:
+    """Attach the phase-split config and return the model name to register."""
+    from .asymmetric_critic import (
+        CUSTOM_MODEL_NAME, PHASE_MODEL_NAME, PHASE_THRESH, PHASE_TIME_COL,
+    )
+    ms = phase_split_ms()
+    if ms is None:
+        return CUSTOM_MODEL_NAME
+    custom_model["phase_split_ms"] = int(ms)
+    custom_model["phase_time_col"] = int(PHASE_TIME_COL)
+    custom_model["phase_thresh"] = float(PHASE_THRESH)
+    return PHASE_MODEL_NAME
 
 
 def eval_mode() -> str:
@@ -1206,7 +1231,7 @@ def get_config(start_docker: bool | None = None) -> ml_collections.ConfigDict:
             custom_model["zero_policy_input_cols"] = [25, 26, 27]
         if obs_version == "v7":
             custom_model["kappa_bypass"] = True
-        model.custom_model = CUSTOM_MODEL_NAME
+        model.custom_model = phase_model_name(custom_model)
         model.custom_model_config = custom_model
 
     run = trainer.run = ml_collections.ConfigDict()

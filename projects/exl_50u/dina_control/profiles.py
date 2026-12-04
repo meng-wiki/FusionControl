@@ -466,6 +466,13 @@ def write_run_meta(cfg, run_dir: Path, seed: int, run_tag: str) -> None:
         "critic": False,
         "caps": "unperturbed",
     }
+    custom = ((trainer.get("training") or {}).get("model") or {}).get("custom_model_config") or {}
+    if custom.get("phase_split_ms"):
+        payload["phase_split"] = {
+            "ms": int(custom["phase_split_ms"]),
+            "time_col": int(custom.get("phase_time_col", 54)),
+            "thresh": float(custom.get("phase_thresh", 0.199)),
+        }
     payload["curriculum"] = {
         str(spec["name"]): {
             "level": float(spec["level"]),

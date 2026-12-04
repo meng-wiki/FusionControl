@@ -18,6 +18,9 @@ from .critic_obs import CLIP, POLICY_DIM, VF_HIDDENS, saturate_critic_tensor
 LOG_STD_FLOOR = math.log(0.08)
 
 CUSTOM_MODEL_NAME = "dina_asymmetric_critic"
+PHASE_MODEL_NAME = "dina_phase_split"
+PHASE_TIME_COL = 54
+PHASE_THRESH = 0.199
 _REGISTERED = False
 # CAPS spatial term: coeff * E|mu(s) - mu(s + eps)|^2, eps ~ N(0, sigma^2) on the
 # policy observation only. The temporal term is a deadband hinge,
@@ -150,6 +153,11 @@ def build_model_class():
             custom = dict(model_config.get("custom_model_config") or {})
             self.policy_dim = int(custom.get("policy_dim", POLICY_DIM))
             self.kappa_bypass = bool(custom.get("kappa_bypass", False))
+            raw_phase = custom.get("phase_split_ms", None)
+            self.phase_split = raw_phase not in (None, "", 0, False)
+            self.phase_split_ms = int(raw_phase) if self.phase_split else 0
+            self.phase_time_col = int(custom.get("phase_time_col", PHASE_TIME_COL))
+            self.phase_thresh = float(custom.get("phase_thresh", PHASE_THRESH))
             vf_hiddens = list(custom.get("vf_hiddens") or VF_HIDDENS)
             hiddens = list(model_config.get("fcnet_hiddens") or [64, 64])
             activation = model_config.get("fcnet_activation") or "tanh"
@@ -174,7 +182,8 @@ def build_model_class():
             if flat < self.policy_dim:
                 raise RuntimeError(
                     f"critic 输入宽度 {flat} 小于 policy_dim {int(self.policy_dim)}")
-            critic, prev_vf = _slim_stack(vf_hiddens, flat, activation)
+            critic_width = flat + (1 if self.phase_split else 0)
+            critic, prev_vf = _slim_stack(vf_hiddens, critic_width, activation)
             critic.append(SlimFC(
                 in_size=prev_vf, out_size=1,
                 initializer=normc_initializer(0.01), activation_fn=None,
@@ -203,6 +212,26 @@ def build_model_class():
                 self.register_buffer("_kappa_live", torch.zeros((), dtype=torch.float32))
             else:
                 self._kappa_w = None
+            self._hidden_flat = None
+            self._logits_flat = None
+            self._append_free_log_std_flat = None
+            self._kappa_w_flat = None
+            self._active_phase_mask = None
+            self._last_phase_mask = None
+            self._flat_step_share = None
+            if self.phase_split:
+                hidden_flat, _prev_flat = _slim_stack(hiddens, self.policy_dim, activation)
+                self._hidden_flat = nn.Sequential(*hidden_flat)
+                self._logits_flat = SlimFC(
+                    in_size=_prev_flat, out_size=mean_outputs,
+                    initializer=normc_initializer(0.01), activation_fn=None,
+                )
+                if self.free_log_std:
+                    self._append_free_log_std_flat = AppendBiasLayer(mean_outputs)
+                if self.kappa_bypass:
+                    flat_width = int(first_linear(self._hidden_flat[0]).weight.shape[0])
+                    self._kappa_w_flat = nn.Parameter(torch.zeros(flat_width))
+                self._copy_ramp_into_flat()
             self._last_flat_in = None
             smooth = dict(custom.get("smooth") or {})
             self.smooth_coeff = float(smooth.get("coeff", 0.0))
@@ -241,27 +270,63 @@ def build_model_class():
                 return
             self._kappa_live.fill_(1.0 if value else 0.0)
 
-        def policy_mean(self, policy_obs, kappa=None):
-            return self._logits(self._features(policy_obs, kappa, penalty=False))
+        def policy_mean(self, policy_obs, kappa=None, phase_mask=None):
+            return self._mean_of(policy_obs, kappa, penalty=False, phase_mask=phase_mask)
 
-        def _apply_mean(self, policy_obs, kappa):
+        def _apply_mean(self, policy_obs, kappa, phase_mask=None):
             """One argument when z_κ is absent, so a stand-in mean still fits."""
             if kappa is None:
-                return self.policy_mean(policy_obs)
-            return self.policy_mean(policy_obs, kappa)
+                return self.policy_mean(policy_obs, phase_mask=phase_mask)
+            return self.policy_mean(policy_obs, kappa, phase_mask=phase_mask)
 
-        def _features(self, policy_obs, kappa, *, penalty: bool):
+        def _phase_mask(self, flat):
+            if int(flat.shape[-1]) <= int(self.phase_time_col):
+                raise RuntimeError(
+                    f"观测宽度 {int(flat.shape[-1])} 没有 time_norm 列 {int(self.phase_time_col)}")
+            return flat[:, int(self.phase_time_col)] >= float(self.phase_thresh)
+
+        def _copy_ramp_into_flat(self) -> None:
+            self._hidden_flat.load_state_dict(self._hidden_layers.state_dict())
+            self._logits_flat.load_state_dict(self._logits.state_dict())
+            if self.free_log_std:
+                self._append_free_log_std_flat.load_state_dict(
+                    self._append_free_log_std.state_dict())
+            if self._kappa_w_flat is not None and self._kappa_w is not None:
+                with torch.no_grad():
+                    self._kappa_w_flat.copy_(self._kappa_w)
+
+        def _trunk(self, branch: str):
+            if branch == "flat":
+                return self._hidden_flat, self._logits_flat, self._kappa_w_flat
+            return self._hidden_layers, self._logits, self._kappa_w
+
+        def _mean_of(self, policy_obs, kappa, *, penalty: bool, phase_mask):
+            if not self.phase_split:
+                return self._logits(self._features(policy_obs, kappa, penalty=penalty))
+            mask = self._active_phase_mask if phase_mask is None else phase_mask
+            if mask is None:
+                raise RuntimeError("phase_split 需要 time_norm 门控")
+            ramp = self._logits(self._features(
+                policy_obs, kappa, penalty=penalty, branch="ramp"))
+            flat = self._logits_flat(self._features(
+                policy_obs, kappa, penalty=penalty, branch="flat"))
+            return torch.where(mask.reshape(-1, 1), flat, ramp)
+
+        def _features(self, policy_obs, kappa, *, penalty: bool, branch: str = "ramp"):
             """Hidden trunk.
 
             Before the bypass opens, this is the r19 SlimFC stack. ``_kappa_w``
             is not in the graph, so it gets no gradient. From the open step the
             first linear adds ``_kappa_w * z_κ``. The spatial term detaches that
             weight, the same way columns 25–27 drop their spatial gradient.
+            ``branch`` selects the ramp or flat trunk. The default is the ramp
+            trunk, which is the only trunk when phase split is off.
             """
-            live = bool(self.kappa_bypass_active and kappa is not None and self._kappa_w is not None)
+            hidden, _logits, kappa_w = self._trunk(branch)
+            live = bool(self.kappa_bypass_active and kappa is not None and kappa_w is not None)
             if not live and not (penalty and self.smooth_exempt_active):
-                return self._hidden_layers(policy_obs)
-            slim = self._hidden_layers[0]
+                return hidden(policy_obs)
+            slim = hidden[0]
             modules = list(slim._model.children())
             linear = modules[0]
             if penalty and self.smooth_exempt_active:
@@ -269,12 +334,12 @@ def build_model_class():
             else:
                 pre = torch.nn.functional.linear(policy_obs, linear.weight, linear.bias)
             if live:
-                weight = self._kappa_w.detach() if penalty else self._kappa_w
+                weight = kappa_w.detach() if penalty else kappa_w
                 pre = pre + kappa.reshape(-1, 1) * weight.reshape(1, -1)
             out = pre
             for module in modules[1:]:
                 out = module(out)
-            for layer in list(self._hidden_layers.children())[1:]:
+            for layer in list(hidden.children())[1:]:
                 out = layer(out)
             return out
 
@@ -289,7 +354,9 @@ def build_model_class():
             if not self.smooth_exempt_active and not (
                     self.kappa_bypass_active and kappa is not None):
                 return self._apply_mean(policy_obs, kappa)
-            return self._logits(self._features(policy_obs, kappa, penalty=True))
+            if not self.phase_split:
+                return self._logits(self._features(policy_obs, kappa, penalty=True))
+            return self._mean_of(policy_obs, kappa, penalty=True, phase_mask=None)
 
         def _split_policy(self, obs):
             flat = obs.float().reshape(obs.shape[0], -1)
@@ -318,6 +385,11 @@ def build_model_class():
             return None
 
         def _spatial_penalty(self, loss_inputs):
+            full = loss_inputs["obs"].float().reshape(loss_inputs["obs"].shape[0], -1)
+            previous_mask = self._active_phase_mask
+            if self.phase_split:
+                self._active_phase_mask = self._phase_mask(full)
+                self._flat_step_share = self._active_phase_mask.float().mean().detach()
             policy_obs, kappa = self._split_policy(loss_inputs["obs"])
             # Draw the 28-column block only. z_κ is not in this tensor, so it
             # is not perturbed and the random stream matches r19.
@@ -334,6 +406,8 @@ def build_model_class():
             penalty = diff.pow(2).sum(dim=-1).mean()
             self._smooth_penalty = penalty.detach()
             self._record_caps_columns(policy_obs, kappa)
+            if self.phase_split:
+                self._active_phase_mask = previous_mask
             return penalty
 
         def _record_caps_columns(self, policy_obs, kappa=None):
@@ -362,8 +436,14 @@ def build_model_class():
                 raise RuntimeError("时间平滑项需要样本批里的 new_obs")
             cur_obs, cur_kappa = self._split_policy(loss_inputs["obs"])
             nxt_obs, nxt_kappa = self._split_policy(nxt)
-            cur = self._apply_mean(cur_obs, cur_kappa)
-            nxt_mean = self._apply_mean(nxt_obs, nxt_kappa)
+            cur_mask = nxt_mask = None
+            if self.phase_split:
+                cur_full = loss_inputs["obs"].float().reshape(loss_inputs["obs"].shape[0], -1)
+                nxt_full = nxt.float().reshape(nxt.shape[0], -1)
+                cur_mask = self._phase_mask(cur_full)
+                nxt_mask = self._phase_mask(nxt_full)
+            cur = self._apply_mean(cur_obs, cur_kappa, cur_mask)
+            nxt_mean = self._apply_mean(nxt_obs, nxt_kappa, nxt_mask)
             delta = (nxt_mean - cur).abs()
             per = (delta - self.temporal_deadband).clamp(min=0).pow(2).sum(dim=-1)
             raw = (nxt_mean - cur).pow(2).sum(dim=-1)
@@ -399,12 +479,25 @@ def build_model_class():
             flat = obs.reshape(obs.shape[0], -1)
             self._last_flat_in = flat
             policy, kappa = self._split_policy(flat)
-            logits = self._apply_mean(policy, kappa)
+            mask = self._phase_mask(flat) if self.phase_split else None
+            self._last_phase_mask = mask
+            if mask is not None:
+                self._flat_step_share = mask.float().mean().detach()
+            logits = self._apply_mean(policy, kappa, mask)
             if self.free_log_std:
-                logits = self._append_free_log_std(logits)
-                half = logits.shape[-1] // 2
-                log_std = logits[..., half:].clamp(min=LOG_STD_FLOOR)
-                logits = torch.cat([logits[..., :half], log_std], dim=-1)
+                if not self.phase_split:
+                    logits = self._append_free_log_std(logits)
+                    half = logits.shape[-1] // 2
+                    log_std = logits[..., half:].clamp(min=LOG_STD_FLOOR)
+                    logits = torch.cat([logits[..., :half], log_std], dim=-1)
+                else:
+                    chosen = torch.where(
+                        mask.reshape(-1, 1),
+                        self._append_free_log_std_flat.log_std.reshape(1, -1),
+                        self._append_free_log_std.log_std.reshape(1, -1),
+                    )
+                    chosen = chosen.expand(logits.shape[0], -1).clamp(min=LOG_STD_FLOOR)
+                    logits = torch.cat([logits, chosen], dim=-1)
             return logits, state
 
         def custom_loss(self, policy_loss, loss_inputs):
@@ -438,7 +531,19 @@ def build_model_class():
                 out["caps_err_sq"] = float(self._caps_err_sq)
             if out:
                 out["smooth_exempt_active"] = 1.0 if self.smooth_exempt_active else 0.0
+            if self.phase_split and self.free_log_std:
+                if self._flat_step_share is not None:
+                    out["flat_step_share"] = float(self._flat_step_share)
+                out["log_std_ramp"] = float(self._append_free_log_std.log_std.detach().mean())
+                out["log_std_flat"] = float(self._append_free_log_std_flat.log_std.detach().mean())
+                out["entropy_ramp"] = self._gaussian_entropy(self._append_free_log_std.log_std)
+                out["entropy_flat"] = self._gaussian_entropy(self._append_free_log_std_flat.log_std)
             return out
+
+        def _gaussian_entropy(self, log_std) -> float:
+            """Sum of diagonal-Gaussian entropies. log_std does not depend on the state."""
+            term = 0.5 * (1.0 + math.log(2.0 * math.pi)) + log_std.detach()
+            return float(term.sum())
 
         def value_function(self):
             if self._last_flat_in is None:
@@ -453,6 +558,11 @@ def build_model_class():
             # The trailing z_κ was dropped above. The critic does not read it.
             priv = saturate_critic_tensor(flat[:, self.policy_dim:])
             critic_in = torch.cat([flat[:, :self.policy_dim], priv], dim=-1)
+            if self.phase_split:
+                if self._last_phase_mask is None:
+                    raise RuntimeError("phase_split 的价值函数需要先走 forward")
+                bit = self._last_phase_mask.to(dtype=critic_in.dtype).reshape(-1, 1)
+                critic_in = torch.cat([critic_in, bit], dim=-1)
             return self._critic(critic_in).squeeze(1)
 
     _Model.__name__ = "AsymmetricCriticModel"
@@ -468,4 +578,5 @@ def ensure_registered() -> None:
     AsymmetricCriticModel = build_model_class()
     from ray.rllib.models import ModelCatalog
     ModelCatalog.register_custom_model(CUSTOM_MODEL_NAME, AsymmetricCriticModel)
+    ModelCatalog.register_custom_model(PHASE_MODEL_NAME, AsymmetricCriticModel)
     _REGISTERED = True
