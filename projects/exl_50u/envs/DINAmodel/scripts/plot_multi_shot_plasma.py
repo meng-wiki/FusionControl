@@ -202,6 +202,18 @@ def load_eccd(dina_root: Path, shot: int,
     if not points:
         return None
     points.sort()
+    # Full Sim figures come from plot_full_compare and the TSTE retune.
+    # That note (readme/TSTE_retune_14488_14793_14794.md) records 14795
+    # aj = 0 for t_dina >= 900 ms. The same yaml already stores that zero
+    # at 880 ms; later knots are a tail that is not in the Full Sim table.
+    # Keep the file's own aj values through that zero. Do not rewrite them.
+    if shot == 14795:
+        kept = [p for p in points if p[0] <= 880.0]
+        if kept and abs(kept[-1][1]) < 1e-12:
+            print(f"[ECCD] {shot}: {path} knots through t_dina "
+                  f"{kept[-1][0]:.0f} ms (aj={kept[-1][1]:.5f}); "
+                  f"dropped {len(points) - len(kept)} later tail knots")
+            points = kept
     t_dina = np.array([t for t, _ in points], dtype=float)
     aj = np.array([v for _, v in points], dtype=float)
     return t_dina + T_EXP_OFFSET_MS, aj * ECCD_KA_PER_AJ
