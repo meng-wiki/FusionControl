@@ -18,10 +18,15 @@ Simulation Ip, R, Z, kappa, Te, and ne come from that shot's
 ``evolution_summary.csv``. The reference comes from that shot's
 ``exp_currents.csv`` (IP_EXP, IP_REF, Z_EXP) and from
 ``machines/exl-50U/{shot}.csv`` EFIT columns, timed with that shot's YAML
-``experiment.efit`` grid. ECCD is the shot YAML ``eccd.j_eccd_user_table``. ``gen_full_inputs`` writes
-that same table into the run ``dina_data.dat`` ``eccd`` section, which is what
-the simulator integrates. Values are converted the same way as
-``plot_full_compare`` (aj × 4600 kA, t_exp = t_dina − 500 ms).
+``experiment.efit`` grid. Shot 20561 is the IMAS plant. Its three files live on branch
+``cursor/shot-20561-inputs`` at
+``projects/exl_50u/dina_shots/20561/`` (yaml, machine csv,
+evolution_summary). This script reads that directory when it is present,
+or ``--shot20561-dir``. Those data files stay out of the plot-script branch. ECCD is the shot YAML ``eccd.j_eccd_user_table``.
+``gen_full_inputs`` writes that same table into the run ``dina_data.dat``
+``eccd`` section, which is what the simulator integrates. Values are
+converted the same way as ``plot_full_compare`` (aj × 4600 kA,
+t_exp = t_dina − 500 ms).
 
 Every curve is drawn only for t_exp in [-500, 700] ms (t_dina 0 to 1200 ms).
 """
@@ -67,6 +72,10 @@ OUT_NAMES = {
 SIM_COLOR = "#1f4e79"
 EXP_COLOR = "#c0392b"
 REF_COLOR = "#1e8449"
+# IMAS shot copied from nkuai DINA-IMAS-exl-50u-main. Not in the local tree.
+DEFAULT_SHOT20561_DIR = Path(
+    "/cursor/stores/bc-f136d511-ca95-4895-b0f4-1db35007c135/internal/shot20561"
+)
 
 
 def default_dina_root() -> Path:
@@ -94,13 +103,54 @@ def _fail_step(res_dir: Path) -> float | None:
     return None
 
 
-def summary_csv(dina_root: Path, shot: int) -> Path | None:
-    res = (dina_root / "python" / "runs" / "exl-50U"
-           / f"run_{shot}_plotbench" / "results")
-    path = res / "evolution_summary.csv"
-    if path.is_file() and path.stat().st_size > 0:
-        return path
+def shot20561_dir(override: Path | None) -> Path:
+    """Directory with 20561.yaml, 20561.csv, and evolution_summary.csv."""
+    repo_dir = (Path(__file__).resolve().parents[5]
+                / "projects" / "exl_50u" / "dina_shots" / "20561")
+    candidates: list[Path] = []
+    if override is not None:
+        candidates.append(override.expanduser())
+    candidates.append(repo_dir)
+    candidates.append(DEFAULT_SHOT20561_DIR)
+    for path in candidates:
+        if _usable(path / "evolution_summary.csv") and _usable(path / "20561.yaml"):
+            return path
+    return candidates[0]
+
+
+def _usable(path: Path) -> bool:
+    return path.is_file() and path.stat().st_size > 0
+
+
+def summary_csv(dina_root: Path, shot: int, extra: Path | None) -> Path | None:
+    if extra is not None:
+        copied = extra / "evolution_summary.csv"
+        if _usable(copied):
+            return copied
+    for sub in (f"run_{shot}_plotbench", f"run_{shot}"):
+        path = (dina_root / "python" / "runs" / "exl-50U" / sub
+                / "results" / "evolution_summary.csv")
+        if _usable(path):
+            return path
     return None
+
+
+def config_yaml(dina_root: Path, shot: int, extra: Path | None) -> Path | None:
+    if extra is not None:
+        copied = extra / f"{shot}.yaml"
+        if _usable(copied):
+            return copied
+    path = dina_root / "python" / "exl-50U" / "config" / f"{shot}.yaml"
+    return path if _usable(path) else None
+
+
+def machine_csv(dina_root: Path, shot: int, extra: Path | None) -> Path | None:
+    if extra is not None:
+        copied = extra / f"{shot}.csv"
+        if _usable(copied):
+            return copied
+    path = dina_root / "machines" / "exl-50U" / f"{shot}.csv"
+    return path if _usable(path) else None
 
 
 def load_summary(path: Path) -> tuple[pd.DataFrame, float | None]:
@@ -136,9 +186,10 @@ def rmin_rmax(frame: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     return rmag - a_m, rmag + a_m
 
 
-def load_eccd(dina_root: Path, shot: int) -> tuple[np.ndarray, np.ndarray] | None:
-    path = dina_root / "python" / "exl-50U" / "config" / f"{shot}.yaml"
-    if not path.is_file():
+def load_eccd(dina_root: Path, shot: int,
+              extra: Path | None) -> tuple[np.ndarray, np.ndarray] | None:
+    path = config_yaml(dina_root, shot, extra)
+    if path is None:
         return None
     with path.open(encoding="utf-8") as handle:
         cfg = yaml.safe_load(handle) or {}
@@ -253,25 +304,39 @@ def _efit_times(efit: dict, n_points: int | None = None) -> list[float]:
     return [float(t) for t in range(start, end + 1, dt) if t not in skip]
 
 
-def load_exp_currents(dina_root: Path, shot: int) -> tuple[pd.DataFrame | None, Path]:
-    path = (dina_root / "python" / "runs" / "exl-50U"
-            / f"run_{shot}_plotbench" / "results" / "exp_currents.csv")
-    if not path.is_file() or path.stat().st_size <= 0:
-        return None, path
-    return pd.read_csv(path), path
+def load_exp_currents(dina_root: Path, shot: int,
+                      extra: Path | None) -> tuple[pd.DataFrame | None, Path]:
+    for sub in (f"run_{shot}_plotbench", f"run_{shot}"):
+        path = (dina_root / "python" / "runs" / "exl-50U" / sub
+                / "results" / "exp_currents.csv")
+        if _usable(path):
+            return pd.read_csv(path), path
+    csv_path = machine_csv(dina_root, shot, extra)
+    if csv_path is None:
+        missing = (extra / f"{shot}.csv") if extra is not None else (
+            dina_root / "machines" / "exl-50U" / f"{shot}.csv")
+        return None, missing
+    raw = pd.read_csv(csv_path)
+    needed = [c for c in ("IP_EXP", "IP_REF", "Z_EXP") if c in raw.columns]
+    if "time" not in raw.columns or not needed:
+        return None, csv_path
+    frame = pd.DataFrame({"t_exp_s": raw["time"].to_numpy(dtype=float)})
+    for column in needed:
+        frame[column] = raw[column].to_numpy(dtype=float)
+    return frame, csv_path
 
 
-def load_efit(dina_root: Path, shot: int):
+def load_efit(dina_root: Path, shot: int, extra: Path | None):
     """EFIT Rmin/Rmax/kappa from this shot's machine CSV and YAML grid.
 
     Returns ((t_exp_ms, rmin, rmax, kappa), None) or (None, reason).
     """
-    yaml_path = dina_root / "python" / "exl-50U" / "config" / f"{shot}.yaml"
-    csv_path = dina_root / "machines" / "exl-50U" / f"{shot}.csv"
-    if not yaml_path.is_file():
-        return None, f"no {yaml_path}"
-    if not csv_path.is_file():
-        return None, f"no {csv_path}"
+    yaml_path = config_yaml(dina_root, shot, extra)
+    csv_path = machine_csv(dina_root, shot, extra)
+    if yaml_path is None:
+        return None, f"no {shot}.yaml"
+    if csv_path is None:
+        return None, f"no {shot}.csv"
     with yaml_path.open(encoding="utf-8") as handle:
         cfg = yaml.safe_load(handle) or {}
     efit = ((cfg.get("experiment") or {}).get("efit") or {})
@@ -379,20 +444,33 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dina-root", type=Path, default=None)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--shots", type=int, nargs="*", default=list(SHOTS))
+    parser.add_argument(
+        "--shot20561-dir", type=Path, default=None,
+        help="IMAS 20561 yaml, machine csv, and evolution_summary.csv")
     args = parser.parse_args(argv)
 
     dina_root = (args.dina_root or default_dina_root()).resolve()
+    imas_20561 = shot20561_dir(args.shot20561_dir)
     out_dir = args.out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    if 20561 in args.shots:
+        if imas_20561.is_dir():
+            print(f"[IN] 20561 files from {imas_20561}")
+        else:
+            print(f"[WAIT] 20561 directory not visible yet: {imas_20561}")
 
     loaded: list[tuple[int, pd.DataFrame, float | None]] = []
     missing_summary: list[int] = []
     for shot in args.shots:
-        path = summary_csv(dina_root, shot)
+        extra = imas_20561 if shot == 20561 else None
+        path = summary_csv(dina_root, shot, extra if extra is not None and extra.is_dir() else None)
         if path is None:
             missing_summary.append(shot)
-            print(f"[MISS] {shot}: no evolution_summary.csv "
-                  f"under {dina_root}/python/runs/exl-50U/run_{shot}_plotbench/results")
+            where = (imas_20561 / "evolution_summary.csv") if shot == 20561 else (
+                dina_root / "python" / "runs" / "exl-50U"
+                / f"run_{shot}_plotbench" / "results" / "evolution_summary.csv")
+            print(f"[MISS] {shot}: no evolution_summary.csv at {where}")
             continue
         frame, fail = load_summary(path)
         if frame.empty or "ip_A" not in frame.columns:
@@ -410,11 +488,12 @@ def main(argv: list[str] | None = None) -> int:
     eccd_rows: list[tuple[int, np.ndarray, np.ndarray]] = []
     missing_eccd: list[int] = []
     for shot in args.shots:
-        eccd = load_eccd(dina_root, shot)
+        extra = imas_20561 if shot == 20561 and imas_20561.is_dir() else None
+        eccd = load_eccd(dina_root, shot, extra)
         if eccd is None:
             missing_eccd.append(shot)
             print(f"[MISS] {shot}: no eccd.j_eccd_user_table in "
-                  f"{dina_root}/python/exl-50U/config/{shot}.yaml")
+                  f"{shot}.yaml")
             continue
         t, i_ka = eccd
         eccd_rows.append((shot, t, i_ka))
@@ -450,8 +529,9 @@ def main(argv: list[str] | None = None) -> int:
             written.append(te_path)
 
         for shot, frame, _ in loaded:
-            exp, exp_path = load_exp_currents(dina_root, shot)
-            efit, efit_reason = load_efit(dina_root, shot)
+            extra = imas_20561 if shot == 20561 and imas_20561.is_dir() else None
+            exp, exp_path = load_exp_currents(dina_root, shot, extra)
+            efit, efit_reason = load_efit(dina_root, shot, extra)
             if exp is None:
                 print(f"[MISS] {shot}: no reference currents at {exp_path}")
             if efit is None:
