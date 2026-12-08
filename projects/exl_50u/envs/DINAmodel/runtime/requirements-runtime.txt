@@ -1,0 +1,23 @@
+# fusioncontrol 训练运行时依赖（CPU）。版本取自仓库根目录 uv.lock；torch 另从 CPU 源单独安装。
+# tensorrt / pycuda / nvidia-* 只用于 GPU 导出，运行时镜像不装。
+ray[rllib]==2.52.0
+numpy==2.4.1
+scipy==1.17.0
+pandas==2.3.3
+pyarrow==22.0.0
+gymnasium[classic_control]==1.1.1
+ml-collections==1.1.0
+matplotlib==3.10.8
+seaborn==0.13.2
+pyyaml==6.0.3
+loguru==0.7.3
+colorlog==6.10.1
+tabulate==0.9.0
+tensorboard==2.20.0
+wandb==0.24.0
+scikit-learn==1.8.0
+filterpy==1.4.5
+sqlalchemy==2.0.45
+optuna==4.6.0
+stable-baselines3==2.7.1
+pytest==9.0.2
