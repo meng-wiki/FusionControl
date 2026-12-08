@@ -42,3 +42,29 @@
 | sim-te-1190.png | `d2fcedd98ff5de4d3df601aefdc09be368851c70ae97707ece8ef2f7f360d195` |
 | sim-ne-1190.png | `583c733eda5e6c78af72af8e464878233cdd35cfd58c7da07d8640f3532275ad` |
 | sim-eccd-1190.png | `01ba3e2ad220e70f9cb726b46d7a8cfcb778d3bcf122814a7814b5c010d5918b` |
+
+## sim-diag-14488.png / sim-diag-14793.png / sim-diag-14794.png / sim-diag-14795.png / sim-diag-20561.png
+
+2026-12-09 04:03–04:39（北京时间）在 nkuai 上重跑的五炮开环诊断图。每张 2×2，中文标注（文泉驿微米黑），横轴 \(t_{\mathrm{exp}}=t_{\mathrm{dina}}-500\,\mathrm{ms}\)。四格：(1) Ip，模拟对实验，单位 kA；(2) Rmin、Rmax，模拟对 EFIT，单位 m；(3) Zmag，模拟对实验，单位 m；(4) \(\kappa\)，模拟对 EFIT。脚本 `dina-paper-plots/plot_sim_diag.py`。旧版四炮 `--steps 1200`，20561 `--steps 1140`。没有 GIF，没有通量快照。运行目录里各留了一份训练 yaml 的原字节和 sha256。
+
+旧版 DINA 库 `/home/nkuai/data/workarea/DINA/python/core/libdina.so`。20561 用 IMAS 树 `/home/nkuai/data/workarea/imas-e3442f6-clean`，日志写明 Limiter/Green source 为 v58_7，Green 与 tokamak_config 都在 `versions/v58_7/`。
+
+14795 第一次用 yaml 原样（`transport.fixed_ne: 0`）跑，旧解析器跳过 `transport.ne_external_profile`，gen 没有写下密度表，第 563 步平衡报 point out of grid，停在 t_dina 563 ms（04:06 北京时间）。归档的 yaml 字节没有改。重跑只在命令行覆盖 `transport.fixed_ne=1`，让 gen 写入这份 yaml 自带的 38 点 `ne_target_table`，然后同一套 `--steps 1200` 跑完。`gamma_z1_be` 仍是 yaml 里的 0，没有换用 2026-10-08 的 `dina_data.dat`。
+
+| 文件 | 炮 | 模拟器 | 跑到 | 主循环耗时 | yaml sha256 | 运行目录 |
+| --- | --- | --- | --- | --- | --- | --- |
+| sim-diag-14488.png | 14488 | 旧版 DINA | t_dina 1200 ms | 1741 s，04:32 结束 | `74f87b8aec5d266b53f72b4faafb56cf57fad45c45b55a0242dfa261071bf5cd` | `DINA/python/runs/exl-50U/simdiag_14488` |
+| sim-diag-14793.png | 14793 | 旧版 DINA | t_dina 1200 ms | 1685 s，04:31 结束 | `9d16585e2a72000d8ac8801d57bf43c2270b793167439993c5a4bda342ef9151` | `DINA/python/runs/exl-50U/simdiag_14793` |
+| sim-diag-14794.png | 14794 | 旧版 DINA | t_dina 1200 ms | 1668 s，04:31 结束 | `fc44aeca990336c125542f40705cdfbd81d2beaa78c2d1b0520b2d1b343c339d` | `DINA/python/runs/exl-50U/simdiag_14794` |
+| sim-diag-14795.png | 14795 | 旧版 DINA | t_dina 1200 ms | 重跑 1529 s，04:39 结束 | `09a884b94b359cdea4cda1ef68343b0de142f4d0e11226087d773f9599f4dd90` | `DINA/python/runs/exl-50U/simdiag_14795` |
+| sim-diag-20561.png | 20561 | IMAS v58_7 | t_dina 1140 ms | 1350 s，04:26 结束 | `a335d54213134d5ae3563eaf830e2fb3d33c1751b755caa2c69857cb0d92e8f7` | `imas-e3442f6-clean/python/runs/exl-50U/simdiag_20561` |
+
+出图时间（北京时间）：20561 为 04:30，14488/14793/14794 为 04:35，14795 为 04:44。曲线来自各运行目录 `results/evolution_summary.csv` 的最后一点，与上表「跑到」一致。图题写「跑完」。
+
+| 文件 | sha256 |
+| --- | --- |
+| sim-diag-14488.png | `a15bcfc5bce5ae4bbef6380a4566889dfa22e3a8c20bb63c52e749ddc34fbc7c` |
+| sim-diag-14793.png | `c3788cb6ab3b1f45bcb94fab37ad9b5b9c836911239d0493d4232b0e6469b5f3` |
+| sim-diag-14794.png | `5d166703ea44979d7a1670df54f18110622c6934bd0cc6f727ba7f6372efe1e9` |
+| sim-diag-14795.png | `68e37e075452ba7153a7c550d639b200a88740225432859c7ca7a959881e1918` |
+| sim-diag-20561.png | `932a5d50bdb753879a895da1f0c0150dd65725ea47dcc186ff921ffd6771e2f0` |
