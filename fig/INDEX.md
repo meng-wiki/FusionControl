@@ -1,24 +1,25 @@
 # 论文图片索引
 
-CEP 中文初稿 `draft-zh.md` 正文中实际插入的全部图片（16 张），文件名与项目存储 `media/` 下的原文件一致。
+CEP 中文初稿 `draft-zh.md` 正文中实际插入的全部图片（17 张），文件名与项目存储 `media/` 下的原文件一致。
 
 | 论文图号 | 文件 | 图题 | 原路径 |
 |---|---|---|---|
-| 图 1 | `fig01_loop.png` | 闭环结构 | `media/paper-figs/fig01_loop.png` |
-| 图 4 | `target-compare.jpg` | 20561 炮参考轨迹（灰线：原分段线性参考；彩色：第 6.1 节所用平滑参考） | `media/smooth-target/target-compare.jpg` |
-| 图 5 | `fig02_voltage_map.png` | 六组线圈对的定斜率动作–电压映射 | `media/paper-figs/fig02_voltage_map.png` |
-| 图 6(a) | `e4-curve-s.jpg` | 14795 炮粗筛误差 \(\bar e_4\)（每检查点 5 条）随训练轮次的变化；(a) S | `media/s-si-reeval/e4-curve-s.jpg` |
-| 图 6(b) | `e4-curve-si.jpg` | 14795 炮粗筛误差 \(\bar e_4\)（每检查点 5 条）随训练轮次的变化；(b) SI | `media/s-si-reeval/e4-curve-si.jpg` |
-| 图 7(a) | `diag-S-seed0-iter0680-nominal-shot14795.jpg` | 控制器 S，种子 0（第 680 轮），14795 炮，名义条件，15 条；(a) 被控量与参考 | `media/s-min/diag-S-seed0-iter0680-nominal-shot14795.jpg` |
-| 图 7(b) | `rel-S-seed0-iter0680-nominal-shot14795.jpg` | 控制器 S，种子 0（第 680 轮），14795 炮，名义条件，15 条；(b) 相对误差 | `media/s-min/rel-S-seed0-iter0680-nominal-shot14795.jpg` |
-| 图 8(a) | `diag-S-seed0-iter0680-nominal-shot20561.jpg` | 控制器 S，种子 0，DINA-IMAS 中的 20561 炮，名义条件，27 条（三个起点）；(a) 被控量与参考 | `media/s-min/diag-S-seed0-iter0680-nominal-shot20561.jpg` |
-| 图 8(b) | `rel-S-seed0-iter0680-nominal-shot20561.jpg` | 控制器 S，种子 0，DINA-IMAS 中的 20561 炮，名义条件，27 条（三个起点）；(b) 相对误差 | `media/s-min/rel-S-seed0-iter0680-nominal-shot20561.jpg` |
-| 图 9(a) | `diag-S-seed2-iter1230-noise2-shot20561.jpg` | 控制器 S，种子 2（第 1230 轮），20561 炮，测量噪声 2 倍，27 条；(a) 被控量与参考 | `media/s-min/diag-S-seed2-iter1230-noise2-shot20561.jpg` |
-| 图 9(b) | `rel-S-seed2-iter1230-noise2-shot20561.jpg` | 控制器 S，种子 2（第 1230 轮），20561 炮，测量噪声 2 倍，27 条；(b) 相对误差 | `media/s-min/rel-S-seed2-iter1230-noise2-shot20561.jpg` |
-| 图 10(a) | `diag-SI-seed0-iter1230-nominal-shot20561.jpg` | 消融 SI，种子 0（第 1230 轮），20561 炮，名义条件；(a) 被控量与参考 | `media/s-si-min/diag-SI-seed0-iter1230-nominal-shot20561.jpg` |
-| 图 10(b) | `rel-SI-seed0-iter1230-nominal-shot20561.jpg` | 消融 SI，种子 0（第 1230 轮），20561 炮，名义条件；(b) 相对误差 | `media/s-si-min/rel-SI-seed0-iter1230-nominal-shot20561.jpg` |
-| 图 11 | `diag-s-s0-i680-20561.jpg` | 控制器 S，种子 0，平滑参考下的 20561 炮，27 条（被控量与参考） | `media/smooth-target/diag-s-s0-i680-20561.jpg` |
-| 图 12(a) | `flattop-20561.jpg` | 平顶段带符号误差中位数；(a) 20561 | `media/flattop-drift/flattop-20561.jpg` |
-| 图 12(b) | `flattop-14795.jpg` | 平顶段带符号误差中位数；(b) 14795 | `media/flattop-drift/flattop-14795.jpg` |
+| 图 1 | `geometry_check.png` | DINA 中的 EXL-50U 装置模型（旧版，用于训练炮和验证炮） | `media/paper-figs/geometry_check.png`（取自 DINA 仓库 `python/exl-50U/data/geometry_check.png`，提交 `2457372`） |
+| 图 4 | `fig01_loop.png` | 闭环结构 | `media/paper-figs/fig01_loop.png` |
+| 图 5 | `target-compare.jpg` | 20561 炮参考轨迹（灰线：原分段线性参考；彩色：第 6.1 节所用平滑参考） | `media/smooth-target/target-compare.jpg` |
+| 图 6 | `fig02_voltage_map.png` | 六组线圈对的定斜率动作–电压映射 | `media/paper-figs/fig02_voltage_map.png` |
+| 图 7(a) | `e4-curve-s.jpg` | 14795 炮粗筛误差 \(\bar e_4\)（每检查点 5 条）随训练轮次的变化；(a) S | `media/s-si-reeval/e4-curve-s.jpg` |
+| 图 7(b) | `e4-curve-si.jpg` | 14795 炮粗筛误差 \(\bar e_4\)（每检查点 5 条）随训练轮次的变化；(b) SI | `media/s-si-reeval/e4-curve-si.jpg` |
+| 图 8(a) | `diag-S-seed0-iter0680-nominal-shot14795.jpg` | 控制器 S，种子 0（第 680 轮），14795 炮，名义条件，15 条；(a) 被控量与参考 | `media/s-min/diag-S-seed0-iter0680-nominal-shot14795.jpg` |
+| 图 8(b) | `rel-S-seed0-iter0680-nominal-shot14795.jpg` | 控制器 S，种子 0（第 680 轮），14795 炮，名义条件，15 条；(b) 相对误差 | `media/s-min/rel-S-seed0-iter0680-nominal-shot14795.jpg` |
+| 图 9(a) | `diag-S-seed0-iter0680-nominal-shot20561.jpg` | 控制器 S，种子 0，DINA-IMAS 中的 20561 炮，名义条件，27 条（三个起点）；(a) 被控量与参考 | `media/s-min/diag-S-seed0-iter0680-nominal-shot20561.jpg` |
+| 图 9(b) | `rel-S-seed0-iter0680-nominal-shot20561.jpg` | 控制器 S，种子 0，DINA-IMAS 中的 20561 炮，名义条件，27 条（三个起点）；(b) 相对误差 | `media/s-min/rel-S-seed0-iter0680-nominal-shot20561.jpg` |
+| 图 10(a) | `diag-S-seed2-iter1230-noise2-shot20561.jpg` | 控制器 S，种子 2（第 1230 轮），20561 炮，测量噪声 2 倍，27 条；(a) 被控量与参考 | `media/s-min/diag-S-seed2-iter1230-noise2-shot20561.jpg` |
+| 图 10(b) | `rel-S-seed2-iter1230-noise2-shot20561.jpg` | 控制器 S，种子 2（第 1230 轮），20561 炮，测量噪声 2 倍，27 条；(b) 相对误差 | `media/s-min/rel-S-seed2-iter1230-noise2-shot20561.jpg` |
+| 图 11(a) | `diag-SI-seed0-iter1230-nominal-shot20561.jpg` | 消融 SI，种子 0（第 1230 轮），20561 炮，名义条件；(a) 被控量与参考 | `media/s-si-min/diag-SI-seed0-iter1230-nominal-shot20561.jpg` |
+| 图 11(b) | `rel-SI-seed0-iter1230-nominal-shot20561.jpg` | 消融 SI，种子 0（第 1230 轮），20561 炮，名义条件；(b) 相对误差 | `media/s-si-min/rel-SI-seed0-iter1230-nominal-shot20561.jpg` |
+| 图 12 | `diag-s-s0-i680-20561.jpg` | 控制器 S，种子 0，平滑参考下的 20561 炮，27 条（被控量与参考） | `media/smooth-target/diag-s-s0-i680-20561.jpg` |
+| 图 13(a) | `flattop-20561.jpg` | 平顶段带符号误差中位数；(a) 20561 | `media/flattop-drift/flattop-20561.jpg` |
+| 图 13(b) | `flattop-14795.jpg` | 平顶段带符号误差中位数；(b) 14795 | `media/flattop-drift/flattop-14795.jpg` |
 
 图 2(a)–(c)（Te、ne、ECCD 输入）和图 3(a)–(e)（五炮模拟与实验对比）在正文中为占位，待分支 `results/dina-sim-figs` 推送后加入本目录。
