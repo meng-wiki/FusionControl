@@ -1,10 +1,15 @@
 # 论文图片索引
 
-CEP 中文初稿 `draft-zh.md` 正文中实际插入的全部图片（17 张），文件名与项目存储 `media/` 下的原文件一致。
+CEP 中文初稿 `draft-zh.md` 正文中实际插入的全部图片（22 张），文件名与项目存储 `media/` 下的原文件一致。
 
 | 论文图号 | 文件 | 图题 | 原路径 |
 |---|---|---|---|
 | 图 1 | `geometry_check.png` | DINA 中的 EXL-50U 装置模型（旧版，用于训练炮和验证炮） | `media/paper-figs/geometry_check.png`（取自 DINA 仓库 `python/exl-50U/data/geometry_check.png`，提交 `2457372`） |
+| 图 2(a) | `sim-te-1190.png` | 五炮电子温度输入（eV），横轴 t_exp；20561 截到 t_dina 1190 ms | `media/dina-sim/sim-te-1190.png`（FusionControl 分支 `results/dina-sim-figs` 提交 `21ed306` 的 `fig/sim-te-1190.png`） |
+| 图 2(b) | `sim-ne-1190.png` | 五炮电子密度输入（10^19 m^-3），横轴 t_exp；20561 截到 t_dina 1190 ms | `media/dina-sim/sim-ne-1190.png`（FusionControl 分支 `results/dina-sim-figs` 提交 `21ed306` 的 `fig/sim-ne-1190.png`） |
+| 图 2(c) | `sim-eccd-1190.png` | 五炮 ECCD 幅值 a_j 输入，横轴 t_exp；20561 截到 t_dina 1190 ms | `media/dina-sim/sim-eccd-1190.png`（FusionControl 分支 `results/dina-sim-figs` 提交 `21ed306` 的 `fig/sim-eccd-1190.png`） |
+| 图 3(d) | `sim-14795.png` | 14795 模拟与实验对比，旧版 DINA，t_exp −500 到 700 ms | `media/dina-sim/sim-14795.png`（FusionControl 分支 `results/dina-sim-figs` 提交 `21ed306` 的 `fig/sim-14795.png`） |
+| 图 3(e) | `sim-20561-1190.png` | 20561 模拟与实验对比，DINA-IMAS（v58_7），算到 t_dina 1193 ms、画到 1190 ms | `media/dina-sim/sim-20561-1190.png`（FusionControl 分支 `results/dina-sim-figs` 提交 `21ed306` 的 `fig/sim-20561-1190.png`） |
 | 图 4 | `fig01_loop.png` | 闭环结构 | `media/paper-figs/fig01_loop.png` |
 | 图 5 | `target-compare.jpg` | 20561 炮参考轨迹（灰线：原分段线性参考；彩色：第 6.1 节所用平滑参考） | `media/smooth-target/target-compare.jpg` |
 | 图 6 | `fig02_voltage_map.png` | 六组线圈对的定斜率动作–电压映射 | `media/paper-figs/fig02_voltage_map.png` |
@@ -22,4 +27,4 @@ CEP 中文初稿 `draft-zh.md` 正文中实际插入的全部图片（17 张）�
 | 图 13(a) | `flattop-20561.jpg` | 平顶段带符号误差中位数；(a) 20561 | `media/flattop-drift/flattop-20561.jpg` |
 | 图 13(b) | `flattop-14795.jpg` | 平顶段带符号误差中位数；(b) 14795 | `media/flattop-drift/flattop-14795.jpg` |
 
-图 2(a)–(c)（Te、ne、ECCD 输入）和图 3(a)–(e)（五炮模拟与实验对比）在正文中为占位，待分支 `results/dina-sim-figs` 推送后加入本目录。
+图 3(a)–(c)（14488、14793、14794 模拟与实验对比）在正文中仍为占位，正在补画，到后加入本目录。各图的模拟器版本、yaml 与窗口见 `results/dina-sim-figs` 分支的 `fig/INDEX.md`。
