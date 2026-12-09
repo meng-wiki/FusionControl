@@ -14,7 +14,7 @@ CEP 中文初稿 `draft-zh.md` 正文中实际插入的全部图片（26 张）�
 | 图 3(d) | `sim-diag-14795.png` | 14795 模拟与实验对比，2×2：Ip、Rmin/Rmax、Zmag、κ；旧版 DINA，算到 t_dina 1200 ms | `media/dina-sim/sim-diag-14795.png` |
 | 图 3(e) | `sim-diag-20561.png` | 20561 模拟与实验对比，2×2：Ip、Rmin/Rmax、Zmag、κ；DINA-IMAS（v58_7），算到 t_dina 1140 ms | `media/dina-sim/sim-diag-20561.png` |
 | 图 4 | `fig01_loop.png` | 闭环结构 | `media/paper-figs/fig01_loop.png` |
-| 图 5 | `target-compare.jpg` | 20561 炮参考轨迹（灰线：原分段线性参考；彩色：第 6.1 节所用平滑参考） | `media/smooth-target/target-compare.jpg` |
+| 图 5 | `target-compare.jpg` | 20561 炮参考轨迹（灰线：原分段线性参考；彩色：第 6.1 节 ±20 ms 平滑参考） | `media/smooth-target/target-compare.jpg` |
 | 图 6 | `fig02_voltage_map.png` | 六组线圈对的定斜率动作–电压映射 | `media/paper-figs/fig02_voltage_map.png` |
 | 图 7(a) | `e4-curve-s.jpg` | 14795 炮粗筛误差 \(\bar e_4\)（每检查点 5 条）随训练轮次的变化；(a) S | `media/s-si-reeval/e4-curve-s.jpg` |
 | 图 7(b) | `e4-curve-si.jpg` | 14795 炮粗筛误差 \(\bar e_4\)（每检查点 5 条）随训练轮次的变化；(b) SI | `media/s-si-reeval/e4-curve-si.jpg` |
@@ -24,10 +24,11 @@ CEP 中文初稿 `draft-zh.md` 正文中实际插入的全部图片（26 张）�
 | 图 9(b) | `rel-S-seed0-iter0680-nominal-shot20561.jpg` | 控制器 S，种子 0，DINA-IMAS 中的 20561 炮，名义条件，27 条（三个起点）；(b) 相对误差 | `media/s-min/rel-S-seed0-iter0680-nominal-shot20561.jpg` |
 | 图 10(a) | `diag-S-seed2-iter1230-noise2-shot20561.jpg` | 控制器 S，种子 2（第 1230 轮），20561 炮，测量噪声 2 倍，27 条；(a) 被控量与参考 | `media/s-min/diag-S-seed2-iter1230-noise2-shot20561.jpg` |
 | 图 10(b) | `rel-S-seed2-iter1230-noise2-shot20561.jpg` | 控制器 S，种子 2（第 1230 轮），20561 炮，测量噪声 2 倍，27 条；(b) 相对误差 | `media/s-min/rel-S-seed2-iter1230-noise2-shot20561.jpg` |
-| 图 11 | `coil-va-20561.png` | 执行器饱和：S 种子 0（第 680 轮）名义，20561，起点 650 ms，评估种子 511；上为按限幅归一化的线圈电压，下为按限值归一化的线圈电流（横轴标签误写为 t_exp，刻度为 t_dina 650–1140 ms，待重画） | `media/actuator-sat/coil-va-20561.png`（FusionControl 分支 `results/actuator-sat` 提交 `f7d1de4`） |
+| 图 11 | `coil-va-20561.png` | 执行器饱和：S 种子 0（第 680 轮）名义，20561，起点 650 ms，评估种子 511；上为按限幅归一化的线圈电压，下为按限值归一化的线圈电流；横轴为 t_dina，控制窗口 650–1140 ms | `media/actuator-sat/coil-va-20561.png`（FusionControl 分支 `results/actuator-sat` 提交 `260683a`） |
 | 图 12(a) | `diag-SI-seed0-iter1230-nominal-shot20561.jpg` | 消融 SI，种子 0（第 1230 轮），20561 炮，名义条件；(a) 被控量与参考 | `media/s-si-min/diag-SI-seed0-iter1230-nominal-shot20561.jpg` |
 | 图 12(b) | `rel-SI-seed0-iter1230-nominal-shot20561.jpg` | 消融 SI，种子 0（第 1230 轮），20561 炮，名义条件；(b) 相对误差 | `media/s-si-min/rel-SI-seed0-iter1230-nominal-shot20561.jpg` |
-| 图 13 | `diag-s-s0-i680-20561.jpg` | 控制器 S，种子 0，平滑参考下的 20561 炮，27 条（被控量与参考） | `media/smooth-target/diag-s-s0-i680-20561.jpg` |
+| 图 13(a) | `diag-four-windows.jpg` | 平滑窗口四档（±20/±50/±100/±200 ms）对比：S 种子 0（第 680 轮）名义，20561，起点 650 ms，噪声种子 511；被控量（实线）与平滑参考（虚线），横轴 t_dina | `media/smooth-window/diag-four-windows.jpg`（FusionControl 分支 `results/smooth-window` 提交 `cf78d1b`） |
+| 图 13(b) | `rel-four-windows.jpg` | 同上，相对误差 | `media/smooth-window/rel-four-windows.jpg`（同上） |
 | 图 14(a) | `flattop-20561.jpg` | 平顶段带符号误差中位数；(a) 20561 | `media/flattop-drift/flattop-20561.jpg` |
 | 图 14(b) | `flattop-14795.jpg` | 平顶段带符号误差中位数；(b) 14795 | `media/flattop-drift/flattop-14795.jpg` |
 
