@@ -1,6 +1,6 @@
 # 论文图片索引
 
-CEP 中文初稿 `draft-zh.md` 正文中实际插入的全部图片（25 张），文件名与项目存储 `media/` 下的原文件一致。
+CEP 中文初稿 `draft-zh.md` 正文中实际插入的全部图片（26 张），文件名与项目存储 `media/` 下的原文件一致。
 
 | 论文图号 | 文件 | 图题 | 原路径 |
 |---|---|---|---|
@@ -24,10 +24,11 @@ CEP 中文初稿 `draft-zh.md` 正文中实际插入的全部图片（25 张）�
 | 图 9(b) | `rel-S-seed0-iter0680-nominal-shot20561.jpg` | 控制器 S，种子 0，DINA-IMAS 中的 20561 炮，名义条件，27 条（三个起点）；(b) 相对误差 | `media/s-min/rel-S-seed0-iter0680-nominal-shot20561.jpg` |
 | 图 10(a) | `diag-S-seed2-iter1230-noise2-shot20561.jpg` | 控制器 S，种子 2（第 1230 轮），20561 炮，测量噪声 2 倍，27 条；(a) 被控量与参考 | `media/s-min/diag-S-seed2-iter1230-noise2-shot20561.jpg` |
 | 图 10(b) | `rel-S-seed2-iter1230-noise2-shot20561.jpg` | 控制器 S，种子 2（第 1230 轮），20561 炮，测量噪声 2 倍，27 条；(b) 相对误差 | `media/s-min/rel-S-seed2-iter1230-noise2-shot20561.jpg` |
-| 图 11(a) | `diag-SI-seed0-iter1230-nominal-shot20561.jpg` | 消融 SI，种子 0（第 1230 轮），20561 炮，名义条件；(a) 被控量与参考 | `media/s-si-min/diag-SI-seed0-iter1230-nominal-shot20561.jpg` |
-| 图 11(b) | `rel-SI-seed0-iter1230-nominal-shot20561.jpg` | 消融 SI，种子 0（第 1230 轮），20561 炮，名义条件；(b) 相对误差 | `media/s-si-min/rel-SI-seed0-iter1230-nominal-shot20561.jpg` |
-| 图 12 | `diag-s-s0-i680-20561.jpg` | 控制器 S，种子 0，平滑参考下的 20561 炮，27 条（被控量与参考） | `media/smooth-target/diag-s-s0-i680-20561.jpg` |
-| 图 13(a) | `flattop-20561.jpg` | 平顶段带符号误差中位数；(a) 20561 | `media/flattop-drift/flattop-20561.jpg` |
-| 图 13(b) | `flattop-14795.jpg` | 平顶段带符号误差中位数；(b) 14795 | `media/flattop-drift/flattop-14795.jpg` |
+| 图 11 | `coil-va-20561.png` | 执行器饱和：S 种子 0（第 680 轮）名义，20561，起点 650 ms，评估种子 511；上为按限幅归一化的线圈电压，下为按限值归一化的线圈电流（横轴标签误写为 t_exp，刻度为 t_dina 650–1140 ms，待重画） | `media/actuator-sat/coil-va-20561.png`（FusionControl 分支 `results/actuator-sat` 提交 `f7d1de4`） |
+| 图 12(a) | `diag-SI-seed0-iter1230-nominal-shot20561.jpg` | 消融 SI，种子 0（第 1230 轮），20561 炮，名义条件；(a) 被控量与参考 | `media/s-si-min/diag-SI-seed0-iter1230-nominal-shot20561.jpg` |
+| 图 12(b) | `rel-SI-seed0-iter1230-nominal-shot20561.jpg` | 消融 SI，种子 0（第 1230 轮），20561 炮，名义条件；(b) 相对误差 | `media/s-si-min/rel-SI-seed0-iter1230-nominal-shot20561.jpg` |
+| 图 13 | `diag-s-s0-i680-20561.jpg` | 控制器 S，种子 0，平滑参考下的 20561 炮，27 条（被控量与参考） | `media/smooth-target/diag-s-s0-i680-20561.jpg` |
+| 图 14(a) | `flattop-20561.jpg` | 平顶段带符号误差中位数；(a) 20561 | `media/flattop-drift/flattop-20561.jpg` |
+| 图 14(b) | `flattop-14795.jpg` | 平顶段带符号误差中位数；(b) 14795 | `media/flattop-drift/flattop-14795.jpg` |
 
 图 2 各图的模拟器版本、yaml 与窗口见 `results/dina-sim-figs` 分支的 `fig/INDEX.md`；图 3 的五张诊断图来自项目存储 `media/dina-sim/sim-diag-*.png`。
