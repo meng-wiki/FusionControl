@@ -29,7 +29,7 @@ CEP 中文初稿 `draft-zh.md` 正文中实际插入的全部图片（26 张）�
 | 图 12(b) | `rel-SI-seed0-iter1230-nominal-shot20561.jpg` | 消融 SI，种子 0（第 1230 轮），20561 炮，名义条件；(b) 相对误差 | `media/s-si-min/rel-SI-seed0-iter1230-nominal-shot20561.jpg` |
 | 图 13(a) | `diag-four-windows.jpg` | 平滑窗口四档（±20/±50/±100/±200 ms）对比：S 种子 0（第 680 轮）名义，20561，起点 650 ms，噪声种子 511；被控量（实线）与平滑参考（虚线），横轴 t_dina | `media/smooth-window/diag-four-windows.jpg`（FusionControl 分支 `results/smooth-window` 提交 `cf78d1b`） |
 | 图 13(b) | `rel-four-windows.jpg` | 同上，相对误差 | `media/smooth-window/rel-four-windows.jpg`（同上） |
-| 图 14(a) | `flattop-20561.jpg` | 平顶段带符号误差中位数；(a) 20561 | `media/flattop-drift/flattop-20561.jpg` |
+| 图 14(a) | `fig14a-s-flattop-20561.png` | 平顶段带符号误差（测量减参考），20561，S 原参考，三个选中检查点（第 680、1080、1230 轮）各 27 条，线为中位数、色带 10%–90%，竖线 940 ms，数据到 1140 ms | `media/flattop-drift/fig14a-s-flattop-20561.png`（FusionControl 分支 `results/cutoff-1140-recalc` 提交 `d1f8866`） |
 | 图 14(b) | `flattop-14795.jpg` | 平顶段带符号误差中位数；(b) 14795 | `media/flattop-drift/flattop-14795.jpg` |
 
 图 2 各图的模拟器版本、yaml 与窗口见 `results/dina-sim-figs` 分支的 `fig/INDEX.md`；图 3 的五张诊断图来自项目存储 `media/dina-sim/sim-diag-*.png`。
