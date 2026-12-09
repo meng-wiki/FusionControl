@@ -17,7 +17,7 @@ CEP 中文初稿 `draft-zh.md` 正文中实际插入的全部图片（26 张）�
 | 图 5 | `target-compare.jpg` | 20561 炮参考轨迹（灰线：原分段线性参考；彩色：第 6.1 节 ±20 ms 平滑参考） | `media/smooth-target/target-compare.jpg` |
 | 图 6 | `fig02_voltage_map.png` | 六组线圈对的定斜率动作–电压映射 | `media/paper-figs/fig02_voltage_map.png` |
 | 图 7(a) | `e4-curve-s.png` | 14795 粗筛，S，每检查点 5 条（起点 660–740 ms 配种子 411–415）的 \(\bar e_4\) 连续曲线；实线为相邻两检查点都 5/5 活满，其余虚线；圆点为 best（s0 680、s1 1080、s2 1230 轮） | `media/e4-curve/e4-curve-s.png`（FusionControl 分支 `results/e4-curve-cont` 提交 `6f89dc9`） |
-| 图 7(b) | `e4-curve-si.jpg` | 14795 炮粗筛误差 \(\bar e_4\)（每检查点 5 条）随训练轮次的变化；(b) SI | `media/s-si-reeval/e4-curve-si.jpg` |
+| 图 7(b) | `e4-curve-si.png` | 14795 粗筛，SI，画法同 (a)；圆点为 best（s0 1230、s1 900、s2 720 轮） | `media/e4-curve/e4-curve-si.png`（FusionControl 分支 `results/e4-curve-cont` 提交 `b79931b`） |
 | 图 8(a) | `diag-S-seed0-iter0680-nominal-shot14795.jpg` | 控制器 S，种子 0（第 680 轮），14795 炮，名义条件，15 条；(a) 被控量与参考 | `media/s-min/diag-S-seed0-iter0680-nominal-shot14795.jpg` |
 | 图 8(b) | `rel-S-seed0-iter0680-nominal-shot14795.jpg` | 控制器 S，种子 0（第 680 轮），14795 炮，名义条件，15 条；(b) 相对误差 | `media/s-min/rel-S-seed0-iter0680-nominal-shot14795.jpg` |
 | 图 9(a) | `diag-S-seed0-iter0680-nominal-shot20561.jpg` | 控制器 S，种子 0，DINA-IMAS 中的 20561 炮，名义条件，27 条（三个起点）；(a) 被控量与参考 | `media/s-min/diag-S-seed0-iter0680-nominal-shot20561.jpg` |
