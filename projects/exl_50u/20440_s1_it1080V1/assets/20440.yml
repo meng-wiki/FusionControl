@@ -8,6 +8,6 @@ bp: 0.12
 q0: 1.7
 signeo: 1.45e7
 Lp_scale: 0.7
-LX_addr: 'TOK_EXL50U/XL50U_fge/Data/FGE_INI/ini_20440_150_v4.1.mat'
+LX_addr: 'TOK_EXL50U/XL50U_fge/Data/FGE_INI/ini_20440_400_v4.mat'
 L_addr: 'TOK_EXL50U/XL50U_fge/Data/FGE_INI/ini_L_v4.1.mat'
 psm_config_path: 'TOK_EXL50U/XL50U_fge/Data/PSM_config_mat/fitting_coefficients_v4.mat'

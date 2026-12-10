@@ -65,7 +65,7 @@ system.observation_operators = [
 
 | 本包文件 | 对应示例文件 | 作用 | 接口 |
 |---|---|---|---|
-| `assets/20440.yml` | `assets/20440.yml` | FGE 初始化参数，LX 为 150 ms 起步 | `default.py` 用 `yaml.safe_load` 读成 `config.fge_config` |
+| `assets/20440.yml` | `assets/20440.yml` | FGE 初始化参数，与示例逐字节相同（LX 为 `ini_20440_400_v4.mat`） | `default.py` 用 `yaml.safe_load` 读成 `config.fge_config` |
 | `assets/fitting_coefficients_v4.mat` | 同名文件（sha 相同） | PSM 系数，predictor 用它做正向映射 | `config.psm_config_path` |
 | `assets/s1_it1080_policy.onnx` | `assets/fgel_mpc_20440.npz` | S 策略均值网络：26→64→64→7，输入为 float32 | `config.model_path` → `controller.model_path`，由 `RayController.load_model` 读取 |
 | `assets/psm_inverse_v4_pair.npz` | `assets/fgel_observer_20440.npz` 的位置（示例没有同类文件） | PSM 逆映射系数 `slope_inv`、`intercept_inv`、`force_zero`，从 v4.mat 生成 | `config.psm_inverse_path`，由 `psm_inverse` 算子读取 |
@@ -124,7 +124,8 @@ system.observation_operators = [
    - 示例的控制器直接给 12 路 UOUT，`action_operators` 为空，`action_low`/`action_high` 是 12 路电压上下限，`enforce_action_space=True`。
    - 本包的 RayController 输出 7 路 [-1, 1]，所以 `action_dim=7`、`action_low`/`action_high = ±1`。
    - 发给 HFM 的是 12 路 UREC，`enforce_action_space` 改为 False，限幅由动作算子完成。
-3. **目标**：示例的目标是常数占位值。本包是 20440 轨迹：从 150 ms 的 FGE 起步值线性过渡到 400 ms 的平衡值，之后不变。新增 `target_trajectory` 键。
+3. **目标**：示例的目标是常数占位值。本包是 20440 轨迹：从 150 ms 的值线性过渡到 400 ms 的平衡值，之后不变。新增 `target_trajectory` 键。
+   - FGE 现从 400 ms 起步（见第 7 条），目标表未随之调整，所以开始阶段实测与目标有较大偏差。
 4. **controller.py**：
    - 示例中 MPC 专用的 `mpc_type`、`mpc_model_path`、`obs_model_path`、`du_max`、`meas_index`、`mpc_y_index`、`fb_index`、`ip_target`、`mpc`、`observer`、`delay_comp` 已去掉。
    - 换成 RayController 的 `model_path` 和 `deterministic`。
@@ -136,9 +137,15 @@ system.observation_operators = [
    - 去掉示例的 `mpc_type`、`ip_target`、`obs_model_path`，以及末尾的 `controller.bm_keep_index`。
 6. **predictor.py**：与 codeup `hfm_control` 相同，不发 `bp`、`q0`，发 `Lp_scale`；去掉 MPC 专用的 `bm_keep_index`、`isoflux`。
    - 按示例发 `bp`、`q0` 时，同一闭环的四路误差为 4.03 / 1.84 / 6.54 / 6.50 %，与参考结果不一致。
-7. **assets/20440.yml**：LX 换成 `ini_20440_150_v4.1.mat`，其余与示例相同。
+7. **assets/20440.yml**：与示例 `20440_isoflux_mpcV1/assets/20440.yml` 逐字节相同（含 LX `ini_20440_400_v4.mat`），sha256 为 `625622aa4fae7cf24b5aeffc1566f9bbb8491cb03c61ea2b56d65df4bbcb954d`。
 
-## FGE 结果（20440、150 ms 起步、500 步）
+## FGE 运行（默认配置：400 ms 起步、无噪声、0 延迟）
+
+用上面的 `run_system.py --config` 在 FGE 上跑满 500 步，无报错。为跑通没有改动 yml 以外的配置（目标表、步数均未改）。
+
+## 旧结果（yml 的 LX 为 150 ms 起步时，提交 f455e05 及之前）
+
+以下数字是旧 yml 下得到的，与当前默认配置不可比，仅作记录。
 
 用上面的 `run_system.py --config` 跑。表中为平均相对误差 |meas − T| / T：爬升段为第 0–249 步（150–400 ms），平顶段为第 250–499 步。
 

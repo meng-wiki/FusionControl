@@ -2,7 +2,8 @@
 """EXL-50U S 策略（种子 1，第 1080 轮）+ HFM：配置入口。
 
 控制器为 codeup 的 RayController（controller_backend = "ray"），读 assets 中导出的 ONNX 策略均值网络。
-20440 炮，150 ms 平衡起步（assets/20440.yml 的 LX_addr），目标为 150→400 ms 的 20440 轨迹。
+20440 炮，FGE 从 assets/20440.yml 的 LX_addr（ini_20440_400_v4.mat，与示例相同）起步；
+目标为 150→400 ms 的 20440 轨迹（未随起点调整）。
 """
 
 import os
