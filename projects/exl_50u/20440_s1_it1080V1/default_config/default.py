@@ -3,14 +3,14 @@
 
 控制器为 codeup 的 RayController（controller_backend = "ray"），读 assets 中导出的 ONNX 策略均值网络。
 20440 炮，FGE 从 assets/20440.yml 的 LX_addr（ini_20440_400_v4.mat，与示例相同）起步；
-目标为 150→400 ms 的 20440 轨迹（未随起点调整）。
+目标与 codeup feature/sgy 的 hfm_control/default_config/default.py 相同：常值目标，
+取 yml 的 Ip、Rmin、Rmax、kappa（400 ms 平衡值），控制 400–500 ms 共 100 步。
 """
 
 import os
 import sys
 
 import ml_collections
-import numpy as np
 import yaml
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
@@ -18,19 +18,6 @@ from controller import build_controller_config
 from predictor import build_predictor_config
 from simulator import build_simulator_config
 from system import build_system_config
-
-# 20440 目标 [Ip(A), Rmin, Rmax, kappa]：150 ms 为 FGE 起步（ini_20440_150_v4.1）的输出，
-# 400 ms 为 20440 平衡（codeup hfm_control/assets/20440.yml）；中间线性，400 ms 之后不变。
-W20440_150 = [336.05e3, 0.270, 1.115, 1.574]
-W20440_400 = [500e3, 0.332, 1.278, 1.927]
-
-
-def w20440_trajectory(n: int, t0_ms: float = 150.0) -> np.ndarray:
-    """(n, 4) 目标表，从 t0_ms 起每 1 ms 一行。"""
-    t = t0_ms + np.arange(n)
-    w = np.clip((t - 150.0) / 250.0, 0.0, 1.0)[:, None]
-    return np.asarray(W20440_150) + w * (np.asarray(W20440_400) - np.asarray(W20440_150))
-
 
 def get_config(docker_mode = False) -> ml_collections.ConfigDict:
 
@@ -52,22 +39,28 @@ def get_config(docker_mode = False) -> ml_collections.ConfigDict:
     config.psm_inverse_path = os.path.join(config.path, "assets", "psm_inverse_v4_pair.npz")
     config.docker_port = 2241
 
-    config.max_steps = 500
-    config.dt = 0.001
-
+    config.initial_values = {
+        "Ip": float(config.fge_config.get("Ip", 500e3)),
+        "Rmin": float(config.fge_config.get("Rmin", 0.332)),
+        "Rmax": float(config.fge_config.get("Rmax", 1.278)),
+        "kappa": float(config.fge_config.get("kappa", 1.927)),
+    }
     # simulator 按 target_keys 顺序展平 HFM 观测 dict（布局见 controller.py）
     config.target_keys = ["Ip", "Rmin", "Rmax", "kappa", "I_PF"]
-    config.target_trajectory = w20440_trajectory(config.max_steps + 5).tolist()
+    config.target_values = {
+        key: float(config.fge_config.get(key, config.initial_values[key]))
+        for key in config.target_keys[:4]
+    }
+    config.max_steps = 100
+    config.dt = 0.001
+    config.default_values = [config.target_values[key] for key in config.target_keys[:4]]
     # I_PF 的目标为框架要求的占位值，不使用
     config.targets = {
-        "mode": "trajectory",
+        "mode": "constant",
         "keys": config.target_keys,
-        "values": {
-            **{k: [(i * config.dt, [row[j]]) for i, row in enumerate(config.target_trajectory)]
-               for j, k in enumerate(config.target_keys[:4])},
-            "I_PF": [(0.0, [0.0] * 12), ((len(config.target_trajectory) - 1) * config.dt, [0.0] * 12)],
-        },
+        "values": {**config.target_values, "I_PF": [0.0] * 12},
     }
+    config.target_trajectory = [list(config.default_values)] * (config.max_steps + 5)
     config.save_path = os.path.join(config.path, "results", config.name)
     config.action_names = [
         "CS_UOUT", "PS1_UOUT", "PS2_UOUT", "PS3_UOUT", "PS4_UOUT", "PS5_UOUT",

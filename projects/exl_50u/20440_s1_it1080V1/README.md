@@ -70,7 +70,7 @@ system.observation_operators = [
 | `assets/s1_it1080_policy.onnx` | `assets/fgel_mpc_20440.npz` | S 策略均值网络：26→64→64→7，输入为 float32 | `config.model_path` → `controller.model_path`，由 `RayController.load_model` 读取 |
 | `assets/psm_inverse_v4_pair.npz` | `assets/fgel_observer_20440.npz` 的位置（示例没有同类文件） | PSM 逆映射系数 `slope_inv`、`intercept_inv`、`force_zero`，从 v4.mat 生成 | `config.psm_inverse_path`，由 `psm_inverse` 算子读取 |
 | `default_config/__init__.py` | 同名（空） | — | — |
-| `default_config/default.py` | 同名 | 配置入口：路径、端口、目标轨迹、步数、噪声、维度 | `get_config(docker_mode=False)` |
+| `default_config/default.py` | 同名 | 配置入口：路径、端口、目标、步数、噪声、维度 | `get_config(docker_mode=False)` |
 | `default_config/controller.py` | 同名 | RayController 配置和 S 的常数；文件头写明观测布局 | `build_controller_config(config)` |
 | `default_config/predictor.py` | 同名 | HFM socket 与 FGE 初始化 | `docker_start(...)`、`build_socket_config(config)`、`build_predictor_config(config)` |
 | `default_config/simulator.py` | 同名 | simulator 配置；奖励为空 | `build_reward_config(config)`、`build_simulator_config(config)` |
@@ -124,8 +124,10 @@ system.observation_operators = [
    - 示例的控制器直接给 12 路 UOUT，`action_operators` 为空，`action_low`/`action_high` 是 12 路电压上下限，`enforce_action_space=True`。
    - 本包的 RayController 输出 7 路 [-1, 1]，所以 `action_dim=7`、`action_low`/`action_high = ±1`。
    - 发给 HFM 的是 12 路 UREC，`enforce_action_space` 改为 False，限幅由动作算子完成。
-3. **目标**：示例的目标是常数占位值。本包是 20440 轨迹：从 150 ms 的值线性过渡到 400 ms 的平衡值，之后不变。新增 `target_trajectory` 键。
-   - FGE 现从 400 ms 起步（见第 7 条），目标表未随之调整，所以开始阶段实测与目标有较大偏差。
+3. **目标与步数**：照搬 codeup feature/sgy 的 `projects/exl_50u/hfm_control/default_config/default.py`：
+   - `config.initial_values`、`config.target_values` 从 `config.fge_config`（`assets/20440.yml`）的 `Ip`、`Rmin`、`Rmax`、`kappa` 键读出，即 500e3 A、0.332、1.278、1.927（与 hfm_control 的 `assets/20440.yml` 数值相同）。
+   - `config.targets` 为 `mode: "constant"`，`config.max_steps = 100`，`config.dt = 0.001`，即从 400 ms 平衡态控制到 500 ms。
+   - 与 hfm_control 不同处：`target_keys` 多了 `I_PF`（目标值为 12 维 0 占位，不使用）；另加 `target_trajectory` 键（每行都是上面的常值，长度 `max_steps + 5`），供 `SPolicyObservation` 算 dref（常值目标下 dref 为 0）。
 4. **controller.py**：
    - 示例中 MPC 专用的 `mpc_type`、`mpc_model_path`、`obs_model_path`、`du_max`、`meas_index`、`mpc_y_index`、`fb_index`、`ip_target`、`mpc`、`observer`、`delay_comp` 已去掉。
    - 换成 RayController 的 `model_path` 和 `deterministic`。
@@ -139,13 +141,13 @@ system.observation_operators = [
    - 按示例发 `bp`、`q0` 时，同一闭环的四路误差为 4.03 / 1.84 / 6.54 / 6.50 %，与参考结果不一致。
 7. **assets/20440.yml**：与示例 `20440_isoflux_mpcV1/assets/20440.yml` 逐字节相同（含 LX `ini_20440_400_v4.mat`），sha256 为 `625622aa4fae7cf24b5aeffc1566f9bbb8491cb03c61ea2b56d65df4bbcb954d`。
 
-## FGE 运行（默认配置：400 ms 起步、无噪声、0 延迟）
+## FGE 运行（默认配置：400 ms 起步、常值目标、100 步、无噪声、0 延迟）
 
-用上面的 `run_system.py --config` 在 FGE 上跑满 500 步，无报错。为跑通没有改动 yml 以外的配置（目标表、步数均未改）。
+用上面的 `run_system.py --config` 在 FGE 上跑满 100 步（400–500 ms），无报错。四路实测对目标的图见 meng-wiki/FusionControl `results/s1-fge` 分支的 `media/s1-fge/mpcfmt_400_500ms.png`。
 
-## 旧结果（yml 的 LX 为 150 ms 起步时，提交 f455e05 及之前）
+## 旧结果（yml 的 LX 为 150 ms 起步、目标为 150→400 ms 轨迹、500 步时，提交 f455e05 及之前）
 
-以下数字是旧 yml 下得到的，与当前默认配置不可比，仅作记录。
+以下数字是旧配置下得到的，与当前默认配置不可比，仅作记录。
 
 用上面的 `run_system.py --config` 跑。表中为平均相对误差 |meas − T| / T：爬升段为第 0–249 步（150–400 ms），平顶段为第 250–499 步。
 
