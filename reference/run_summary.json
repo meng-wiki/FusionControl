@@ -1,0 +1,38 @@
+{
+ "tag": "v20440_S_s1_it1080_urec",
+ "steps_done": 500,
+ "steps_req": 500,
+ "wall_s": 63.1,
+ "psm": "inverse",
+ "vs_uout": 0.0,
+ "mode": "train",
+ "seed": 0,
+ "zero_policy": false,
+ "volt_offset": "",
+ "bias": "",
+ "fge_yml": "../fge-yml/20440_150.yml",
+ "target_spec": "w20440",
+ "policy": "s1_it1080_policy.npz",
+ "integral": false,
+ "t0_dina_ms": 900.0,
+ "policy_global_timestep": 1036800,
+ "final": {
+  "Ip": 492833.6052916214,
+  "Rmin": 0.3261858845326193,
+  "Rmax": 1.3077578548893083,
+  "kappa": 2.018277934503713
+ },
+ "mean_abs_rel_all": {
+  "Ip": 0.0241,
+  "Rmin": 0.02296,
+  "Rmax": 0.04589,
+  "kappa": 0.05489
+ },
+ "mean_abs_rel_last50": {
+  "Ip": 0.01306,
+  "Rmin": 0.01003,
+  "Rmax": 0.0247,
+  "kappa": 0.04988
+ },
+ "max_coil_ratio": 0.5941271712455564
+}
