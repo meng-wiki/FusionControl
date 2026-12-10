@@ -1,7 +1,5 @@
-# S 种子 1 部署包已按 MPC 示例重做，fge 跑通
+# 部署包改为 400–500 ms 常值目标，fge 跑满 100 步
 
-- 分支 deploy/s1-it1080-mpc-format，提交 f46513e6f408ddeb38a8c53a569d229b4da86332。
-- 包在 projects/exl_50u/20440_s1_it1080V1/：default_config 六个文件、assets 四个文件、README，和 20440_isoflux_mpcV1 同一结构。没有单独的控制器类或运行脚本。
-- 控制器用 codeup 的 RayController，S 导出为 onnx。上一步指令电压和中心差分 dref 由 system.py 里两个插件算子提供，README 已写明。
-- fge 20440、150 ms、500 步、hfm 噪声加 3 ms 延迟：2.41 / 2.30 / 4.59 / 5.49 %，与参考一致到小数第 5 位。
-- run_system.py 不固定随机种子，同事每次跑噪声会不同。
+- 分支 deploy/s1-it1080-mpc-format，提交 bcb2e71a2fa74929befb99f914dd1f2293f51ac9。
+- 目标照 hfm_control/default_config/default.py：常值 Ip 500 kA、Rmin 0.332、Rmax 1.278、κ 1.927，max_steps=100。yml 仍与示例逐字节相同。无噪声、无延迟。
+- fge 跑满 100 步。图：results/s1-fge 提交 eed6d02，media/s1-fge/mpcfmt_400_500ms.png。
