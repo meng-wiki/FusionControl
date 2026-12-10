@@ -5,6 +5,7 @@
 - 控制器用 codeup 现成的 `RayController`（`controller_backend = "ray"`）。它读取 `assets/s1_it1080_policy.onnx`，即 S 种子 1 第 1080 轮策略的均值网络。
 - 不另带控制器类和运行脚本。
 - 观测和动作的前后处理全部写在 `system.py` 的算子配置里，其中两步是本包自定义的算子（原因见后文）。
+- 与示例相同，默认**不加测量噪声、无观测延迟**。噪声和延迟算子在 `system.py` 里已经生成，但默认不接入，打开方法见“噪声与延迟开关”一节。
 
 ## 运行
 
@@ -30,7 +31,35 @@ python projects/exl_50u/cross_valid/closed_loop/run_system.py \
 - `Closed Loop Test_*.h5`：其中 `actions` 是 N×12 的执行电压 UREC，`plot_info/observation` 是 HFM 的原始输出。
 - tracking / actions 两张图。
 
-`run_system.py` 不设随机种子，所以每次运行的观测噪声都不同。
+默认配置没有随机项，每次运行结果相同。打开噪声后要注意，`run_system.py` 不设随机种子，每次运行的噪声都不同。
+
+## 噪声与延迟开关
+
+写法与示例一致：`build_system_config` 中先算出 `disturbance_operators = fge_observation_preprocess_operators(config)`，但 `system.observation_operators` 只接入 `policy_operators`。
+
+`fge_observation_preprocess_operators` 生成两类算子，都只作用于通道 0–3：
+
+- `gaussian_noise`：标准差按 `default.py` 的 `config.noise_std_groups`，即 hfm 的 6000 A / 0.01 / 0.03 / 0.03。
+- `delay`：`config.obs_delay_steps = 3` 步。
+
+要打开时，把 `system.py` 中这一句
+
+```python
+system.observation_operators = [
+    *policy_operators,
+]
+```
+
+改为
+
+```python
+system.observation_operators = [
+    *disturbance_operators,
+    *policy_operators,
+]
+```
+
+噪声和延迟必须排在前面，作用在原始测量值上。只要延迟不要噪声，就把 `noise_std_groups` 设为空列表 `[]`。`run_mode = "deploy"` 时 `disturbance_operators` 为空。
 
 ## 文件对照
 
@@ -51,7 +80,7 @@ python projects/exl_50u/cross_valid/closed_loop/run_system.py \
 
 观测从 simulator 出来时是 16 维：`target_keys = [Ip, Rmin, Rmax, kappa, I_PF]`，与示例一样按键展平，I_PF 占 12 维。依次经过：
 
-1. `gaussian_noise` ×4（6000 A / 0.01 / 0.03 / 0.03）和 `delay` 3 步，只作用于通道 0–3。
+1. （默认不接入）`gaussian_noise` 和 `delay`，见上一节。
 2. `error_penalty`（penalty_flag=False）得到 meas − T。
 3. `scale`（−1/err_scale）和 `clamp`（±5）得到 e。
 4. 对通道 4–14：`scale`（1/线圈限值）和 `clamp`（±1.2）得到 coil。第 15 路 VS 线圈电流原样保留，ONNX 中它的权重为 0。
@@ -87,9 +116,9 @@ python projects/exl_50u/cross_valid/closed_loop/run_system.py \
 
 ## 与示例不同之处及原因
 
-1. **观测**：示例展平 125 路且不加噪声。本包展平 16 路，在 Ip/Rmin/Rmax/kappa 上加 hfm 噪声和 3 步延迟，算子如上。
-   - 噪声仍用示例的 `noise_std_groups` 键。
-   - 新增 `obs_delay_steps`（示例没有延迟）。
+1. **观测**：示例展平 125 路；本包展平 16 路。噪声与示例一样只定义、不接入。
+   - 噪声仍用示例的 `noise_std_groups` 键，值改为 hfm 的 4 路标准差。
+   - 新增 `obs_delay_steps`（示例没有延迟算子），同样默认不接入。
    - 示例的 `noise_std_default`、磁通乘 2π 算子 `fge_flux_scale_operators` 不用，已去掉。
 2. **动作**：
    - 示例的控制器直接给 12 路 UOUT，`action_operators` 为空，`action_low`/`action_high` 是 12 路电压上下限，`enforce_action_space=True`。
@@ -111,20 +140,36 @@ python projects/exl_50u/cross_valid/closed_loop/run_system.py \
 
 ## FGE 结果（20440、150 ms 起步、500 步）
 
-用上面的 `run_system.py --config` 跑，测试时在调用前设 `np.random.seed(0)`，使噪声与参考结果 `results/v20440_S_s1_it1080_urec` 相同。
+用上面的 `run_system.py --config` 跑。表中为平均相对误差 |meas − T| / T：爬升段为第 0–249 步（150–400 ms），平顶段为第 250–499 步。
+
+**默认配置（无噪声、0 延迟）**
 
 | | Ip | Rmin | Rmax | kappa |
 |---|---|---|---|---|
-| 本包，全程平均相对误差 | 2.41 % | 2.30 % | 4.59 % | 5.49 % |
-| 参考 | 2.41 % | 2.30 % | 4.59 % | 5.49 % |
-| 本包，最后 50 步 | 1.31 % | 1.00 % | 2.47 % | 4.99 % |
+| 全程 | 1.90 % | 1.68 % | 4.36 % | 5.55 % |
+| 爬升段 | 2.96 % | 1.88 % | 5.09 % | 7.71 % |
+| 平顶段 | 0.83 % | 1.48 % | 3.63 % | 3.39 % |
+| 末 50 步 | 1.10 % | 1.02 % | 2.43 % | 5.05 % |
 
-- 第 500 步的 Ip 与参考相差 4.5e-4 A，其余三路的差在 1e-8 量级。
-- 500×12 路 UREC 与参考的最大差为 0.50 mV，平均差为 0.045 mV。
+- 第 500 步：Ip 494575 A，Rmin 0.32789，Rmax 1.30940，kappa 2.01939。
 - 线圈电流最大为限值的 0.594 倍。
-- 差异来自 ONNX 的 float32 推理，以及 `rescale` 和 `psm_inverse` 与原实现在舍入上的不同。
+- ONNX 与 float64 npz 网络在相同输入上的最大差为 2.5e-7（6 路动作，范围 [-1, 1]）。
 
-ONNX 与 float64 npz 网络在相同输入上的最大差（6 路动作，范围 [-1, 1]）：
+**对照：打开开关后的结果**（同一包，按上一节接入 `disturbance_operators`，调用前设 `np.random.seed(0)`）
 
-- hfm 噪声：2.8e-7。
-- 零噪声闭环：2.6e-7。零噪声闭环的四路误差为 2.21 / 1.86 / 4.45 / 5.64 %。
+| 全程 / 爬升 / 平顶 / 末 50 步 | Ip | Rmin | Rmax | kappa |
+|---|---|---|---|---|
+| 无噪声、3 步延迟 | 2.21 / 3.44 / 0.98 / 1.24 % | 1.86 / 1.99 / 1.73 / 1.11 % | 4.45 / 5.30 / 3.59 / 2.34 % | 5.64 / 7.83 / 3.45 / 5.07 % |
+| hfm 噪声、3 步延迟 | 2.41 / 3.90 / 0.92 / 1.31 % | 2.30 / 2.47 / 2.12 / 1.00 % | 4.59 / 5.59 / 3.59 / 2.47 % | 5.49 / 7.89 / 3.09 / 4.99 % |
+
+hfm 噪声、3 步延迟这一组与原参考结果 `results/v20440_S_s1_it1080_urec`（2.41 / 2.30 / 4.59 / 5.49 %）一致：
+
+- 500×12 路 UREC 的最大差为 0.50 mV。
+- 差异来自 ONNX 的 float32 推理，以及 `rescale`、`psm_inverse` 的舍入方式与原实现不同。
+
+0 延迟与 3 步延迟（都无噪声）相比，全程误差的变化为：
+
+- 四路都下降：Ip 0.31、Rmin 0.18、Rmax 0.09、kappa 0.09 个百分点。
+- 差别主要在爬升段：Ip 3.44 → 2.96 %。
+- 平顶段：Ip、Rmin 略降，Rmax、kappa 变化在 ±0.06 个百分点以内。
+- 末 50 步：Ip 1.24 → 1.10 %，其余三路变化在 0.1 个百分点以内。

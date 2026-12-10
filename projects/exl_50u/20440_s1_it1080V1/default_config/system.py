@@ -56,7 +56,11 @@ class SPolicyCommand:
 
 
 def fge_observation_preprocess_operators(config: ml_collections.ConfigDict):
-    """测量噪声（按 noise_std_groups）+ 观测延迟 obs_delay_steps 步，只作用于 Ip、Rmin、Rmax、kappa。"""
+    """测量噪声（按 noise_std_groups）+ 观测延迟 obs_delay_steps 步，只作用于 Ip、Rmin、Rmax、kappa。
+
+    默认不接入；要打开时在 build_system_config 中把 observation_operators 改为
+    [*disturbance_operators, *policy_operators]（须排在 policy_operators 之前）。
+    """
     return [
         {"name": "gaussian_noise", "params": {"mean": 0.0, "std": float(std), "channels": list(chs)}}
         for std, chs in config.noise_std_groups
@@ -139,10 +143,10 @@ def build_system_config(config: ml_collections.ConfigDict) -> None:
     system.action_names = config.action_names
     system.operator_plugins = [os.path.abspath(__file__)]
 
+    policy_operators = fge_policy_observation_operators(config)
     disturbance_operators = fge_observation_preprocess_operators(config) if config.run_mode != "deploy" else []
     system.observation_operators = [
-        *disturbance_operators,
-        *fge_policy_observation_operators(config),
+        *policy_operators,
     ]
     system.target_operators = []
     system.output_operators = []

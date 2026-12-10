@@ -10,7 +10,7 @@
 
 经 system.observation_operators 后成为 ONNX 的 26 维输入::
 
-    0..3     e     = clip((T - meas) / err_scale, ±obs_clip)，meas 加噪声、延迟 3 步，Ip 以 A 计
+    0..3     e     = clip((T - meas) / err_scale, ±obs_clip)，meas 默认不加噪声、无延迟（见 system.py），Ip 以 A 计
     4..15    coil  = clip(I_PF / coil_limit_A, ±coil_clip)；VS（15）不缩放，ONNX 中权重为 0
     16..19   dref  = clip(dref_tau_ms * dT/dt / err_scale, ±obs_clip)，dT/dt 为目标表中心差分（每 ms）
     20..25   prev  = 上一步 6 路指令电压按 [u_min, u_max] 归一化到 [-1, 1]（首步为 u_init）

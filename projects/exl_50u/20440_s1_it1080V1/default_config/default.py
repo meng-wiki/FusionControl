@@ -39,7 +39,7 @@ def get_config(docker_mode = False) -> ml_collections.ConfigDict:
     config.output_mode = "default"
     config.predictor_name = "HFM"
     config.controller_backend = "ray"
-    config.run_mode = "train"  # "train"：观测加 hfm 噪声和 3 步延迟；"deploy"：不加
+    config.run_mode = "train"
     config.docker_mode = docker_mode
     config.docker_image='hfm-matlab-server:latest'
     config.hfm_shot = 20440
@@ -81,7 +81,8 @@ def get_config(docker_mode = False) -> ml_collections.ConfigDict:
     config.action_high = [1.0] * 7
     config.action_low = [-1.0] * 7
 
-    # 测量噪声标准差 (std, channels)，与 codeup hfm_control 相同；只加在 Ip、Rmin、Rmax、kappa 上
+    # 测量噪声标准差 (std, channels)，与 codeup hfm_control 相同；只加在 Ip、Rmin、Rmax、kappa 上。
+    # 与示例相同，噪声 / 延迟算子在 system.py 中生成但默认不接入观测（无噪声、无延迟）
     config.noise_std_groups = [
         (6000.0, [0]),
         (0.01, [1]),
