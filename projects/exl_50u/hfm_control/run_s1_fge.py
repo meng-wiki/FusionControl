@@ -92,7 +92,7 @@ def main():
                       for o in (i["observation"] for i in hist.get("info", []))], dtype=float)
     tr = controller.trace
     np.savez(out / "trace.npz", raw=raw, actions=np.asarray(hist.get("actions", []), dtype=float),
-             **{k: np.asarray([t[k] for t in tr]) for k in ("obs28", "a", "volts_S", "uout7", "target", "rel_err")})
+             **{k: np.asarray([t[k] for t in tr]) for k in ("obs25", "a", "volts_S", "uout7", "target", "rel_err")})
     tgt = np.asarray(config.target_trajectory)[:len(raw)]
     rel = (raw[:, :4] - tgt) / tgt
     keys = list(config.target_keys)

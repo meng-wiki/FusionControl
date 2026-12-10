@@ -1,7 +1,7 @@
 {
  "steps_done": 500,
  "steps_req": 500,
- "wall_s": 60.8,
+ "wall_s": 60.9,
  "seed": 0,
  "mode": "train",
  "port": 2241,

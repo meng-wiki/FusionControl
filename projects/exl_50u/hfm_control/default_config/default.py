@@ -3,7 +3,7 @@
 
 Parameter names and values follow hfm_control feature/sgy. Differences:
   hfm_shot "20440_150" (assets/20440_150.yml, 150 ms start), docker_mode False (container started by hand),
-  docker_port 2241, max_steps 500, model_path best/s1_it1080_policy.npz, targets = 20440 ramp trajectory.
+  docker_port 2241, max_steps 500, model_path best/s1_it1080_policy_obs25.npz, targets = 20440 ramp trajectory.
 """
 import os
 import sys
@@ -71,7 +71,7 @@ def get_config(docker_port: int = 2241, max_steps: int = 500, run_mode: str = "t
         config.target_trajectory = None
         config.targets = {"mode": "constant", "keys": config.target_keys, "values": config.target_values}
     config.psm_config_path = os.path.join(config.path, "../envs/HFMmodel/psm_config/fitting_coefficients_v4.mat")
-    config.model_path = os.path.join(config.path, "best", "s1_it1080_policy.npz")
+    config.model_path = os.path.join(config.path, "best", "s1_it1080_policy_obs25.npz")
     config.save_path = os.path.join(config.path, "results", config.name)
     config.action_names = [
         "CS_UOUT", "PS1_UOUT", "PS2_UOUT", "PS3_UOUT",

@@ -6,7 +6,7 @@ Pipelines around policy() (built from default_config/system.py by fc_lite BaseCo
             -> merge_target("default")                          => rel = (meas - T) / T, float32[4]
     action: rescale([-1,1] -> [action_min, action_max], 7 ch) -> voltage_mapping (7 -> 12 UOUT)
             -> uout_to_urec (7.2 deg/step)                       => UREC float64[12]
-policy(): rel (4) + raw I_PF from info -> S 28-d observation -> MLP mean -> 6 S pair volts
+policy(): rel (4) + raw I_PF from info -> S 25-d observation (no integral) -> MLP mean -> 6 S pair volts
           -> inverse PSM -> UOUT (CS, PF pairs; VS = vs_uout) -> 7-d normalized action.
 """
 from __future__ import annotations
@@ -37,7 +37,7 @@ def box_normalized(volts, lo, hi):
 
 
 def build_s_observation(rel_err4, target_raw, coil_amps, prev_volts, target_traj, k):
-    """S 28-d observation from the hfm 4-d observation.
+    """S 25-d observation (no integral columns) from the hfm 4-d observation.
 
     rel_err4:   hfm error_penalty output (meas - T) / T, [Ip, Rmin, Rmax, kappa]
     target_raw: T at this step, Ip in A
@@ -45,7 +45,7 @@ def build_s_observation(rel_err4, target_raw, coil_amps, prev_volts, target_traj
     prev_volts: S pair volts applied at the previous step (start bias at k = 0)
     target_traj, k: per-step target table and step index, for the reference rate
     Blocks: e (4) = clip((T - meas)/scale), dref (4) = clip(50 ms * dT/dt / scale),
-            prev (6) = box-normalized prev_volts, coil (11) = clip(I / limit, +-1.2), z (3) = 0.
+            prev (6) = box-normalized prev_volts, coil (11) = clip(I / limit, +-1.2).
     """
     err = -np.asarray(rel_err4, dtype=float)[:4] * target_raw
     err[0] /= 1000.0
@@ -56,22 +56,28 @@ def build_s_observation(rel_err4, target_raw, coil_amps, prev_volts, target_traj
     d = np.clip(np.nan_to_num(S_DREF_TAU_MS * rate / S_ERR_SCALE), -S_OBS_CLIP, S_OBS_CLIP)
     prev = box_normalized(prev_volts, S_ACTION_MIN, S_ACTION_MAX)
     coil = np.clip(coil_amps / S_COIL_LIMIT_A, -S_COIL_CLIP, S_COIL_CLIP)
-    return np.concatenate([e, d, prev, coil, np.zeros(3)])
+    return np.concatenate([e, d, prev, coil])
 
 
 class SPolicy:
-    """28 -> 64 -> 64 -> 6 tanh MLP, policy mean only (deterministic)."""
+    """25 -> 64 -> 64 -> 6 tanh MLP, policy mean only (deterministic).
+
+    The trained first layer has 28 inputs; the last 3 are the integral columns, which are always 0
+    for this model (integral off), as is kappa_w. best/s1_it1080_policy_obs25.npz keeps W0[:, :25].
+    """
 
     def __init__(self, path):
         z = np.load(path)
         self.W0, self.b0 = z["W0"].astype(np.float64), z["b0"].astype(np.float64)
         self.W1, self.b1 = z["W1"].astype(np.float64), z["b1"].astype(np.float64)
         self.W2, self.b2 = z["W2"].astype(np.float64), z["b2"].astype(np.float64)
-        self.kappa_w = z["kappa_w"].astype(np.float64) if "kappa_w" in z.files else np.zeros(64)
         self.global_timestep = int(z["global_timestep"])
 
-    def __call__(self, obs28: np.ndarray, z_kappa: float = 0.0) -> np.ndarray:
-        h = np.tanh(self.W0 @ obs28 + self.b0 + float(z_kappa) * self.kappa_w)
+        if self.W0.shape[1] != 25:
+            raise ValueError(f"expected a 25-input first layer, got W0 {self.W0.shape}")
+
+    def __call__(self, obs25: np.ndarray) -> np.ndarray:
+        h = np.tanh(self.W0 @ obs25 + self.b0)
         h = np.tanh(self.W1 @ h + self.b1)
         return self.W2 @ h + self.b2
 
@@ -123,14 +129,14 @@ class S1Controller(BaseController):
         rel = np.asarray(observation, dtype=float).ravel()
         tgt = self._target(info)
         coils = self._coil_amps(info)
-        obs28 = build_s_observation(rel, tgt, coils, self.prev_volts, self.target_traj, self._k)
+        obs25 = build_s_observation(rel, tgt, coils, self.prev_volts, self.target_traj, self._k)
         self._k += 1
-        a = np.clip(self.net(obs28, 0.0), -1.0, 1.0)
+        a = np.clip(self.net(obs25), -1.0, 1.0)
         volts = np.clip(S_BIAS_V + a * 0.5 * (S_ACTION_MAX - S_ACTION_MIN), S_ACTION_MIN, S_ACTION_MAX)
         self.prev_volts = volts.copy()
         uout = (volts - self.psm_icpt) / self.psm_slope            # inverse PSM
         uout7 = np.clip(np.concatenate([uout, [self.vs_uout]]), self.hfm_min, self.hfm_max)
         a_hfm = (uout7 - self.hfm_min) / (self.hfm_max - self.hfm_min) * 2.0 - 1.0
-        self.trace.append({"obs28": obs28, "a": a, "volts_S": volts, "uout7": uout7,
+        self.trace.append({"obs25": obs25, "a": a, "volts_S": volts, "uout7": uout7,
                            "coil_A": coils, "target": tgt, "rel_err": rel})
         return a_hfm.astype(np.float32)

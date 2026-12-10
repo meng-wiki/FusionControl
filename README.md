@@ -3,13 +3,14 @@
 这是一个独立的包，用来把 S 种子 1 第 1080 轮策略接到 FGE（hfm_server 容器）上跑闭环，供上机同事核验。
 
 - **不依赖 codeup**：运行时不 import、也不调用 codeup 中的 `hfm_control` 或 `fusion_control`。
-- **自带全部组件**：闭环所需的算子、PSM 系数、FGE 配置、socket 接口、28 维观测构造、策略权重和运行脚本，都在本包里。
+- **自带全部组件**：闭环所需的算子、PSM 系数、FGE 配置、socket 接口、25 维观测构造、策略权重和运行脚本，都在本包里。
 - **与 hfm_control 对齐**：目录、文件名、配置函数名和参数名都照 hfm_control（codeup `feature/sgy`，提交 `fce5765`）。算子的数值实现照 `fusion_control` 同名算子逐行移植，dtype 一致。
 - **已在 FGE 上验证**：与原先经 codeup 运行的参考结果（第 10 节配置）逐位一致，见第 4 节。
 
 | 项 | 取值 |
 |---|---|
 | 模型 | S 种子 1 第 1080 轮，`checkpoint_000107`，global_timestep 1036800（= 1080 × 960）；无积分、无微分 |
+| 策略输入 | 25 维（不带积分列），见 3.2 节 |
 | 观测扰动（默认） | hfm 噪声：Ip 6000 A、Rmin 0.01 m、Rmax 0.03 m、κ 0.03；四路观测各延迟 3 步（1 步 = 1 ms） |
 | FGE 起点 | 20440 炮，`ini_20440_150_v4.1`（150 ms），控制 150–650 ms，共 500 步 |
 | 动作链 | PSM 逆映射 → hfm 7 路动作 → rescale → voltage_mapping → `uout_to_urec`（7.2°/步）→ PSM 正向 → FGE |
@@ -17,7 +18,7 @@
 | 目标 | 20440 构造目标：150 ms → 400 ms 线性爬升，之后保持常值 |
 | 偏置 | 训练偏置 14488@700 |
 
-本包不含密钥，不含 codeup 代码，不含训练 plant 的代码或改动，也不含训练检查点目录。权重只有一个从检查点导出的 28 KB 推理文件。
+本包不含密钥，不含 codeup 代码，不含训练 plant 的代码或改动，也不含训练检查点目录。权重只有一个从检查点导出的约 27 KB 推理文件。
 
 ---
 
@@ -46,8 +47,8 @@ projects/exl_50u/
     default_config/predictor.py                  ← socket 与 fge_init_config
     default_config/simulator.py                  ← 仿真器配置
     default_config/controller.py                 ← 控制器配置
-    best/s1_it1080_policy.npz                    ← 策略权重
-    s1_controller.py                             ← S 控制器：4 维 → 28 维 → 策略 → PSM 逆映射 → 7 路动作
+    best/s1_it1080_policy_obs25.npz              ← 策略权重（第一层 25 输入）
+    s1_controller.py                             ← S 控制器：4 维 → 25 维 → 策略 → PSM 逆映射 → 7 路动作
     run_s1_fge.py                                ← 闭环运行脚本
     plot_urec.py                                 ← 核验出图
     stub_engine.py                               ← 离线替身引擎（只用于管线自检）
@@ -64,10 +65,10 @@ reference/                                       ← 参考运行的 summary 与
 | `.../default_config/simulator.py` | `build_simulator_config()`：设定观测名、步数、dt 和目标。没有移植 reward。 | `hfm_control/default_config/simulator.py` |
 | `.../default_config/controller.py` | `build_controller_config()`：在 codeup 键（model_path、维度、deterministic）之外，加上 S 控制器所需的键，以及四条算子链。 | `hfm_control/default_config/controller.py` |
 | `.../hfm_control/assets/20440_150.yml` | FGE 配置，等于 codeup `assets/20440.yml`，只把 `LX_addr` 换成 150 ms 平衡 `ini_20440_150_v4.1.mat`。所有 `.mat` 路径都是 FGE 镜像内部的路径。 | `hfm_control/assets/20440.yml` |
-| `.../hfm_control/best/s1_it1080_policy.npz` | 策略权重，从 `checkpoint_000107/policy_state.pkl` 导出：W0 (64×28)、b0、W1 (64×64)、b1、W2 (6×64)、b2、kappa_w（本模型为 0）、log_std、global_timestep。sha256 `42c6d18e4e7351bce818dd8fa10bf8ef5d207c973abb19b98fd61ce3f9d37754`。 | 对应 `config.model_path = <hfm_control>/best` |
-| `.../hfm_control/s1_controller.py` | `S1Controller(BaseController)`：在 `policy()` 中构造 28 维观测，前向计算策略均值，再做 PSM 逆映射，输出 7 路 hfm 动作。`build_s_observation()` 负责 4 维 → 28 维，`SPolicy` 是 numpy 实现的 28→64→64→6 网络。 | hfm_control 没有对应文件（hfm 自己的控制器是 RayController） |
+| `.../hfm_control/best/s1_it1080_policy_obs25.npz` | 策略权重，由 `checkpoint_000107/policy_state.pkl` 导出：W0 (64×25)、b0、W1 (64×64)、b1、W2 (6×64)、b2、log_std、global_timestep、source_npz_sha256。训练时第一层是 64×28，后 3 列接积分通道，本模型积分关闭，这 3 个输入恒为 0；已删去这 3 列和 kappa_w（积分 κ 的输入权重，全为 0），其余权重逐位不变。原 28 输入文件 sha256 `42c6d18e4e7351bce818dd8fa10bf8ef5d207c973abb19b98fd61ce3f9d37754`（记在 `source_npz_sha256`），本文件 sha256 `be2b113591027b261843632409b6476cdcb0c0781a07d1a9a1625d07091a5622`。 | 对应 `config.model_path = <hfm_control>/best` |
+| `.../hfm_control/s1_controller.py` | `S1Controller(BaseController)`：在 `policy()` 中构造 25 维观测，前向计算策略均值，再做 PSM 逆映射，输出 7 路 hfm 动作。`build_s_observation()` 负责 4 维 → 25 维，`SPolicy` 是 numpy 实现的 25→64→64→6 网络。 | hfm_control 没有对应文件（hfm 自己的控制器是 RayController） |
 | `.../hfm_control/run_s1_fge.py` | 闭环运行脚本。`run_closed_loop()` 的循环与 `fusion_control` `UnitSystem.run_closed_loop` 相同。`main()` 负责命令行参数、组装组件、输出 `trace.npz` 和 `summary.json`。 | 对应 `fusion_control/system/base_system.py::run_closed_loop` |
-| `.../hfm_control/plot_urec.py` | 出图：四路跟踪和相对误差；实际电压 = PSM(速率限制后的 UREC)，与 S 指令电压对比；线圈电流。另输出 `s1_urec_summary.json`。 | — |
+| `.../hfm_control/plot_urec.py` | 出图：四路跟踪和相对误差；实际电压 = PSM(速率限制后的 UREC)，与 S 指令电压对比；线圈电流。另输出 `s1_urec_summary.json`。图中文字全部为英文，字体 Times New Roman，见 2.3 节。 | — |
 | `.../hfm_control/stub_engine.py` | 一阶替身引擎，接口同 `HFMSocketPredictor`。只用于不连 FGE 时检查管线，结果无物理意义。 | 原适配包 `--stub` |
 | `projects/exl_50u/envs/HFMmodel/hfm_predictor.py` | `HFMSocketPredictor`：`_power_model()`（PSM 正向）、`_parse_observation()`、`step()`、`reset()`。没有移植可选的 isoflux / Bm 掩膜功能，本模型用不到。 | `envs/HFMmodel/hfm_predictor.py` |
 | `projects/exl_50u/envs/HFMmodel/psm_config/fitting_coefficients_v4.mat` | PSM 系数 `fit_params`（12×2）。从 codeup 原样复制，sha256 `2a2e091c2d1f1bc13c8c7f3d26b14d78184e17969cc16b8e6c686d6c444175a7`，与 codeup 文件相同。 | 同路径 |
@@ -115,7 +116,7 @@ docker run -d --name hfm_fge_2241 --net=host -e LISTEN_PORT=2241 \
 pip install -r requirements.txt
 python projects/exl_50u/hfm_control/run_s1_fge.py --port 2241 --steps 500 --seed 0 --out results/check_s1
 # 输出：results/check_s1/{trace.npz, summary.json}
-python projects/exl_50u/hfm_control/plot_urec.py results/check_s1 results/check_s1/plots
+TNR_FONT_DIR=<Times New Roman .ttf 所在目录> python projects/exl_50u/hfm_control/plot_urec.py results/check_s1 results/check_s1/plots
 ```
 
 在包的根目录执行即可，不需要设置 `PYTHONPATH`，脚本会自己把包根目录加入 `sys.path`。
@@ -127,7 +128,15 @@ python projects/exl_50u/hfm_control/plot_urec.py results/check_s1 results/check_
 - 运行时，标准输出的第一行会打印实际生效的 `observation_operators`，可以直接核对。
 - 一次 500 步约 61 s（4 核容器）。
 
-**权重只能经 `S1Controller` 运行。** 它是 numpy 格式的 28→64→64→6 网络，输入是 `build_s_observation()` 构造的 28 维 S 观测。不能用 hfm_control 的 RayController 加载，也不能当作 onnx 或 torch 导出物加载：hfm 自己的策略输入是 4 维，输出直接是 7 路动作。
+**权重只能经 `S1Controller` 运行。** 它是 numpy 格式的 25→64→64→6 网络，输入是 `build_s_observation()` 构造的 25 维 S 观测。不能用 hfm_control 的 RayController 加载，也不能当作 onnx 或 torch 导出物加载：hfm 自己的策略输入是 4 维，输出直接是 7 路动作。
+
+### 2.3 绘图字体
+
+`plot_urec.py` 的标题、坐标轴、图例、标注和表头全部为英文，字体为 Times New Roman，图中没有中文。
+
+- 系统里装有 Times New Roman 时可以直接运行。
+- 没装时，把 Times New Roman 的 `.ttf` 文件放到一个目录，并用环境变量 `TNR_FONT_DIR` 指向它（例如从微软 core fonts 的 `times32.exe` 中解出的 `Times.TTF` 等）。
+- 找不到该字体时脚本直接报错退出，不会换用其他字体。字体文件不随本包分发。
 
 ---
 
@@ -145,8 +154,8 @@ run_s1_fge.py::run_closed_loop
   │    │    → error_penalty (meas−T)/T                  fc_lite/operator/simple_ops.py::ErrorPenaltyOperator.step
   │    │    → merge_target("default")                   fc_lite/operator/simple_ops.py::MergeTargetOperator.step
   │    ├─ policy(rel4, …, history)                      hfm_control/s1_controller.py::S1Controller.policy
-  │    │    → 28 维观测                                 hfm_control/s1_controller.py::build_s_observation
-  │    │    → a = clip(SPolicy(obs28), ±1)              hfm_control/s1_controller.py::SPolicy.__call__
+  │    │    → 25 维观测                                 hfm_control/s1_controller.py::build_s_observation
+  │    │    → a = clip(SPolicy(obs25), ±1)              hfm_control/s1_controller.py::SPolicy.__call__
   │    │    → v_S → PSM 逆映射 → UOUT7 → a_hfm（7 路，[-1,1]）
   │    └─ 动作管线（system.py::build_system_config → action_operators）
   │         rescale(forward_mode=False)                 fc_lite/operator/simple_ops.py::RescaleOperator.step
@@ -158,7 +167,7 @@ run_s1_fge.py::run_closed_loop
        → 观测解析                                       envs/HFMmodel/hfm_predictor.py::HFMSocketPredictor._parse_observation
 ```
 
-### 3.2 四维观测 → 28 维（`s1_controller.py::build_s_observation`）
+### 3.2 四维观测 → 25 维（`s1_controller.py::build_s_observation`）
 
 输入：
 
@@ -168,20 +177,21 @@ run_s1_fge.py::run_closed_loop
 - `prev_volts`：上一步的 S 电压，第一步为偏置；
 - `target_traj`、`k`：目标表和步号。
 
-输出 28 维，分五块：
+输出 25 维，分四块，顺序即下标：
 
-| 块 | 维数 | 公式 |
+| 下标 | 分量 | 公式 |
 |---|---|---|
-| e | 4 | clip((T − meas)/scale, ±5)，其中 T − meas = −rel·T，Ip 换算成 kA；scale = [25 kA, 0.02 m, 0.05 m, 0.1]（`S_ERR_SCALE`） |
-| dref | 4 | clip(50 ms × (T[k+1] − T[k−1])/2 / scale, ±5)，按目标表逐 ms 中心差分 |
-| prev | 6 | 上一步 S 电压按 [lo, hi] 归一化到 [−1, 1]（`box_normalized`） |
-| coil | 11 | clip(I_PF / 限流, ±1.2)，限流为 CS 30 kA、PF1–2 14 kA、其余 12 kA（`S_COIL_LIMIT_A`） |
-| z | 3 | 积分列。本模型不启用积分，恒为 0 |
+| 0–3 | e：Ip、Rmin、Rmax、κ 的跟踪误差 | clip((T − meas)/scale, ±5)，其中 T − meas = −rel·T，Ip 换算成 kA；scale = [25 kA, 0.02 m, 0.05 m, 0.1]（`S_ERR_SCALE`） |
+| 4–7 | dref：Ip、Rmin、Rmax、κ 的目标变化率 | clip(50 ms × (T[k+1] − T[k−1])/2 / scale, ±5)，按目标表逐 ms 中心差分 |
+| 8–13 | prev：上一步 S 电压，依次为 CS、PF1-2、PF3-4、PF5-6、PF7-8、PF9-10 | 按 [lo, hi]（3.3 节）归一化到 [−1, 1]（`box_normalized`）；第一步取偏置 |
+| 14–24 | coil：CS、PF1 … PF10 的线圈电流 | clip(I_PF / 限流, ±1.2)，限流为 CS 30 kA、PF1–2 14 kA、其余 12 kA（`S_COIL_LIMIT_A`） |
+
+训练时的观测是 28 维，最后 3 维是积分列（Ip、Rmin、Rmax 的条件积分）。本模型不启用积分，这 3 维恒为 0，所以本包去掉了这 3 维，同时删去第一层对应的 3 列输入权重（见 1.1 节权重文件）。其余 25 维的构造、动作和电压映射都不变。
 
 ### 3.3 动作 → 电压（`s1_controller.py::S1Controller.policy`）
 
 ```
-a     = clip(SPolicy(obs28), -1, 1)                  # 28→64→64→6，tanh 隐层，取策略均值
+a     = clip(SPolicy(obs25), -1, 1)                  # 25→64→64→6，tanh 隐层，取策略均值
 v_S   = clip(b + a·(hi − lo)/2, lo, hi)              # 6 对：CS, PF1-2, PF3-4, PF5-6, PF7-8, PF9-10
 UOUT  = (v_S − intercept) / slope                    # PSM 逆映射，取 fit_params 第 [0,1,3,5,7,9] 行
 UOUT7 = clip([UOUT, VS=0], action_min, action_max)
@@ -255,7 +265,14 @@ INIT 时发送的字段依次为：L_addr、LX_addr、signeo、output_shape=True
 - 线圈电流最大为限流的 59%。
 - 速率限制生效的步数比例：CS 1.6%、PF1-2 33.0%、PF3-4 0.2%、PF5-6 24.6%、PF7-8 7.4%、PF9-10 29.4%。
 
-**与原经 codeup 运行的结果对比**：原运行用 codeup `fce5765` 的 hfm_control 加适配器（`v20440_S_s1_it1080_urec`）。本包的 `trace.npz` 与它逐项比较，FGE 原始观测、UREC、28 维观测、策略输出、S 电压和相对误差的最大差都是 0，逐位一致。用替身引擎（`--stub`）离线比较，也逐位一致。
+**与原经 codeup 运行的结果对比**：原运行用 codeup `fce5765` 的 hfm_control 加适配器，28 维观测（`v20440_S_s1_it1080_urec`）。本包改为 25 维后，在 FGE 上重跑了同一配置，并与原运行的 `trace.npz` 逐项比较：
+
+- FGE 原始观测（四路、I_PF、Z）、发给 FGE 的 12 路 UREC、相对误差：最大差均为 0，逐位一致。
+- 四路误差 2.41 / 2.30 / 4.59 / 5.49 % 和末值也逐位相同。
+- 策略网络的 float64 输出 `a` 有 ULP 级差异：最大 2.8e-16，最大相对差 1.8e-13。由此带来的 S 电压差最大 1.7e-13 V，prev 观测块的差最大 4.4e-16。
+  - 原因是 OpenBLAS 对 64×28 和 64×25 两种矩阵向量乘的累加顺序不同。补上的 3 个输入恒为 0，本身不改变数值。
+  - 试过逐列顺序累加、numpy 求和、einsum 等写法，都不能逐位复现 OpenBLAS 在 28 列时的结果。
+  - 控制器输出给 hfm 动作链的 7 路动作是 float32，ULP 级差异在这一步被舍入抹平，500 步全部逐位相同。所以发给 FGE 的电压和 FGE 的全部输出都与 28 维时逐位一致。
 
 用同样的包版本（`requirements.txt`）并且 `--seed 0` 时，应得到逐位相同的结果。numpy 版本不同时，噪声序列可能不同，数值会有小幅差异。
 
