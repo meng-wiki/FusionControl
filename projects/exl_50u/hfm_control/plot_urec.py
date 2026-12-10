@@ -1,13 +1,13 @@
-"""S1 run with hfm uout_to_urec: actual volts = PSM(UREC from the hfm h5). python plot_urec.py <run_dir> <outdir>"""
+"""Plots for one run_s1_fge.py output: tracking / relative error, and actual volts = PSM(UREC) vs S command.
+
+    python projects/exl_50u/hfm_control/plot_urec.py <run_dir with trace.npz> <outdir>
+"""
 from __future__ import annotations
 
-import glob
 import json
-import os
 import sys
 from pathlib import Path
 
-import h5py
 import matplotlib
 
 matplotlib.use("Agg")
@@ -15,11 +15,14 @@ import matplotlib.pyplot as plt
 import numpy as np
 import scipy.io
 
-from plot_s1_fge import COILS, PAIRS
-from s1_adapter import S_ACTION_MAX, S_ACTION_MIN, S_COIL_LIMIT_A, box_normalized
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[2]))
+from projects.exl_50u.hfm_control.s1_controller import S_ACTION_MAX, S_ACTION_MIN, S_COIL_LIMIT_A, box_normalized  # noqa: E402
 
-PSM = os.path.join(os.environ.get("CODEUP_ROOT", "/home/nkuai/data/workarea/codeup-sgy"),
-                   "projects/exl_50u/envs/HFMmodel/psm_config/fitting_coefficients_v4.mat")
+PSM = HERE.parent / "envs/HFMmodel/psm_config/fitting_coefficients_v4.mat"
+PAIRS = ["CS", "PF1-2", "PF3-4", "PF5-6", "PF7-8", "PF9-10"]
+COILS = ["CS"] + [f"PF{i}" for i in range(1, 11)]
+CJK_FONT = "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"
 UM = np.array([1500, 231, 231, 173, 173, 173, 173, 348, 348, 348, 348, 80.0])
 PAIR_ROWS = [0, 1, 3, 5, 7, 9]
 NAMES = ["Ip [kA]", "Rmin [m]", "Rmax [m]", "κ"]
@@ -28,13 +31,16 @@ T0_MS = 150.0
 
 def main():
     run, outdir = Path(sys.argv[1]), Path(sys.argv[2])
+    if Path(CJK_FONT).exists():
+        from matplotlib import font_manager
+        font_manager.fontManager.addfont(CJK_FONT)
     plt.rcParams["font.sans-serif"] = ["WenQuanYi Micro Hei", "DejaVu Sans"]
     plt.rcParams["font.family"] = "sans-serif"
     plt.rcParams["axes.unicode_minus"] = False
     fit = scipy.io.loadmat(PSM)["fit_params"]
     slope, icpt = fit[:, 0], fit[:, 1]
-    urec12 = h5py.File(glob.glob(str(run / "hfm_results" / "*.h5"))[0])["actions"][:]
     z = np.load(run / "trace.npz")
+    urec12 = z["actions"]
     raw, tgt, v_s, uout7 = z["raw"], z["target"], z["volts_S"], z["uout7"]
     n = min(len(raw), len(tgt), len(urec12))
     t = T0_MS + np.arange(n)
@@ -64,7 +70,7 @@ def main():
         ax.set_xlabel("时间 [ms]")
     axes[0, 0].legend(fontsize=9)
     title = ("S 种子 1 第 1080 轮 · FGE 20440（150→650 ms，ini_20440_150_v4.1，PSM 逆映射，"
-             "闭环含 hfm uout_to_urec 7.2°/步，噪声 0.01，延迟 3 步，VS 由 PID，偏置 14488@700）")
+             "闭环含 hfm uout_to_urec 7.2°/步，hfm 噪声 6000 A/0.01/0.03/0.03，延迟 3 步，VS 由 PID，偏置 14488@700）")
     fig.suptitle(title, fontsize=11)
     fig.tight_layout()
     f1 = outdir / "s1_urec_tracking.png"
