@@ -47,12 +47,28 @@ cd <codeup checkout> && sha256sum -c <本分支>/codeup_deps.sha256
 
 ### 2.1 FGE 容器
 
-镜像为 `enn_smart/hfm_server:latest`（MATLAB R2024a）。必须加 `--security-opt seccomp=unconfined`，否则 MATLAB 报 `Operation not permitted` 后退出。端口由 `LISTEN_PORT` 指定，启动约需 1 分钟。
+镜像名用 `hfm-matlab-server:latest`（MATLAB R2024a），与 hfm_control `default_config/default.py` 中的 `config.docker_image` 一致。按 hfm_control `README.md` 的做法，先从阿里云拉取，再打 tag：
+
+```bash
+docker pull crpi-q4qg69o2szruzmaa.cn-beijing.personal.cr.aliyuncs.com/enn_smart/hfm_server:latest
+docker tag crpi-q4qg69o2szruzmaa.cn-beijing.personal.cr.aliyuncs.com/enn_smart/hfm_server:latest hfm-matlab-server:latest
+```
+
+手动启动**单个**容器：
 
 ```bash
 docker run -d --name hfm_fge_2241 --net=host -e LISTEN_PORT=2241 \
-  --cpuset-cpus 20-23 --memory 6g --security-opt seccomp=unconfined enn_smart/hfm_server:latest
+  --cpuset-cpus 20-23 --memory 6g --security-opt seccomp=unconfined hfm-matlab-server:latest
 ```
+
+- 必须加 `--security-opt seccomp=unconfined`，否则 MATLAB 报 `Operation not permitted` 后退出。
+- 端口由 `LISTEN_PORT` 指定，与 `run_s1_fge.py --port` 保持一致。
+- 容器启动约需 1 分钟。
+
+**注意容器管理与 hfm_control 不同：**
+- 直接运行 hfm_control 的 `training_runner_rl.py` 时，`docker_mode=True`（`default.py` 中的默认值）会触发 `default_config/predictor.py::docker_start`。它先执行 `envs/HFMmodel/close_container.py`，**关掉本机所有 hfm 容器**，再用 `start_container.py` 按 CPU 数重新启动一批。
+- 不要在跑着核验容器（或别人的 hfm 容器）的机器上直接运行它。
+- 适配包的 `run_s1_fge.py` 把 `docker_start` 替换掉了，不启动也不关闭任何容器，只连接上面手动启动的这一个容器（`--port`）。
 
 `--net=host` 会把端口暴露到外网，请用防火墙只允许本机访问。例如：
 
@@ -63,6 +79,14 @@ iptables -I INPUT -p tcp --dport 2241 ! -i lo -j DROP
 ip6tables 同样处理。
 
 ### 2.2 跑通的命令（参考运行即为这一条）
+
+以下三点必须照做，否则跑的不是已跑通的配置：
+
+1. **FGE 配置用 `fge-yml/20440_150.yml`**（150 ms 起点，`ini_20440_150_v4.1`），通过 `--fge-yml ../fge-yml/20440_150.yml` 传入。不要用 hfm 默认的 `hfm_control/assets/20440.yml`（`ini_20440_400_v4`，400 ms 起点）：不给 `--fge-yml` 时，读的就是这个默认文件。目标表也要同时给 `--target w20440`。
+2. **步数必须 `--steps 500`**，对应 150–650 ms。脚本默认 200 步，hfm_control 的 `config.max_steps` 默认 100 步，都不对。
+3. **权重是 `adapter/s1_it1080_policy.npz`**，只能经 `adapter/s1_adapter.py::SAdapterController` 运行（`run_s1_fge.py` 默认就加载它）。
+   - 这是 numpy 格式的 28→64→64→6 网络，输入是适配层构造的 28 维 S 观测。
+   - **不能**用 hfm_control 的 `RayController`（`config.controller.model_path`）加载，也**不能**当作 `hfm_policy.onnx` / torch 导出物直接加载。hfm 的策略输入是 4 维，输出直接是 7 路动作。
 
 ```bash
 export CODEUP_ROOT=<codeup feature/sgy checkout>     # 默认 /home/nkuai/data/workarea/codeup-sgy
@@ -83,7 +107,12 @@ PYTHONPATH=$CODEUP_ROOT:shims:. python plot_urec.py ../results/check_s1 <输出�
   - `--psm inverse` 是默认值；
   - `--seed` 默认 0，是噪声随机种子；
   - `--stub` 不连 FGE，只做管线冒烟测试。
-- **注意两个默认值不是 20440 配置**：`--target` 默认为 `hfm`，即 20440.yml 的常值目标；`--fge-yml` 默认为 codeup 的 `assets/20440.yml`，即 400 ms 起点。跑 20440 150–650 ms 必须像上面那样显式给出这两个参数。
+- **注意三个默认值不是已跑通的配置**：
+  - `--target` 默认为 `hfm`，即 20440.yml 的常值目标；
+  - `--fge-yml` 默认为 codeup 的 `assets/20440.yml`，即 400 ms 起点；
+  - `--steps` 默认为 200。
+
+  必须像上面那样显式给出 `--target w20440 --fge-yml ../fge-yml/20440_150.yml --steps 500`。
 
 ---
 
