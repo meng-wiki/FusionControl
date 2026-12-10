@@ -1,0 +1,130 @@
+# 20440_s1_it1080V1：S 策略（种子 1，第 1080 轮）+ HFM 部署包
+
+本包按 MPC 部署示例 `20440_isoflux_mpcV1` 的格式整理，只有 `default_config/` 下的六个 py 文件和 `assets/`。
+
+- 控制器用 codeup 现成的 `RayController`（`controller_backend = "ray"`）。它读取 `assets/s1_it1080_policy.onnx`，即 S 种子 1 第 1080 轮策略的均值网络。
+- 不另带控制器类和运行脚本。
+- 观测和动作的前后处理全部写在 `system.py` 的算子配置里，其中两步是本包自定义的算子（原因见后文）。
+
+## 运行
+
+跑法与示例相同：
+
+- 用 codeup 的通用闭环入口 `cross_valid/closed_loop/run_system.py`，它按 `controller_backend` 选控制器。
+- 需要一个已在监听的 HFM 容器，端口为 `default.py` 中的 `config.docker_port`（2241）。
+- 本包不负责启动容器（`docker_mode=False`）。
+
+```bash
+conda activate fusioncontrol
+cd <codeup 仓库根目录>                # 含 fusion_control/ 和 projects/ 的那一层
+cp -r <本分支>/projects/exl_50u/20440_s1_it1080V1 projects/exl_50u/
+export PYTHONPATH=$PWD
+python projects/exl_50u/cross_valid/closed_loop/run_system.py \
+    --config projects/exl_50u/20440_s1_it1080V1/default_config/default.py
+```
+
+运行环境需要安装 `onnxruntime`（codeup 的 requirements.txt 已列出 1.22.0）。
+
+结果写到 `results/S1_it1080_HFM/`，包括：
+
+- `Closed Loop Test_*.h5`：其中 `actions` 是 N×12 的执行电压 UREC，`plot_info/observation` 是 HFM 的原始输出。
+- tracking / actions 两张图。
+
+`run_system.py` 不设随机种子，所以每次运行的观测噪声都不同。
+
+## 文件对照
+
+| 本包文件 | 对应示例文件 | 作用 | 接口 |
+|---|---|---|---|
+| `assets/20440.yml` | `assets/20440.yml` | FGE 初始化参数，LX 为 150 ms 起步 | `default.py` 用 `yaml.safe_load` 读成 `config.fge_config` |
+| `assets/fitting_coefficients_v4.mat` | 同名文件（sha 相同） | PSM 系数，predictor 用它做正向映射 | `config.psm_config_path` |
+| `assets/s1_it1080_policy.onnx` | `assets/fgel_mpc_20440.npz` | S 策略均值网络：26→64→64→7，输入为 float32 | `config.model_path` → `controller.model_path`，由 `RayController.load_model` 读取 |
+| `assets/psm_inverse_v4_pair.npz` | `assets/fgel_observer_20440.npz` 的位置（示例没有同类文件） | PSM 逆映射系数 `slope_inv`、`intercept_inv`、`force_zero`，从 v4.mat 生成 | `config.psm_inverse_path`，由 `psm_inverse` 算子读取 |
+| `default_config/__init__.py` | 同名（空） | — | — |
+| `default_config/default.py` | 同名 | 配置入口：路径、端口、目标轨迹、步数、噪声、维度 | `get_config(docker_mode=False)` |
+| `default_config/controller.py` | 同名 | RayController 配置和 S 的常数；文件头写明观测布局 | `build_controller_config(config)` |
+| `default_config/predictor.py` | 同名 | HFM socket 与 FGE 初始化 | `docker_start(...)`、`build_socket_config(config)`、`build_predictor_config(config)` |
+| `default_config/simulator.py` | 同名 | simulator 配置；奖励为空 | `build_reward_config(config)`、`build_simulator_config(config)` |
+| `default_config/system.py` | 同名 | 观测与动作算子，以及两个自定义算子 | `fge_observation_preprocess_operators(config)`、`fge_policy_observation_operators(config)`、`fge_action_operators(config)`、`build_system_config(config)`；算子类 `SPolicyObservation`、`SPolicyCommand` |
+
+## 每步的数据流
+
+观测从 simulator 出来时是 16 维：`target_keys = [Ip, Rmin, Rmax, kappa, I_PF]`，与示例一样按键展平，I_PF 占 12 维。依次经过：
+
+1. `gaussian_noise` ×4（6000 A / 0.01 / 0.03 / 0.03）和 `delay` 3 步，只作用于通道 0–3。
+2. `error_penalty`（penalty_flag=False）得到 meas − T。
+3. `scale`（−1/err_scale）和 `clamp`（±5）得到 e。
+4. 对通道 4–14：`scale`（1/线圈限值）和 `clamp`（±1.2）得到 coil。第 15 路 VS 线圈电流原样保留，ONNX 中它的权重为 0。
+5. `SPolicyObservation` 追加 dref（4 维）和 prev（6 维），得到 26 维，送入 ONNX。
+
+动作从 `RayController` 出来：ONNX 输出 7 路，按 [-1, 1] 裁剪，第 7 路 VS 恒为 0。依次经过：
+
+1. `rescale`（[-1, 1] → u_init ± (u_max − u_min)/2）和 `clamp`（S 动作范围），得到 6 路指令电压。
+2. `SPolicyCommand` 记下这 6 路指令电压。
+3. `voltage_mapping`（按 u_map 展开为 12 路）。
+4. `psm_inverse` 得到 UOUT，VS 置 0。
+5. `clamp`（UOUT 限幅）。
+6. `uout_to_urec`（每步最多变化 7.2°），得到 UREC 并发给 HFM；predictor 再做 PSM 正向映射。
+
+## 两个自定义算子（`system.py`）
+
+| 算子 | 所在管线 | 作用 |
+|---|---|---|
+| `SPolicyObservation` | 观测管线末尾 | 追加 dref = clip(50 ms × dT/dt / err_scale, ±5)，dT/dt 是目标表的中心差分 (T[k+1] − T[k−1])/2；追加 prev = 上一步 6 路指令电压按 [u_min, u_max] 归一化到 [-1, 1]，第一步取偏置 u_init |
+| `SPolicyCommand` | 动作管线，S 动作范围 clamp 之后 | 记下本步 6 路指令电压，供下一步使用 |
+
+必须自定义的原因：
+
+- **prev**：S 的观测里有上一步的指令电压，但 codeup 已有算子拿不到它。`history["actions"]` 存的是经过 PSM 逆映射和 7.2°/步 变化率限制之后的 UREC，从它反推不出指令电压；`append_info_value` 只能读 HFM 观测中的标量；ONNX 无状态。
+- **dref**：中心差分需要下一步的目标。控制器管线的 context 只有 `target` 和 `info`，没有步数，`table_reference`、`append_sim_time` 拿不到当前步；HFM 观测中也没有时间。
+
+注册方式：
+
+- `build_system_config` 设 `system.operator_plugins = [system.py 自身的路径]`。
+- `UnitSystem` 初始化时由 `fusion_control/operator/external_ops.py` 的 `register_operators_from_module` 加载本文件，按类名注册。
+- 该函数会把文件中所有公开类和函数都注册为算子名，所以 `build_system_config` 等函数也会被注册，但不会被用到。
+- 两个算子通过模块内的 `_S_COMMAND` 交换数据。观测管线 reset 时把它置为 u_init。
+
+## 与示例不同之处及原因
+
+1. **观测**：示例展平 125 路且不加噪声。本包展平 16 路，在 Ip/Rmin/Rmax/kappa 上加 hfm 噪声和 3 步延迟，算子如上。
+   - 噪声仍用示例的 `noise_std_groups` 键。
+   - 新增 `obs_delay_steps`（示例没有延迟）。
+   - 示例的 `noise_std_default`、磁通乘 2π 算子 `fge_flux_scale_operators` 不用，已去掉。
+2. **动作**：
+   - 示例的控制器直接给 12 路 UOUT，`action_operators` 为空，`action_low`/`action_high` 是 12 路电压上下限，`enforce_action_space=True`。
+   - 本包的 RayController 输出 7 路 [-1, 1]，所以 `action_dim=7`、`action_low`/`action_high = ±1`。
+   - 发给 HFM 的是 12 路 UREC，`enforce_action_space` 改为 False，限幅由动作算子完成。
+3. **目标**：示例的目标是常数占位值。本包是 20440 轨迹：从 150 ms 的 FGE 起步值线性过渡到 400 ms 的平衡值，之后不变。新增 `target_trajectory` 键。
+4. **controller.py**：
+   - 示例中 MPC 专用的 `mpc_type`、`mpc_model_path`、`obs_model_path`、`du_max`、`meas_index`、`mpc_y_index`、`fb_index`、`ip_target`、`mpc`、`observer`、`delay_comp` 已去掉。
+   - 换成 RayController 的 `model_path` 和 `deterministic`。
+   - 保留并沿用含义的键：`u_map`、`u_min`、`u_max`、`u_init`（S 起步偏置）、`u_inactive`。
+   - 新增 `u_out_min`/`u_out_max`（12 路 UOUT 限幅）、`psm_inverse_path`、`target_trajectory`，以及 `policy`（S 观测归一化常数）。
+5. **default.py**：
+   - `controller_backend = "ray"`。
+   - 模型路径键为 `model_path`（hfm_control 的键名），新增 `psm_inverse_path`。
+   - 去掉示例的 `mpc_type`、`ip_target`、`obs_model_path`，以及末尾的 `controller.bm_keep_index`。
+6. **predictor.py**：与 codeup `hfm_control` 相同，不发 `bp`、`q0`，发 `Lp_scale`；去掉 MPC 专用的 `bm_keep_index`、`isoflux`。
+   - 按示例发 `bp`、`q0` 时，同一闭环的四路误差为 4.03 / 1.84 / 6.54 / 6.50 %，与参考结果不一致。
+7. **assets/20440.yml**：LX 换成 `ini_20440_150_v4.1.mat`，其余与示例相同。
+
+## FGE 结果（20440、150 ms 起步、500 步）
+
+用上面的 `run_system.py --config` 跑，测试时在调用前设 `np.random.seed(0)`，使噪声与参考结果 `results/v20440_S_s1_it1080_urec` 相同。
+
+| | Ip | Rmin | Rmax | kappa |
+|---|---|---|---|---|
+| 本包，全程平均相对误差 | 2.41 % | 2.30 % | 4.59 % | 5.49 % |
+| 参考 | 2.41 % | 2.30 % | 4.59 % | 5.49 % |
+| 本包，最后 50 步 | 1.31 % | 1.00 % | 2.47 % | 4.99 % |
+
+- 第 500 步的 Ip 与参考相差 4.5e-4 A，其余三路的差在 1e-8 量级。
+- 500×12 路 UREC 与参考的最大差为 0.50 mV，平均差为 0.045 mV。
+- 线圈电流最大为限值的 0.594 倍。
+- 差异来自 ONNX 的 float32 推理，以及 `rescale` 和 `psm_inverse` 与原实现在舍入上的不同。
+
+ONNX 与 float64 npz 网络在相同输入上的最大差（6 路动作，范围 [-1, 1]）：
+
+- hfm 噪声：2.8e-7。
+- 零噪声闭环：2.6e-7。零噪声闭环的四路误差为 2.21 / 1.86 / 4.45 / 5.64 %。
