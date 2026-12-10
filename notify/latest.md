@@ -1,6 +1,7 @@
-# 上机包已改成独立一套，fge 逐位跑通
+# S 种子 1 部署包已按 MPC 示例重做，fge 跑通
 
-- 分支 deploy/s1-it1080-hfm-fge，提交 358ed5dc9c92c95b1b27e76e756dccee61b52514。
-- 说明：https://github.com/meng-wiki/FusionControl/blob/deploy/s1-it1080-hfm-fge/README.md
-- 运行时不再调用 hfm_control。目录和参数名按 hfm_control，算子、PSM 系数、20440_150 配置和 S 种子 1 第 1080 轮权重都在包内。
-- fge 20440、150 ms、500 步、hfm 噪声加 3 ms 延迟：全程 2.41 / 2.30 / 4.59 / 5.49 %，与原先经 codeup 的运行逐位一致。
+- 分支 deploy/s1-it1080-mpc-format，提交 f46513e6f408ddeb38a8c53a569d229b4da86332。
+- 包在 projects/exl_50u/20440_s1_it1080V1/：default_config 六个文件、assets 四个文件、README，和 20440_isoflux_mpcV1 同一结构。没有单独的控制器类或运行脚本。
+- 控制器用 codeup 的 RayController，S 导出为 onnx。上一步指令电压和中心差分 dref 由 system.py 里两个插件算子提供，README 已写明。
+- fge 20440、150 ms、500 步、hfm 噪声加 3 ms 延迟：2.41 / 2.30 / 4.59 / 5.49 %，与参考一致到小数第 5 位。
+- run_system.py 不固定随机种子，同事每次跑噪声会不同。
