@@ -36,7 +36,6 @@ def get_config(docker_mode = False) -> ml_collections.ConfigDict:
         config.fge_config = yaml.safe_load(f)
     config.psm_config_path = os.path.join(config.path, "assets", "fitting_coefficients_v4.mat")
     config.model_path = os.path.join(config.path, "assets", "s1_it1080_policy.onnx")
-    config.psm_inverse_path = os.path.join(config.path, "assets", "psm_inverse_v4_pair.npz")
     config.docker_port = 2241
 
     config.initial_values = {

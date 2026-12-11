@@ -66,9 +66,8 @@ system.observation_operators = [
 | 本包文件 | 对应示例文件 | 作用 | 接口 |
 |---|---|---|---|
 | `assets/20440.yml` | `assets/20440.yml` | FGE 初始化参数，与示例逐字节相同（LX 为 `ini_20440_400_v4.mat`） | `default.py` 用 `yaml.safe_load` 读成 `config.fge_config` |
-| `assets/fitting_coefficients_v4.mat` | 同名文件（sha 相同） | PSM 系数，predictor 用它做正向映射 | `config.psm_config_path` |
+| `assets/fitting_coefficients_v4.mat` | 同名文件（sha 相同） | PSM 系数，平台 predictor 用它做正向映射（`use_psm = True`）；逆映射所需的 6 行系数已作为常量抄进 `controller.py`，不另读文件 | `config.psm_config_path` |
 | `assets/s1_it1080_policy.onnx` | `assets/fgel_mpc_20440.npz` | S 策略均值网络：26→64→64→7，输入为 float32 | `config.model_path` → `controller.model_path`，由 `RayController.load_model` 读取 |
-| `assets/psm_inverse_v4_pair.npz` | `assets/fgel_observer_20440.npz` 的位置（示例没有同类文件） | PSM 逆映射系数 `slope_inv`、`intercept_inv`、`force_zero`，从 v4.mat 生成 | `config.psm_inverse_path`，由 `psm_inverse` 算子读取 |
 | `default_config/__init__.py` | 同名（空） | — | — |
 | `default_config/default.py` | 同名 | 配置入口：路径、端口、目标、步数、噪声、维度 | `get_config(docker_mode=False)` |
 | `default_config/controller.py` | 同名 | RayController 配置和 S 的常数；文件头写明观测布局 | `build_controller_config(config)` |
@@ -88,23 +87,31 @@ system.observation_operators = [
 
 动作从 `RayController` 出来：ONNX 输出 7 路，按 [-1, 1] 裁剪，第 7 路 VS 恒为 0。依次经过：
 
-1. `rescale`（[-1, 1] → u_init ± (u_max − u_min)/2）和 `clamp`（S 动作范围），得到 6 路指令电压。
-2. `SPolicyCommand` 记下这 6 路指令电压。
-3. `voltage_mapping`（按 u_map 展开为 12 路）。
-4. `psm_inverse` 得到 UOUT，VS 置 0。
-5. `clamp`（UOUT 限幅）。
-6. `uout_to_urec`（每步最多变化 7.2°），得到 UREC 并发给 HFM；predictor 再做 PSM 正向映射。
+1. `rescale`：[-1, 1] 直接映射到 UOUT，PSM 逆映射已并进它的 min/max（见下）。VS 的 min、max 都为 0，输出 0。
+2. `SPolicyCommand` 把 UOUT 换算回 6 路指令电压并记下：v = clip(s·U + c, u_min, u_max)。
+3. `clamp`（UOUT box）。
+4. `voltage_mapping`（按 u_map 展开为 12 路）。
+5. `uout_to_urec`（每步最多变化 7.2°），得到 UREC 并发给 HFM；平台 predictor 再做 PSM 正向映射，正向 PSM 照常开启。
+
+**PSM 逆映射并进 rescale 常量**：包里没有逆映射系数文件，也不用 `psm_inverse` 算子。
+
+- S 的指令电压是 v = u_init + a·half，其中 half = (u_max − u_min)/2。PSM 正向为 v = s·U + c，逆映射 U = (v − c)/s 是逐通道仿射变换。
+- 因此 `rescale` 的 min/max 直接写成 ((u_init ∓ half) − c)/s。
+- s、c 取 `fitting_coefficients_v4.mat` 中 `fit_params` 的第 0/1/3/5/7/9 行，即 CS、PS1、PS3、PS5、PS7、PS9；成对线圈用前一个的系数。它们作为数值常量 `controller.psm_slope`、`controller.psm_offset` 写在 `controller.py` 中。
+- 原链先把 v 裁到 [u_min, u_max]，逆映射后再把 U 裁到同一 box。s > 0 时，两次裁剪等于把 U 裁到两个区间的交集，所以第 3 步 clamp 的上下限取这个交集。
+  - 与 UOUT box 相比只有 CS 上限不同：(100 − 113)/0.958 = −13.57 V。
+  - 400–500 ms 场景中这两个 box 都没有触发。
 
 ## 两个自定义算子（`system.py`）
 
 | 算子 | 所在管线 | 作用 |
 |---|---|---|
 | `SPolicyObservation` | 观测管线末尾 | 追加 dref = clip(50 ms × dT/dt / err_scale, ±5)，dT/dt 是目标表的中心差分 (T[k+1] − T[k−1])/2；追加 prev = 上一步 6 路指令电压按 [u_min, u_max] 归一化到 [-1, 1]，第一步取偏置 u_init |
-| `SPolicyCommand` | 动作管线，S 动作范围 clamp 之后 | 记下本步 6 路指令电压，供下一步使用 |
+| `SPolicyCommand` | 动作管线，`rescale` 之后、`clamp` 之前 | 由 UOUT 和常量 s、c 换算回本步 6 路指令电压 clip(s·U + c, u_min, u_max) 并记下，供下一步使用 |
 
 必须自定义的原因：
 
-- **prev**：S 的观测里有上一步的指令电压，但 codeup 已有算子拿不到它。`history["actions"]` 存的是经过 PSM 逆映射和 7.2°/步 变化率限制之后的 UREC，从它反推不出指令电压；`append_info_value` 只能读 HFM 观测中的标量；ONNX 无状态。
+- **prev**：S 的观测里有上一步的指令电压，但 codeup 已有算子拿不到它。`history["actions"]` 存的是经过 PSM 逆映射、UOUT 裁剪和 7.2°/步 变化率限制之后的 UREC，从它反推不出指令电压；`append_info_value` 只能读 HFM 观测中的标量；ONNX 无状态。
 - **dref**：中心差分需要下一步的目标。控制器管线的 context 只有 `target` 和 `info`，没有步数，`table_reference`、`append_sim_time` 拿不到当前步；HFM 观测中也没有时间。
 
 注册方式：
@@ -132,10 +139,10 @@ system.observation_operators = [
    - 示例中 MPC 专用的 `mpc_type`、`mpc_model_path`、`obs_model_path`、`du_max`、`meas_index`、`mpc_y_index`、`fb_index`、`ip_target`、`mpc`、`observer`、`delay_comp` 已去掉。
    - 换成 RayController 的 `model_path` 和 `deterministic`。
    - 保留并沿用含义的键：`u_map`、`u_min`、`u_max`、`u_init`（S 起步偏置）、`u_inactive`。
-   - 新增 `u_out_min`/`u_out_max`（12 路 UOUT 限幅）、`psm_inverse_path`、`target_trajectory`，以及 `policy`（S 观测归一化常数）。
+   - 新增 `psm_slope`/`psm_offset`（v4.mat 中 6 行 PSM 系数的数值常量）、`target_trajectory`，以及 `policy`（S 观测归一化常数）。
 5. **default.py**：
    - `controller_backend = "ray"`。
-   - 模型路径键为 `model_path`（hfm_control 的键名），新增 `psm_inverse_path`。
+   - 模型路径键为 `model_path`（hfm_control 的键名）。
    - 去掉示例的 `mpc_type`、`ip_target`、`obs_model_path`，以及末尾的 `controller.bm_keep_index`。
 6. **predictor.py**：与 codeup `hfm_control` 相同，不发 `bp`、`q0`，发 `Lp_scale`；去掉 MPC 专用的 `bm_keep_index`、`isoflux`。
    - 按示例发 `bp`、`q0` 时，同一闭环的四路误差为 4.03 / 1.84 / 6.54 / 6.50 %，与参考结果不一致。
@@ -143,7 +150,15 @@ system.observation_operators = [
 
 ## FGE 运行（默认配置：400 ms 起步、常值目标、100 步、无噪声、0 延迟）
 
-用上面的 `run_system.py --config` 在 FGE 上跑满 100 步（400–500 ms），无报错。四路实测对目标的图见 meng-wiki/FusionControl `results/s1-fge` 分支的 `media/s1-fge/mpcfmt_400_500ms.png`。
+用上面的 `run_system.py --config` 在 FGE 上跑满 100 步（400–500 ms），无报错。四路实测对目标的图见 meng-wiki/FusionControl `results/s1-fge` 分支的 `media/s1-fge/mpcfmt_400_500ms_psm_in_rescale.png`。
+
+把逆映射并进 rescale 前后（提交 bcb2e71 用 `psm_inverse` 算子），在同一场景下对比：
+
+- 100×12 路 UREC 最大差为 2.96e-4 V，UREC 最大幅值约 600 V。
+- ONNX 输出最大差 5.1e-7；prev 输入最大差 4.4e-7。
+- 四路平均相对误差 0.689 / 1.685 / 2.839 / 1.409 %（Ip / Rmin / Rmax / kappa），两版差别小于 2e-6 个百分点。
+- 实测相对差最大为 2.7e-8。
+- 这些差异来自 float32 的 `rescale` 在 UOUT 量级上的舍入。
 
 ## 旧结果（yml 的 LX 为 150 ms 起步、目标为 150→400 ms 轨迹、500 步时，提交 f455e05 及之前）
 
@@ -174,7 +189,7 @@ system.observation_operators = [
 hfm 噪声、3 步延迟这一组与原参考结果 `results/v20440_S_s1_it1080_urec`（2.41 / 2.30 / 4.59 / 5.49 %）一致：
 
 - 500×12 路 UREC 的最大差为 0.50 mV。
-- 差异来自 ONNX 的 float32 推理，以及 `rescale`、`psm_inverse` 的舍入方式与原实现不同。
+- 差异来自 ONNX 的 float32 推理，以及 `rescale` 和当时 `psm_inverse` 算子的舍入方式与原实现不同。
 
 0 延迟与 3 步延迟（都无噪声）相比，全程误差的变化为：
 

@@ -5,9 +5,9 @@
 fusion_control.operator.external_ops.register_operators_from_module 加载，按类名注册下面两个算子：
 
     SPolicyObservation  观测管线末尾，追加 dref(4) 与上一步指令电压 prev(6)
-    SPolicyCommand      动作管线中，记下本步 6 路指令电压，供下一步 SPolicyObservation 使用
+    SPolicyCommand      动作管线中，由 rescale 输出的 UOUT 换算回本步 6 路指令电压，供下一步 SPolicyObservation 使用
 
-codeup 已有算子拿不到上一步的指令电压（history 里的 actions 是变化率限制和 PSM 逆映射之后的 UREC），
+codeup 已有算子拿不到上一步的指令电压（history 里的 actions 是 PSM 逆映射和变化率限制之后的 UREC），
 控制器管线的 context 里也没有步数，不能对目标表做中心差分，所以这两项只能在这里补上。
 """
 
@@ -48,10 +48,17 @@ class SPolicyObservation:
 
 
 class SPolicyCommand:
-    """记下本步 6 路指令电压（CS, PS1/2 ... PS9/10），数据原样返回。"""
+    """记下本步 6 路指令电压 clip(psm_slope * U + psm_offset, u_min, u_max)（CS, PS1/2 ... PS9/10），数据原样返回。"""
+
+    def __init__(self, psm_slope, psm_offset, u_min, u_max):
+        self.psm_slope = np.asarray(psm_slope, dtype=np.float64)
+        self.psm_offset = np.asarray(psm_offset, dtype=np.float64)
+        self.u_min = np.asarray(u_min, dtype=np.float64)[:6]
+        self.u_max = np.asarray(u_max, dtype=np.float64)[:6]
 
     def step(self, data, context=None):
-        _S_COMMAND["volts"] = np.asarray(data, dtype=np.float64).reshape(-1)[:6].copy()
+        uout = np.asarray(data, dtype=np.float64).reshape(-1)[:6]
+        _S_COMMAND["volts"] = np.clip(self.psm_slope * uout + self.psm_offset, self.u_min, self.u_max)
         return data
 
 
@@ -99,21 +106,37 @@ def fge_policy_observation_operators(config: ml_collections.ConfigDict):
 
 
 def fge_action_operators(config: ml_collections.ConfigDict):
-    """7 路 [-1, 1] -> 指令电压 -> 12 路 -> PSM 逆映射成 UOUT -> 执行电压 UREC（每步最多变化 7.2°）。"""
+    """7 路 [-1, 1] -> UOUT（PSM 逆映射已并进 rescale）-> 12 路 -> 执行电压 UREC（每步最多变化 7.2°）。
+
+    指令电压 v = u_init ± half 经逆映射 U = (v - c) / s 后仍是仿射的，所以 rescale 的 min/max 直接取
+    ((u_init ∓ half) - c) / s，VS 取 0。原链先把 v 裁到 [u_min, u_max] 再把 U 裁到同一 box；
+    s > 0 时两次裁剪等于把 U 裁到两个区间的交集，CS 上限因此为 (100 - 113) / 0.958。
+    """
     ctrl = config.controller
+    u_min = np.asarray(ctrl.u_min, dtype=np.float64)
+    u_max = np.asarray(ctrl.u_max, dtype=np.float64)
     u_init = np.asarray(ctrl.u_init, dtype=np.float64)
-    half = (np.asarray(ctrl.u_max, dtype=np.float64) - np.asarray(ctrl.u_min, dtype=np.float64)) / 2.0
+    half = (u_max - u_min) / 2.0
+    s = np.asarray(ctrl.psm_slope, dtype=np.float64)
+    c = np.asarray(ctrl.psm_offset, dtype=np.float64)
+    u_low = ((u_init[:6] - half[:6]) - c) / s
+    u_high = ((u_init[:6] + half[:6]) - c) / s
+    box_min = np.maximum(u_min[:6], (u_min[:6] - c) / s)
+    box_max = np.minimum(u_max[:6], (u_max[:6] - c) / s)
     return [
         {
             "name": "rescale",
-            "params": {"min_value": (u_init - half).tolist(), "max_value": (u_init + half).tolist(),
+            "params": {"min_value": [*u_low.tolist(), 0.0], "max_value": [*u_high.tolist(), 0.0],
                        "forward_mode": False},
         },
-        {"name": "clamp", "params": {"min_value": list(ctrl.u_min), "max_value": list(ctrl.u_max)}},
-        {"name": "SPolicyCommand"},
+        {
+            "name": "SPolicyCommand",
+            "params": {"psm_slope": s.tolist(), "psm_offset": c.tolist(),
+                       "u_min": u_min.tolist(), "u_max": u_max.tolist()},
+        },
+        {"name": "clamp", "params": {"min_value": [*box_min.tolist(), float(u_min[6])],
+                                     "max_value": [*box_max.tolist(), float(u_max[6])]}},
         {"name": "voltage_mapping", "params": {"mapping_indices": list(ctrl.u_map)}},
-        {"name": "psm_inverse", "params": {"coeff_file": ctrl.psm_inverse_path}},
-        {"name": "clamp", "params": {"min_value": list(ctrl.u_out_min), "max_value": list(ctrl.u_out_max)}},
         {
             "name": "uout_to_urec", # 将输出电压转换为执行电压
             "params": {
